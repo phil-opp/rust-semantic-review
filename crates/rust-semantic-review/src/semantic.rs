@@ -324,26 +324,39 @@ impl Resolver<'_> {
         // those the call hierarchy doesn't list (e.g. inside macros).
         let mut site_refs: BTreeMap<String, Ref> = BTreeMap::new();
         let (mut resolved_sites, mut unresolved) = (0, 0);
+        let goto = |texts: &mut Texts, pos: LineCol| {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                ra.goto_definition(position(pos), &goto_config)
+            }));
+            let Ok(Ok(Some(info))) = result else {
+                return None;
+            };
+            let found: Vec<Target> = info
+                .info
+                .iter()
+                .map(|nav| target_of(vfs, root, texts, by_name_pos, nav))
+                .collect();
+            // Several definitions (e.g. ambiguous macro code): unknown.
+            (found.len() == 1).then(|| found[0].clone())
+        };
         for site in &item.call_sites {
             let listed = ranges
                 .iter()
                 .find(|(start, end, _)| *start <= site.pos && site.pos < *end)
                 .map(|(.., t)| t.clone());
-            let target = listed.or_else(|| {
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    ra.goto_definition(position(site.pos), &goto_config)
-                }));
-                let Ok(Ok(Some(info))) = result else {
-                    return None;
-                };
-                let found: Vec<Target> = info
-                    .info
-                    .iter()
-                    .map(|nav| target_of(vfs, root, texts, by_name_pos, nav))
-                    .collect();
-                // Several definitions (e.g. ambiguous macro code): unknown.
-                (found.len() == 1).then(|| found[0].clone())
-            });
+            let target = match listed {
+                // A standard library method that only forwards to a trait
+                // impl, such as `into()` to `From::from`: the impl, if it
+                // is one of the analyzed crates'.
+                Some(Target::Other) if site.method && forwards(&text, site.pos) => {
+                    match goto(texts, site.pos) {
+                        Some(Target::Item(t)) => Some(Target::Item(t)),
+                        _ => Some(Target::Other),
+                    }
+                }
+                Some(t) => Some(t),
+                None => goto(texts, site.pos),
+            };
             match target {
                 Some(Target::Item(t)) => {
                     resolved_sites += 1;
@@ -680,6 +693,18 @@ impl Texts {
             .or_insert_with(|| std::fs::read_to_string(root.join(rel)).ok())
             .as_deref()
     }
+}
+
+/// Whether the method called at `pos` is one of the standard library's
+/// that only forward to a trait impl, which rust-analyzer's "go to
+/// definition" finds: `into` (`From::from`), `try_into` (`TryFrom`),
+/// `to_string` (`Display::fmt`) and `parse` (`FromStr::from_str`).
+fn forwards(text: &str, pos: LineCol) -> bool {
+    let name: String = text[to_offset(text, pos)..]
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    matches!(name.as_str(), "into" | "try_into" | "to_string" | "parse")
 }
 
 fn to_offset(text: &str, pos: LineCol) -> usize {

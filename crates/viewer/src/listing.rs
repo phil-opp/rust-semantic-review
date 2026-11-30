@@ -122,8 +122,11 @@ fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
         .iter()
         .chain(&g.helpers)
         .filter(|t| d.item(t).is_some_and(changed));
+    // A trait impl's method that the graph lists for its type follows
+    // that type (see `owner`).
     g.rows
         .iter()
+        .filter(|r| r.impl_of.is_none())
         .map(|r| &r.id)
         .chain(&g.types)
         .chain(tests)
@@ -193,8 +196,8 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
-    // The module of all of a graph's items, named once in its heading
-    // instead of on each card.
+    // The module of all of a graph's items: its heading names it with the
+    // roots, so the cards leave it out.
     let module = match s.part {
         Part::Graph(_) => shared_module(d, s),
         _ => None,
@@ -204,21 +207,42 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
         Part::Graph(i) => callers_html(d, &gs.graphs[i]),
         _ => HashMap::new(),
     };
+    // Where the graph is reached from, as its band says: an item's own
+    // "Reached from the public API" line is left out when it names only
+    // those items.
+    let starts: HashSet<String> = match s.part {
+        Part::Graph(i) => reached_from(d, &gs.graphs[i]),
+        _ => HashSet::new(),
+    };
     let mut groups: String = s
         .groups
         .iter()
         .map(|g| {
             let caller = g.first().and_then(|id| callers.get(id.as_str()));
-            group_html(d, g, caller.map_or("", String::as_str), module.is_none())
+            let above = !starts.is_empty()
+                && g.first().is_some_and(|id| {
+                    let paths = crate::impact::impact(d, id).paths;
+                    !paths.is_empty() && paths.iter().all(|p| starts.contains(&p[0]))
+                });
+            group_html(
+                d,
+                g,
+                caller.map_or("", String::as_str),
+                module.is_none(),
+                above,
+            )
         })
         .collect();
     // The graph's structure, under the heading, so that the section can be
     // read without going back to the summaries.
     if let Part::Graph(i) = s.part {
-        groups = crate::graphs::graph_html(d, i, &gs.graphs[i], true) + &groups;
+        groups = crate::graphs::graph_html(d, i, gs.graphs.len(), &gs.graphs[i], true) + &groups;
     }
     let (id, head) = match s.part {
-        Part::Graph(i) => (format!("cgitems-{i}"), graph_head(d, i, &gs.graphs[i])),
+        Part::Graph(i) => (
+            format!("cgitems-{i}"),
+            graph_head(d, i, gs.graphs.len(), &gs.graphs[i]),
+        ),
         part => {
             let (key, title, what) = match part {
                 Part::Tests => ("tests", "Other changed tests", "reach no graph"),
@@ -238,12 +262,29 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
             )
         }
     };
-    format!(r#"<section class="cgi" id="{id}"><div class="cgi-h">{head}</div>{groups}</section>"#)
+    // A section whose items are all reviewed starts folded to its heading
+    // in review mode. Only when the overview is rendered, so that the
+    // last mark doesn't fold the items away under the pointer.
+    let units = s.groups.iter().flatten().map(String::as_str);
+    let reviewed = units.clone().any(|id| crate::review::mark(id).is_some())
+        && crate::review::open_count(units) == 0;
+    let (class, toggle) = if reviewed {
+        (
+            "cgi cgi-done",
+            r#"<a class="btn cgi-toggle" data-cgi-toggle title="All reviewed: show or hide the items"><span class="cgi-show">✓ Show items ▾</span><span class="cgi-hide">Hide items ▴</span></a>"#,
+        )
+    } else {
+        ("cgi", "")
+    };
+    format!(
+        r#"<section class="{class}" id="{id}"><div class="cgi-h">{head}{toggle}</div>{groups}</section>"#
+    )
 }
 
 /// A graph section's heading: its roots, with links to the graph on the
 /// canvas and in the call view, and back to its summary.
-fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
+fn graph_head(d: &Data, i: usize, n: usize, g: &Graph) -> String {
+    let number = i + 1;
     let roots = crate::graphs::roots_html(
         d,
         g,
@@ -272,11 +313,10 @@ fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
         )
     });
     format!(
-        r#"<span class="cgi-title"><span class="dim">Call graph</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
+        r#"<span class="cgi-title"><span class="dim">Graph {number} of {n}</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
     )
 }
 
-/// An item and what belongs to it, as one card.
 /// "↳ called by `f`" for each function of graph `g` but its roots: the
 /// function above it in the graph's call order, one level less deep.
 fn callers_html<'a>(d: &Data, g: &'a Graph) -> HashMap<&'a str, String> {
@@ -307,14 +347,41 @@ fn callers_html<'a>(d: &Data, g: &'a Graph) -> HashMap<&'a str, String> {
     out
 }
 
-fn group_html(d: &Data, ids: &[String], caller: &str, with_module: bool) -> String {
+/// The items the band of graph `g` says it is reached from: its public
+/// roots and the start of each way to its other roots.
+fn reached_from(d: &Data, g: &Graph) -> HashSet<String> {
+    g.roots
+        .iter()
+        .filter(|r| d.item(r).is_some_and(|it| d.in_public_api(it)))
+        .cloned()
+        .chain(
+            crate::graphs::entries(d, g)
+                .into_iter()
+                .filter_map(|p| p.into_iter().next()),
+        )
+        .collect()
+}
+
+/// An item and what belongs to it, as one card.
+fn group_html(
+    d: &Data,
+    ids: &[String],
+    caller: &str,
+    with_module: bool,
+    reach_above: bool,
+) -> String {
     let rows: String = ids
         .iter()
         .enumerate()
         .filter_map(|(k, id)| Some((k, d.item(id)?)))
         .map(|(k, it)| row_html(d, it, k > 0, with_module))
         .collect();
-    format!(r#"<div class="ientry">{caller}{rows}</div>"#)
+    let class = if reach_above {
+        "ientry reach-above"
+    } else {
+        "ientry"
+    };
+    format!(r#"<div class="{class}">{caller}{rows}</div>"#)
 }
 
 thread_local! {

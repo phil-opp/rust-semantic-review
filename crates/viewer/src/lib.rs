@@ -750,6 +750,14 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         open_item(app, &dom::data(&b, "open").unwrap_or_default());
         return;
     }
+    // A reviewed call graph's card of diffs, folded to its heading.
+    if let Some(b) = dom::closest(el, "[data-cgi-toggle]") {
+        if let Some(sec) = dom::closest(&b, ".cgi") {
+            let open = !sec.class_list().contains("cgi-open");
+            dom::toggle_class(&sec, "cgi-open", open);
+        }
+        return;
+    }
     // The overview's call graphs: from a graph's summary to its items and
     // back.
     for (attr, target) in [("cgitems", "cgitems"), ("cgraph-summary", "cgraph")] {
