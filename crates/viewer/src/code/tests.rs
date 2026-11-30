@@ -196,7 +196,7 @@ fn method_links_by_position_only() {
     );
     assert_eq!(html.matches("c::A::get").count(), 1, "{html}");
     assert!(
-        html.contains(r#".<span class="ref ext " data-path="c::A::get">get</span>"#),
+        html.contains(r#".<span class="ref ext " data-path="c::A::get" title="">get</span>"#),
         "{html}"
     );
 }
@@ -225,7 +225,7 @@ fn signature_links_only_at_recorded_offsets() {
     );
     assert_eq!(
         html,
-        r#"Op(<span class="ref ext " data-path="c::Op">Op</span>)"#
+        r#"Op(<span class="ref ext " data-path="c::Op" title="">Op</span>)"#
     );
 }
 
