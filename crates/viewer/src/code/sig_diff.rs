@@ -34,13 +34,15 @@ fn diff_tokens(s: &str) -> Vec<&str> {
 
 /// A signature as a token-level diff against its previous version: removed
 /// parts struck through, added parts highlighted. Names in the new version
-/// stay cross links.
+/// stay cross links, tagged `new` where they name an item the PR adds
+/// (`of`: the item whose signature this is).
 pub fn sig_diff_html(
     d: &Data,
     old: &str,
     new: &str,
     refs: &BTreeMap<String, Ref>,
     at: &[u32],
+    of: &str,
 ) -> String {
     use similar::{Algorithm, DiffOp, capture_diff_slices};
     let (a, b) = (diff_tokens(old), diff_tokens(new));
@@ -53,6 +55,7 @@ pub fn sig_diff_html(
         refs,
         at,
         base: offsets[index],
+        diff_of: Some(of),
     };
     let mut out = String::new();
     let mut g = 0;
@@ -123,8 +126,7 @@ fn removed_html(d: &Data, text: &str, g: u32) -> String {
 fn spans_html(
     d: &Data,
     spans: &[DiffSpan],
-    refs: &BTreeMap<String, Ref>,
-    at: &[u32],
+    (refs, at, of): (&BTreeMap<String, Ref>, &[u32], &str),
     cursor: &mut usize,
 ) -> String {
     let mut out = String::new();
@@ -133,6 +135,7 @@ fn spans_html(
             refs,
             at,
             base: *cursor,
+            diff_of: Some(of),
         };
         *cursor += text.chars().count();
         links
@@ -177,7 +180,7 @@ fn spans_html(
                     let links = new_text(before, cursor);
                     code_html(d, before, links)
                 };
-                let inner_html = spans_html(d, inner, refs, at, cursor);
+                let inner_html = spans_html(d, inner, (refs, at, of), cursor);
                 let after_html = if *unwrap {
                     code_html(d, after, Links::None)
                 } else {
@@ -208,14 +211,16 @@ pub fn note_html(text: &str) -> String {
 }
 
 /// A structured signature diff: the signature and one note per change. Hovering a change
-/// or a note highlights everything that belongs to it.
+/// or a note highlights everything that belongs to it. Names of items the
+/// PR adds are tagged `new` (`of`: the item whose signature this is).
 pub fn structured_diff_html(
     d: &Data,
     diff: &SigDiff,
     refs: &BTreeMap<String, Ref>,
     at: &[u32],
+    of: &str,
 ) -> String {
-    let code = spans_html(d, &diff.spans, refs, at, &mut 0);
+    let code = spans_html(d, &diff.spans, (refs, at, of), &mut 0);
     // No gutter: added parts are highlighted, removed ones struck out.
     let sig = format!(r#"<pre class="sig sig-diff">{code}</pre>"#);
     let notes: String = diff
