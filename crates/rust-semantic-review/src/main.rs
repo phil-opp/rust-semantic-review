@@ -126,12 +126,13 @@ enum Input {
     },
     /// Two directories with the old and new source tree.
     Dirs { base: PathBuf, head: PathBuf },
-    /// What `git add` would stage in a local repository: the changes from
-    /// the index to the working tree. The page's verdicts then choose what
-    /// to stage, and its command stages them with `stage --apply`. When
-    /// something is staged, a second page (`-staged` added to the name)
-    /// shows the changes from `HEAD` to the index, to choose what to
-    /// unstage.
+    /// Choose what to stage (and unstage) in a local repository.
+    ///
+    /// The page shows what `git add` would stage: the changes from the
+    /// index to the working tree. Its verdicts choose what to stage, and
+    /// its command stages them with `stage --apply`. When something is
+    /// staged, a second page (`-staged` added to the name) shows the
+    /// changes from `HEAD` to the index, to choose what to unstage.
     Stage {
         /// The repository, or a subdirectory of it to analyze only that.
         #[arg(default_value = ".")]
