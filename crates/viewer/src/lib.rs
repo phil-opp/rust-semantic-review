@@ -1760,6 +1760,26 @@ fn on_mouse_over(app: &mut App, el: &Element) {
     let d = app.d.clone();
     let mut html = format!(r#"<div class="tp">{}</div>"#, esc(&path));
     match dom::data(&r, "id").and_then(|id| d.item(&id).map(|_| id)) {
+        // A field access: the field's declaration, and whether the PR
+        // added or changed it.
+        Some(id) if dom::data(&r, "member").is_some() => {
+            let it = d.item(&id).unwrap();
+            let field = dom::data(&r, "member").unwrap_or_default();
+            let st = match code::field_tag(&d, &id, &field) {
+                Some("new") => "added",
+                Some(_) => "changed",
+                None => "unchanged",
+            };
+            html.push_str(&format!(
+                r#"<div>field of {} {} · <span class="st st-{st}">{st}</span></div>"#,
+                it.info.kind.label(),
+                esc(&d.display_name(it)),
+            ));
+            if let Some(line) = code::field_line(&it.info.sig, &field) {
+                html.push_str(&format!("<pre>{}</pre>", esc(line.trim())));
+            }
+            canvas::highlight_card_of(app, &id);
+        }
         Some(id) => {
             let it = d.item(&id).unwrap();
             html.push_str(&format!(

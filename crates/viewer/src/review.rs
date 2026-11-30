@@ -2021,6 +2021,7 @@ mod tests {
         let r = |p: &str| model::Ref {
             id: Some(p.into()),
             path: p.into(),
+            member: None,
         };
         it.retargeted = vec![model::Retarget {
             old_line: 1,
@@ -2274,6 +2275,7 @@ mod tests {
             model::Ref {
                 id: Some(to.into()),
                 path: to.into(),
+                member: None,
             },
         );
     }
@@ -2391,6 +2393,7 @@ mod tests {
             model::Ref {
                 id: Some("c::S".into()),
                 path: "c::S".into(),
+                member: None,
             },
         );
         let mut s = item("c::S", Kind::Struct, "c", "src/lib.rs", 1, Status::Added);
@@ -2759,6 +2762,7 @@ mod tests {
                 model::Ref {
                     id: Some(to.into()),
                     path: to.into(),
+                    member: None,
                 },
             );
         }
@@ -2793,6 +2797,7 @@ mod tests {
                 model::Ref {
                     id: Some(to.into()),
                     path: to.into(),
+                    member: None,
                 },
             );
         }

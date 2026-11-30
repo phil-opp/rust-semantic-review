@@ -1113,6 +1113,7 @@ mod tests {
             it.info.trait_ref = Some(model::Ref {
                 id: None,
                 path: "core::fmt::Display".into(),
+                member: None,
             });
             it.info.self_ty = Some(ty.into());
             (id, it)

@@ -53,6 +53,7 @@ fn intra_doc_links_and_code_blocks() {
         Ref {
             id: None,
             path: "alloc::vec::Vec".into(),
+            member: None,
         },
     );
     let html = docs_html(
@@ -182,6 +183,7 @@ fn method_links_by_position_only() {
         Ref {
             id: None,
             path: "c::A::get".into(),
+            member: None,
         },
     );
     // Line 7: `a.get()` (name at column 10) is linked; `b.get()` is not.
@@ -210,6 +212,7 @@ fn signature_links_only_at_recorded_offsets() {
         Ref {
             id: None,
             path: "c::Op".into(),
+            member: None,
         },
     );
     // `Op(Op)`: only the type (offset 3) is a path.
@@ -847,6 +850,7 @@ fn source_links_both_versions_and_marks_new_and_changed_items() {
     let r = |id: &str| Ref {
         id: Some(id.into()),
         path: id.into(),
+        member: None,
     };
     let mut it = item("c::f", Status::Changed);
     it.changes.body = true;
@@ -924,6 +928,7 @@ fn a_line_whose_call_resolves_elsewhere_says_so() {
     let r = |id: &str| Ref {
         id: Some(id.into()),
         path: id.into(),
+        member: None,
     };
     let mut it = item("c::tests::t", Status::Changed);
     it.changes.body = true;
@@ -1343,6 +1348,7 @@ fn signature_diffs_tag_new_items() {
         Ref {
             id: Some("c::Order".into()),
             path: "c::Order".into(),
+            member: None,
         },
     );
     let new = "pub struct Shop {\n    orders: Vec<Order>,\n}";
@@ -1397,6 +1403,81 @@ fn signature_diffs_tag_new_items() {
     );
     assert!(
         html.contains(r#"<a class="ref " data-id="c::Order""#),
+        "{html}"
+    );
+}
+
+#[test]
+fn field_accesses_are_tagged_by_their_fields_change() {
+    use model::{DiffNote, Item, Kind, Status};
+    let note = |text: &str, member: &str| DiffNote {
+        text: text.into(),
+        groups: Vec::new(),
+        member: Some(member.into()),
+        docs: None,
+    };
+    let mut queue = Item {
+        status: Status::Changed,
+        info: model::ItemInfo {
+            id: "c::Queue".into(),
+            kind: Kind::Struct,
+            name: "Queue".into(),
+            sig: "pub struct Queue {\n    pub(crate) items: Vec<u32>,\n    limit: usize,\n    limit_hit: bool,\n}"
+                .into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    queue.sig_diff = Some(SigDiff {
+        spans: Vec::new(),
+        notes: vec![
+            note("field `limit`: `u32` → `usize`", "limit"),
+            note("field `limit_hit: bool` added", "limit_hit"),
+        ],
+    });
+    let mut out = empty().out;
+    out.items.insert("c::Queue".into(), queue);
+    let d = Data::new(out);
+    let tag = |field: &str| field_tag(&d, "c::Queue", field);
+    assert_eq!(tag("items"), None);
+    assert_eq!(tag("limit"), Some("chg"));
+    assert_eq!(tag("limit_hit"), Some("new"));
+
+    let sig = &d.item("c::Queue").unwrap().info.sig;
+    assert_eq!(
+        field_line(sig, "items"),
+        Some("    pub(crate) items: Vec<u32>,")
+    );
+    assert_eq!(field_line(sig, "limit"), Some("    limit: usize,"));
+    assert_eq!(field_line(sig, "lim"), None);
+
+    // The access links to the struct, tagged as its field is.
+    let html = code_html(
+        &d,
+        "self.limit_hit = self.items.len() > self.limit;",
+        Links::Source {
+            line: 3,
+            refs: &[("3:5", "limit_hit"), ("3:22", "items"), ("3:41", "limit")]
+                .into_iter()
+                .map(|(at, m)| {
+                    let r = Ref {
+                        id: Some("c::Queue".into()),
+                        path: format!("c::Queue::{m}"),
+                        member: Some(m.into()),
+                    };
+                    (at.to_string(), r)
+                })
+                .collect(),
+            of: "c::Queue::push",
+        },
+    );
+    assert!(
+        html.contains(r#"<a class="ref new" data-id="c::Queue" data-kind="struct" data-path="c::Queue::limit_hit""#),
+        "{html}"
+    );
+    assert!(html.contains(r#"data-member="items""#), "{html}");
+    assert!(
+        html.contains(r#"<a class="ref chg" data-id="c::Queue""#),
         "{html}"
     );
 }

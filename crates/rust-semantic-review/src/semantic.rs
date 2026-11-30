@@ -372,6 +372,7 @@ impl Resolver<'_> {
                                 Ref {
                                     id: Some(t.clone()),
                                     path: t.clone(),
+                                    member: None,
                                 },
                             );
                         }
