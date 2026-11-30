@@ -1400,3 +1400,65 @@ fn signature_diffs_tag_new_items() {
         "{html}"
     );
 }
+
+#[test]
+fn joined_method_chain_marks_changed_words() {
+    // A method chain over several lines that became one line, with its
+    // argument moved to a new binding, in a block whose other lines were
+    // rewritten.
+    let d = empty();
+    let html = |lines: &str| -> Vec<String> {
+        lines
+            .lines()
+            .map(|l| code_html(&d, l, Links::None))
+            .collect()
+    };
+    let old = html(
+        "    ) -> Shared<Handle<Result<Page, Error>>> {
+        match self
+            .pending
+            .entry((page_id, zoom))
+        {
+            Entry::Occupied(entry) => entry.get().clone(),
+            Entry::Vacant(entry) => {",
+    );
+    let new = html(
+        "    ) -> LoadTask {
+        let key = (page_id, zoom);
+        match self.pending.get(&key).and_then(Weak::upgrade) {
+            Some(task) => task,
+            None => {",
+    );
+    let (ma, mb) = mark_changed_lines(&old, &new).unwrap();
+    let text = |l: &str| -> String {
+        l.split('<')
+            .map(|p| p.split_once('>').map_or(p, |(_, t)| t))
+            .collect()
+    };
+    // The marked words of a line, with the others as `_`.
+    let marks = |l: &str| -> String {
+        let mut out = String::new();
+        for (k, part) in l.split(r#"<span class="wc">"#).enumerate() {
+            let (marked, rest) = match k {
+                0 => ("", part),
+                _ => part.split_once("</span>").unwrap(),
+            };
+            out.push_str(&text(marked));
+            out.extend(text(rest).chars().map(|c| if c == ' ' { ' ' } else { '_' }));
+        }
+        out
+    };
+    // `match self.pending` and the `{` that moved up are the same.
+    assert_eq!(marks(&ma[1]), "        _____ ____");
+    assert_eq!(marks(&ma[2]), "            ________");
+    assert!(marks(&ma[3]).contains("entry"), "{}", ma[3]);
+    assert_eq!(marks(&ma[4]), "        _");
+    let chain = marks(&mb[2]);
+    assert!(
+        chain.starts_with("        _____ _____________get"),
+        "{chain}"
+    );
+    assert!(chain.contains("&amp;key"), "{chain}");
+    // A `get` of a removed line two lines down isn't taken for this one.
+    assert!(marks(&ma[5]).contains("get"), "{}", ma[5]);
+}
