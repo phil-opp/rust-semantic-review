@@ -1248,10 +1248,10 @@ impl Data {
             let Some(m) = moved(side, i).filter(|m| m.start as usize == i) else {
                 return String::new();
             };
-            let dir = if side == '-' {
-                "moved to"
-            } else {
-                "moved from"
+            let dir = match side {
+                '-' => "moved to",
+                _ if m.extracted => "extracted from",
+                _ => "moved from",
             };
             let target = match self.item(&m.other) {
                 Some(o) if m.other != it.info.id => format!(
@@ -1704,12 +1704,20 @@ impl Data {
                     + usize::from(n.is_some_and(|b| moved('+', b).is_some()))
             })
             .sum::<usize>();
+        // A new type alias's lines are extracted from a signature rather
+        // than moved as they are.
+        let moved_word = if !it.moved_lines.is_empty() && it.moved_lines.iter().all(|m| m.extracted)
+        {
+            "extracted"
+        } else {
+            "moved"
+        };
         // Names that refer to other items with the same text.
         let retargeted = it.retargeted.len();
         let stats = format!(
             r#"<span class="d-add">+{added}</span> <span class="d-del">−{removed}</span>{}{}{}"#,
             if moved_count > 0 {
-                format!(r#" <span class="d-mv">({moved_count} moved)</span>"#)
+                format!(r#" <span class="d-mv">({moved_count} {moved_word})</span>"#)
             } else {
                 String::new()
             },
@@ -1743,7 +1751,7 @@ impl Data {
             }
             Status::Added | Status::Removed => {
                 let moved = if moved_count > 0 {
-                    format!(r#", <span class="d-mv">{moved_count} moved</span>"#)
+                    format!(r#", <span class="d-mv">{moved_count} {moved_word}</span>"#)
                 } else {
                     String::new()
                 };
