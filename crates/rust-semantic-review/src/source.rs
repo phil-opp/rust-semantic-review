@@ -87,6 +87,23 @@ pub struct Checkout {
 }
 
 impl Checkout {
+    /// The analyzed subdirectory of the repository (`git` and `stage`
+    /// from a subdirectory), e.g. `crates/foo/`; empty for all of it.
+    pub fn prefix(&self) -> &str {
+        match (&self.git, &self.stage) {
+            (Some(g), _) => &g.prefix,
+            (None, Some(s)) => &s.prefix,
+            _ => "",
+        }
+    }
+
+    /// The whole checkout that an analyzed directory (`dir`) is in: the
+    /// directory itself, unless a subdirectory is analyzed.
+    pub fn tree_of<'a>(&self, dir: &'a Path) -> &'a Path {
+        let depth = self.prefix().split('/').filter(|c| !c.is_empty()).count();
+        dir.ancestors().nth(depth).unwrap_or(dir)
+    }
+
     /// Copies two directories, so that tools run on them (`cargo metadata`
     /// writes a `Cargo.lock`) never touch the originals.
     pub fn from_dirs(base: &Path, head: &Path, trust: Trust) -> Result<Self> {

@@ -430,8 +430,8 @@ fn analyze_all(
         staged_dir,
     ]);
     let mut tree = |i: usize| trees[i].take().expect("analyzed above");
-    let base = analyze_side(&checkout.base_dir, tree(0), how, "base");
-    let head = analyze_side(&checkout.head_dir, tree(1), how, "head");
+    let base = analyze_side(&checkout.base_dir, tree(0), checkout, how, "base");
+    let head = analyze_side(&checkout.head_dir, tree(1), checkout, how, "head");
     if let (Some(path), Some(tree)) = (how.save_head, &checkout.head_tree) {
         let start = std::time::Instant::now();
         match reuse::save(path, &how.key(tree, &checkout.head_dir), &head) {
@@ -509,7 +509,7 @@ fn analyze_all(
                 }
             });
             Some(reused.unwrap_or_else(|| {
-                since_compare(analyze_side(&s.dir, syntax(&s.dir), how, "since"))
+                since_compare(analyze_side(&s.dir, syntax(&s.dir), checkout, how, "since"))
             }))
         }
         _ => None,
@@ -518,7 +518,7 @@ fn analyze_all(
     // index.
     let since = since.or_else(|| {
         let st = checkout.staged.as_ref()?;
-        let commit = analyze_side(&st.dir, tree(2), how, "HEAD");
+        let commit = analyze_side(&st.dir, tree(2), checkout, how, "HEAD");
         Some(compare(
             (&st.dir, commit),
             (&checkout.base_dir, base.clone()),
@@ -675,6 +675,7 @@ fn syntax_all(roots: &[Option<&Path>]) -> Vec<Option<Syntax>> {
 fn analyze_side(
     root: &Path,
     (crates, analysis): Syntax,
+    checkout: &source::Checkout,
     how: &Settings,
     label: &str,
 ) -> (analyze::Analysis, String) {
@@ -694,6 +695,7 @@ fn analyze_side(
         dirs.dedup();
         let refined = semantic::refine(
             root,
+            checkout.tree_of(root),
             &dirs,
             how.trust,
             how.target_dir,
@@ -757,7 +759,7 @@ fn analyze_side(
     }
     #[cfg(not(feature = "semantic"))]
     {
-        let _ = (label, how);
+        let _ = (label, how, checkout);
         (analysis, "syntax only (built without rust-analyzer)".into())
     }
 }

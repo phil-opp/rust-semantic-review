@@ -1805,8 +1805,13 @@ fn on_mouse_over(app: &mut App, el: &Element) {
                     false if !it.unsafe_code.is_empty() => " · removes unsafe code",
                     false => "",
                 },
-                if d.external(&id).is_some() {
-                    "outside the analyzed crates · click for its docs".to_string()
+                if let Some(e) = d.external(&id) {
+                    match &e.location {
+                        Some(l) => {
+                            format!("outside the analyzed crates · in <code>{}</code>", esc(l))
+                        }
+                        None => "outside the analyzed crates · click for its docs".to_string(),
+                    }
                 } else {
                     let st = d.status_html(it);
                     if st.is_empty() {
