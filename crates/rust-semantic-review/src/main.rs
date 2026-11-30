@@ -654,7 +654,7 @@ fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis,
                     stats.functions, stats.resolved_sites, stats.unresolved_sites, stats.externals
                 );
                 eprintln!(
-                    "{label}: {} in {:.0} s, calls resolved in {:.0} s ({} thread{}), public API and external items in {:.0} s",
+                    "{label}: {} in {:.0} s, calls resolved in {:.0} s ({} thread{}{}), public API and external items in {:.0} s",
                     if stats.updated > 0 {
                         "updated the previous tree's workspace"
                     } else {
@@ -664,6 +664,10 @@ fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis,
                     stats.calls_secs,
                     stats.threads,
                     if stats.threads == 1 { "" } else { "s" },
+                    match stats.kept {
+                        0 => String::new(),
+                        n => format!(", {n} kept from the previous tree"),
+                    },
                     stats.rest_secs,
                 );
                 let mut note = match how.trust {

@@ -17,8 +17,8 @@ use anyhow::{Context, Result};
 use model::{Call, External, Kind, Ref};
 use ra_ap_hir::ChangeWithProcMacros;
 use ra_ap_ide::{
-    AnalysisHost, CallHierarchyConfig, FilePosition, FileRange, GotoDefinitionConfig, HoverConfig,
-    HoverDocFormat, NavigationTarget, SubstTyLen, SymbolKind, TextRange, TextSize,
+    AnalysisHost, CallHierarchyConfig, Crate, FilePosition, FileRange, GotoDefinitionConfig,
+    HoverConfig, HoverDocFormat, NavigationTarget, SubstTyLen, SymbolKind, TextRange, TextSize,
 };
 use ra_ap_ide_db::ra_fixture::RaFixtureConfig;
 use ra_ap_load_cargo::{
@@ -31,7 +31,7 @@ use ra_ap_project_model::{
 };
 use ra_ap_vfs::{Change as VfsChange, Vfs, VfsPath};
 use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -56,6 +56,9 @@ pub struct Stats {
     /// Workspaces that were already loaded for another tree and given
     /// this tree's files, instead of being loaded again.
     pub updated: usize,
+    /// Functions whose calls were taken from the previous tree, as nothing
+    /// that changed can change them.
+    pub kept: usize,
     /// Seconds spent loading (or updating) the workspaces, resolving the calls, and
     /// determining the public API and describing external items.
     pub load_secs: f64,
@@ -128,6 +131,8 @@ pub fn refine(
                     folders,
                     vfs_root: root.clone(),
                     current: root.clone(),
+                    affected: None,
+                    resolved: HashMap::new(),
                 },
                 Err(e) => {
                     let rel = rel_dir.display().to_string();
@@ -158,11 +163,34 @@ pub fn refine(
             by_name_pos: &by_name_pos,
             analysis,
         };
-        let resolved = ctx.resolve_all(host, &ids, threads);
-        for (id, r) in ids.into_iter().zip(resolved) {
+        // A function of a crate that no changed file can affect calls what
+        // it called in the previous tree.
+        let ra = host.analysis();
+        let mut crates_of: HashMap<&str, bool> = HashMap::new();
+        let mut unaffected = |id: &String| -> bool {
+            let Some(affected) = &ws.affected else {
+                return false;
+            };
+            let file = analysis.items[id].info.file.as_str();
+            *crates_of.entry(file).or_insert_with(|| {
+                paths
+                    .file_id(vfs, file)
+                    .and_then(|f| ra.relevant_crates_for(f).ok())
+                    .is_some_and(|c| !c.is_empty() && c.iter().all(|c| !affected.contains(c)))
+            })
+        };
+        let (kept, to_resolve): (Vec<String>, Vec<String>) = ids
+            .into_iter()
+            .partition(|id| ws.resolved.contains_key(id) && unaffected(id));
+        stats.kept += kept.len();
+        let mut resolved = ctx.resolve_all(host, &to_resolve, threads);
+        resolved.extend(kept.iter().map(|id| ws.resolved.get(id).cloned()));
+        let mut now = HashMap::new();
+        for (id, r) in to_resolve.into_iter().chain(kept).zip(resolved) {
             let Some(r) = r else {
                 continue;
             };
+            now.insert(id.clone(), r.clone());
             done.insert(id.clone());
             stats.functions += 1;
             stats.resolved_sites += r.resolved_sites;
@@ -177,6 +205,7 @@ pub fn refine(
                 .uses
                 .retain(|u| !calls.iter().any(|c| c.to == u.to));
         }
+        ws.resolved = now;
         let called = Instant::now();
         crate::public_api::apply(
             &crate::public_api::Ctx {
@@ -240,6 +269,7 @@ fn threads() -> usize {
 }
 
 /// What rust-analyzer says about one function's calls.
+#[derive(Clone)]
 struct Resolved {
     /// The analyzed functions it calls.
     calls: BTreeSet<String>,
@@ -654,6 +684,11 @@ struct Workspace {
     vfs_root: PathBuf,
     /// The tree whose files it has now.
     current: PathBuf,
+    /// The crates that the last update could change the analysis of: those
+    /// with a changed file and their dependents. `None` after a load.
+    affected: Option<HashSet<Crate>>,
+    /// The functions' calls in the previous tree, by item.
+    resolved: HashMap<String, Resolved>,
 }
 
 impl Workspace {
@@ -686,7 +721,20 @@ impl Workspace {
         }
         let mut change = ChangeWithProcMacros::default();
         let mut created_or_deleted = false;
-        for (_, file) in self.vfs.take_changes() {
+        let files = self.vfs.take_changes();
+        let file_ids: Vec<ra_ap_vfs::FileId> = files.keys().copied().collect();
+        // The crates of the changed files, before and after the change (a
+        // file may be removed, or added).
+        let mut changed_crates = HashSet::new();
+        let mut add_crates = |host: &AnalysisHost| -> Result<()> {
+            let ra = host.analysis();
+            for &file in &file_ids {
+                changed_crates.extend(ra.relevant_crates_for(file)?);
+            }
+            Ok(())
+        };
+        add_crates(&self.host).map_err(|_| anyhow::anyhow!("cancelled"))?;
+        for (_, file) in files {
             created_or_deleted |= file.is_created_or_deleted();
             let text = match file.change {
                 VfsChange::Create(bytes, _) | VfsChange::Modify(bytes, _) => {
@@ -700,6 +748,16 @@ impl Workspace {
             change.set_roots(self.folders.partition(&self.vfs));
         }
         self.host.apply_change(change);
+        add_crates(&self.host).map_err(|_| anyhow::anyhow!("cancelled"))?;
+        let ra = self.host.analysis();
+        let mut affected = HashSet::new();
+        for krate in changed_crates {
+            affected.extend(
+                ra.transitive_rev_deps(krate)
+                    .map_err(|_| anyhow::anyhow!("cancelled"))?,
+            );
+        }
+        self.affected = Some(affected);
         self.current = root.to_path_buf();
         Ok(true)
     }
