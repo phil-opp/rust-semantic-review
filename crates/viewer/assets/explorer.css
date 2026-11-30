@@ -298,7 +298,7 @@ a.ref:hover { text-decoration: underline; }
 .pr-meta .pm-k { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .pr-meta .pm-ref { color: var(--text); overflow-wrap: anywhere; }
 .pr-meta .pm-at { white-space: nowrap; }
-.page h2 { font: 600 18px var(--sans); border-bottom: 1px solid var(--border); padding-bottom: 4px; margin: 28px 0 10px; }
+.page h2 { font: 600 18px var(--sans); border-bottom: 1px solid var(--border); padding-bottom: 4px; margin: 44px 0 10px; }
 .modbox { border: 1px solid var(--border); border-radius: 8px; margin: 12px 0; background: var(--bg); }
 .modbox > .modbox-h { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel); border-radius: 8px 8px 0 0; }
 .modbox > .modbox-b { padding: 4px 12px 10px; }
@@ -1137,7 +1137,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   .page h1 { font-size: 20px; overflow-wrap: anywhere; }
   .page h1 .title-name { font-size: 19px; }
   .page .sub { overflow-wrap: anywhere; }
-  .page h2 { font-size: 17px; margin-top: 22px; }
+  .page h2 { font-size: 17px; margin-top: 34px; }
   .ientry { padding: 10px; }
   /* Review buttons go below the item's name instead of beside it. */
   .irow { grid-template-columns: minmax(0, 1fr); }
@@ -1205,11 +1205,14 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 /* Changed items (overview): a section per call graph, its heading kept
    in view while its items scroll past (at the top of the page's padding,
    which sticky positioning leaves out). */
-.cgi { margin: 0 0 24px; }
+/* Sections are spaced well apart, so that where one graph's items end is
+   clear without reading the headings. */
+.cgi { margin: 0 0 44px; }
 /* A row body that is rendered once it comes near the view. */
 .irow > .lazy-body { grid-column: 1 / -1; min-height: 48px; }
 .cgi-h { position: sticky; top: -22px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
-  margin: 0 -34px; padding: 8px 34px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  margin: 0 -34px; padding: 8px 34px; background: color-mix(in srgb, var(--border) 35%, var(--bg));
+  border-block: 1px solid var(--border); }
 .cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .cgi-title code { font: 600 15px var(--mono); }
 .cgi-acts { display: flex; gap: 4px; }
@@ -1221,7 +1224,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 /* Changed call graphs (overview): one card per graph, its parts
    labeled on the left (stacked on a phone). */
 .irow.cgraph { padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--border) 55%, transparent); border-radius: 8px; }
-.irow.cgraph + .irow.cgraph { margin-top: 12px; }
+.irow.cgraph + .irow.cgraph { margin-top: 20px; }
 .cgraph .cg-roots { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
 /* A graph of one function: its link as the heading, in the text color. */
 .cgraph .cg-roots a.ref { color: inherit; }
