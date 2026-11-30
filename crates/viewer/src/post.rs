@@ -581,7 +581,12 @@ pub fn part_label(unit: &str) -> String {
 /// The address of lines of a file on GitHub, in the compared version:
 /// the PR's commit for `RIGHT`, the base's for `LEFT`. No lines for the
 /// whole file.
-fn blob_url(pr: &PrMeta, path: &str, side: &str, lines: Option<(usize, usize)>) -> String {
+pub(crate) fn blob_url(
+    pr: &PrMeta,
+    path: &str,
+    side: &str,
+    lines: Option<(usize, usize)>,
+) -> String {
     let rev = if side == "LEFT" {
         if pr.base_commit.is_empty() {
             &pr.base_rev

@@ -141,6 +141,11 @@ code { font-size: .92em; }
 .view { position: absolute; inset: 0; display: none; }
 .view.active { display: block; }
 .page { overflow: auto; padding: 22px 34px 80px; }
+/* On wide screens, the page's content stays at most 1440px wide, centred:
+   wider, code and diff boxes stretch far past their lines and the review
+   buttons at their right edge end up far from the code. Its own text is
+   narrower still (see .docs). */
+.page { padding-inline: max(34px, calc((100% - 1440px) / 2)); }
 
 /* Sidebar */
 .side-h { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 14px 4px; }
@@ -182,6 +187,9 @@ code { font-size: .92em; }
 .vis { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
 .vis.pub { color: var(--added); border-color: var(--added-bg); }
 .kind { font: 600 11px var(--sans); text-transform: lowercase; color: var(--muted); }
+/* Centered on the file name's capitals rather than on its line box, which
+   reaches lower for descenders. */
+svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; transform: translateY(-2.5px); }
 /* SemVer labels: differ in border style and icon too, not only in color. */
 .api { display: inline-block; font: 600 11px/16px var(--sans); padding: 0 6px; border-radius: 3px; white-space: nowrap; cursor: help; }
 .api-breaking { color: var(--removed); border: 1.5px solid var(--removed); }
