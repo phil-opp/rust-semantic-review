@@ -78,8 +78,10 @@ pub struct Checkout {
     /// The git tree of the head, for PRs: an analysis of it can be reused
     /// for any commit with the same tree (see [`crate::reuse`]).
     pub head_tree: Option<String>,
+    /// For `stage`: what the page compares (see [`model::StageMeta`]).
+    pub stage: Option<model::StageMeta>,
     // Keeps temporary directories alive for as long as the checkout is used.
-    _temp: Option<tempfile::TempDir>,
+    pub(crate) _temp: Option<tempfile::TempDir>,
 }
 
 impl Checkout {
@@ -118,6 +120,7 @@ impl Checkout {
             git: None,
             since: None,
             head_tree: None,
+            stage: None,
             _temp: Some(temp),
         })
     }
@@ -211,6 +214,7 @@ impl Checkout {
             }),
             since: None,
             head_tree: None,
+            stage: None,
             _temp: Some(temp),
         })
     }
@@ -387,6 +391,7 @@ impl Checkout {
             }),
             since,
             head_tree: Some(head_tree),
+            stage: None,
             _temp: Some(temp),
         })
     }
@@ -903,7 +908,7 @@ pub fn git_output(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// A project key from its parts (see [`model::Meta::project`]).
-fn project_key(parts: &[&str]) -> String {
+pub(crate) fn project_key(parts: &[&str]) -> String {
     format!("{:016x}", model::stable_hash(&parts.join("\n")))
 }
 
@@ -922,7 +927,7 @@ fn rev_parse(repo: &Path, rev: &str) -> Result<String> {
 /// directory. Those files are removed unless the project is trusted.
 /// Symlinks are always removed, so that no file outside the tree is read
 /// and embedded in the page. Only ever called on temporary copies.
-fn sanitize(dir: &Path, trust: Trust) -> Result<()> {
+pub(crate) fn sanitize(dir: &Path, trust: Trust) -> Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();

@@ -19,6 +19,7 @@ fn empty() -> Data {
             commits: Vec::new(),
             versions: Default::default(),
             run_url: None,
+            stage: None,
         },
         crates: vec!["c".into()],
         items: BTreeMap::new(),

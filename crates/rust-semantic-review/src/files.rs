@@ -291,12 +291,15 @@ pub fn changed_files(base: &Path, head: &Path, skip: &[&str]) -> Vec<ChangedFile
 /// `extern` blocks, …) is split into parts (`texts` are the base and head
 /// file); the rest are changed lines outside items and parts. Imports and
 /// module declarations (their effect is on the items), blank lines and
-/// comments don't count. Returns the number of those lines, the hunks
-/// reduced to them (with context), and the changed parts.
+/// comments don't count, unless `all` is set: a `stage` page needs every
+/// changed line to be part of something that can be staged. Returns the
+/// number of those lines, the hunks reduced to them (with context), and
+/// the changed parts.
 pub fn outside_items<'a>(
     file: &ChangedFile,
     items: impl Iterator<Item = &'a model::Item>,
     texts: (&str, &str),
+    all: bool,
 ) -> (u32, Vec<SourceLine>, Vec<PartChange>) {
     // Line spans (1-based, inclusive) of the items on each side.
     let (old_parts, old_decls) = rust_outline(texts.0);
@@ -330,11 +333,16 @@ pub fn outside_items<'a>(
         (&mut old, old_decls, &old_parts),
         (&mut new, new_decls, &new_parts),
     ] {
-        spans.extend(decls);
+        if !all {
+            spans.extend(decls);
+        }
         spans.extend(parts.iter().map(|d| (d.first + 1, d.last + 1)));
     }
     let ignorable = |text: &str| {
         let t = text.trim();
+        if all {
+            return false;
+        }
         t.is_empty()
             || t.starts_with("//")
             || t.starts_with("use ")

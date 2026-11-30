@@ -20,6 +20,7 @@ mod semver;
 mod semver_checks;
 mod sigdiff;
 mod source;
+mod stage;
 #[cfg(test)]
 mod tests;
 mod unsafety;
@@ -125,6 +126,24 @@ enum Input {
     },
     /// Two directories with the old and new source tree.
     Dirs { base: PathBuf, head: PathBuf },
+    /// What `git add` would stage in a local repository: the changes from
+    /// the index to the working tree. The page's verdicts then choose what
+    /// to stage, and its command stages them with `stage --apply`.
+    Stage {
+        /// The repository, or a subdirectory of it to analyze only that.
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        /// Leave out untracked files. By default the page has them (not
+        /// ignored ones), folded in a section of their own, as `git add -A`
+        /// would stage them.
+        #[arg(long)]
+        tracked_only: bool,
+        /// Stage what a page chose, from the JSON its command passes (`-`
+        /// for stdin), instead of making a page. Changes nothing if the
+        /// index or one of the files changed since the page was made.
+        #[arg(long, value_name = "FILE")]
+        apply: Option<PathBuf>,
+    },
 }
 
 const TEMPLATE: &str = include_str!("../../viewer/assets/explorer.html");
@@ -186,6 +205,18 @@ fn main() -> Result<()> {
         }
         Input::Git { repo, base, head } => source::Checkout::from_git(repo, base, head, trust)?,
         Input::Dirs { base, head } => source::Checkout::from_dirs(base, head, trust)?,
+        Input::Stage {
+            repo,
+            apply: Some(from),
+            ..
+        } => {
+            let summary = stage::apply(repo, &stage::read_request(from)?)?;
+            eprintln!("{summary}");
+            return Ok(());
+        }
+        Input::Stage {
+            repo, tracked_only, ..
+        } => stage::checkout(repo, !*tracked_only, trust)?,
     };
     // Build scripts and proc macros are built once, for all versions: the
     // registry dependencies are the same in each (only the workspace's own
@@ -372,6 +403,7 @@ fn analyze_all(
         commits: Vec::new(),
         versions: Default::default(),
         run_url: None,
+        stage: checkout.stage.clone(),
     };
     let since = match &checkout.since {
         Some(source::Since::Changes(s)) => {
@@ -473,6 +505,7 @@ fn compare(
         .collect();
     // The analysis has had Cargo download the dependencies' sources.
     let registry = lockfile::registry_sources();
+    let stage = output.meta.stage.is_some();
     for f in &mut files {
         lockfile::add_info(&mut f.lock, &registry);
         f.analyzed = analyzed.contains(f.path.as_str());
@@ -482,7 +515,7 @@ fn compare(
             (f.added_lines, f.removed_lines) = files::changed_lines(&f.hunks);
             // The items show the other changes: keep only these.
             (f.outside_items, f.hunks, f.parts) =
-                files::outside_items(f, output.items.values(), (&old, &new));
+                files::outside_items(f, output.items.values(), (&old, &new), stage);
         }
     }
     output.files = files;

@@ -109,6 +109,8 @@ struct Edge {
 struct Review {
     /// Review mode: the controls for marking are shown.
     on: bool,
+    /// A `stage` page: the verdicts choose what to stage (see `stage`).
+    stage: bool,
     /// Storage key of this PR's marks.
     key: String,
     /// The page shows the changes since an earlier commit, not the whole
@@ -354,6 +356,40 @@ pub fn hunk_controls(item: &str, old: &[usize], new: &[usize]) -> String {
         .collect()
 }
 
+/// Sets up the review state of a page with these verdicts (on units or
+/// hunks, all up to date), for tests of what uses them.
+#[cfg(test)]
+pub fn set_for_test(d: &Data, verdicts: &[(&str, Verdict)]) {
+    let units = units_in_order(d);
+    let (hunks, prints) = hunks_and_prints(d, &units);
+    REVIEW.with(|r| {
+        *r.borrow_mut() = Review {
+            on: true,
+            stage: d.out.meta.stage.is_some(),
+            marks: verdicts
+                .iter()
+                .filter_map(|(id, _)| Some((id.to_string(), *prints.get(*id)?)))
+                .collect(),
+            notes: verdicts
+                .iter()
+                .map(|(id, v)| {
+                    (
+                        id.to_string(),
+                        Note {
+                            verdict: *v,
+                            text: String::new(),
+                        },
+                    )
+                })
+                .collect(),
+            units: units.into_iter().map(|(id, _)| id).collect(),
+            prints,
+            hunks,
+            ..Default::default()
+        }
+    });
+}
+
 /// Sets a file's hunks, for tests of what shows them.
 #[cfg(test)]
 pub fn set_hunks_for_test(path: &str, list: Vec<Hunk>) {
@@ -446,6 +482,11 @@ fn file_print(f: &ChangedFile) -> u64 {
 /// also to the pages of the changes since an earlier commit.
 fn identity(d: &Data) -> String {
     let meta = &d.out.meta;
+    if let (Some(stage), Some(project)) = (&meta.stage, &meta.project) {
+        // Per index: once the choices are staged, the next page starts
+        // afresh.
+        return format!("stage:{project}:{}", stage.index_tree);
+    }
     match (&meta.pr, &meta.project) {
         (Some(pr), _) => format!("{}#{}", pr.repo, pr.number),
         (None, Some(project)) => format!("local:{project}"),
@@ -556,7 +597,7 @@ fn units_in_order(d: &Data) -> Vec<(String, u64)> {
     }
     // In the order the overview's "Changed files" shows them.
     let mut files: Vec<&ChangedFile> = d.out.files.iter().filter(|f| is_unit_file(f)).collect();
-    files.sort_by_key(|f| crate::files::file_rank(f));
+    files.sort_by_key(|f| crate::files::file_rank(d, f));
     out.extend(files.iter().map(|f| (file_unit(&f.path), file_print(f))));
     out
 }
@@ -983,6 +1024,7 @@ pub fn load(d: &Data) {
     REVIEW.with(|r| {
         *r.borrow_mut() = Review {
             on,
+            stage: d.out.meta.stage.is_some(),
             key,
             since,
             prints,
@@ -1478,6 +1520,23 @@ pub fn mark_same_change(d: &Data, id: &str) {
     }
 }
 
+/// Whether the page is a `stage` page, whose verdicts choose what to
+/// stage: "Stage" and "Skip" instead of a review's verdicts.
+pub fn staging() -> bool {
+    REVIEW.with(|r| r.borrow().stage)
+}
+
+/// Every unit in reading order.
+pub fn units() -> Vec<String> {
+    REVIEW.with(|r| r.borrow().units.clone())
+}
+
+/// Whether a unit (or hunk) is marked, up to date, with an approval: on
+/// a `stage` page, chosen to be staged.
+pub fn approved(id: &str) -> bool {
+    mark(id) == Some(Mark::Done) && note(id).verdict == Verdict::Approve
+}
+
 /// The storage key of this PR's marks: which pull request (or local
 /// project) the page is about.
 pub fn key() -> String {
@@ -1659,6 +1718,9 @@ fn snippet(text: &str) -> String {
 /// change of an item (a hunk), the whole item when it has several, or
 /// just the unit.
 fn actions(id: &str) -> String {
+    if staging() {
+        return stage_actions(id);
+    }
     if hunk_item(id).is_some() {
         return r#"<button class="rv-btn approve" data-rv-act="approve" title="Approve only this change (a, after n/p)">✓ Approve change</button><button class="rv-btn changes" data-rv-act="changes" title="Say what to change here (r, after n/p)">✗ Request changes</button><button class="rv-btn comment" data-rv-act="comment" title="Comment on this change (c, after n/p)">✎ Comment</button>"#.to_string();
     }
@@ -1688,6 +1750,39 @@ fn actions(id: &str) -> String {
     ACTIONS.to_string()
 }
 
+/// The buttons of a `stage` page: stage or skip, without comments.
+fn stage_actions(id: &str) -> String {
+    let (what, scope) = if hunk_item(id).is_some() {
+        ("this change", String::new())
+    } else {
+        let n = hunks_of(id).len();
+        let what = if id.starts_with("file:") {
+            "file"
+        } else {
+            "item"
+        };
+        if n > 1 {
+            (
+                if what == "file" {
+                    "the whole file"
+                } else {
+                    "the whole item"
+                },
+                format!(
+                    r#"<span class="rv-scope" title="These buttons decide for the whole {what}. Each change also has its own buttons.">Whole {what} ({n} changes):</span>"#
+                ),
+            )
+        } else if what == "file" {
+            ("this file", String::new())
+        } else {
+            ("this item", String::new())
+        }
+    };
+    format!(
+        r#"{scope}<button class="rv-btn approve" data-rv-act="approve" title="Stage {what}, and go on (a)">✓ Stage</button><button class="rv-btn changes" data-rv-act="changes" title="Leave {what} unstaged, and go on (r)">✗ Skip</button>"#
+    )
+}
+
 fn control_inner(id: &str, m: Mark) -> String {
     let n = note(id);
     let text = if n.text.trim().is_empty() {
@@ -1703,6 +1798,8 @@ fn control_inner(id: &str, m: Mark) -> String {
         Mark::Open => actions(id),
         Mark::Done => {
             let (class, label, what) = match n.verdict {
+                Verdict::Approve if staging() => ("approved", "✓ To stage", "To stage"),
+                Verdict::Changes if staging() => ("changes", "✗ Skipped", "Stays unstaged"),
                 Verdict::Approve => ("approved", "✓ Approved", "Approved"),
                 Verdict::Changes => ("changes", "✗ Changes requested", "You requested changes"),
                 Verdict::Comment => ("commented", "✎ Commented", "You commented"),
@@ -1832,10 +1929,11 @@ pub fn update_progress() {
         None => format!(r#"<span class="dim">Nothing to review</span>{EXIT}"#),
         Some(percent) => {
             let all = done == total;
+            let did = if staging() { "decided" } else { "reviewed" };
             let count = if all {
-                format!("✓ All {total} reviewed")
+                format!("✓ All {total} {did}")
             } else {
-                format!("{done} / {total} reviewed")
+                format!("{done} / {total} {did}")
             };
             let next = if all {
                 String::new()
@@ -1844,10 +1942,20 @@ pub fn update_progress() {
                     .to_string()
             };
             format!(
-                r#"<span class="rv-progress{}" title="Reviewed items and files"><span class="rv-count">{count}</span><span class="rv-meter"><span style="width:{percent}%"></span></span></span>{next}<button id="rv-finish" class="{}" title="Collect your verdicts and comments for GitHub">Finish<span class="btn-label"> review</span>…</button>{load}<button id="rv-marks" title="Take your marks to another page, or clear them">Marks…</button>{EXIT}"#,
+                r#"<span class="rv-progress{}" title="Reviewed items and files"><span class="rv-count">{count}</span><span class="rv-meter"><span style="width:{percent}%"></span></span></span>{next}{finish}{load}<button id="rv-marks" title="Take your marks to another page, or clear them">Marks…</button>{EXIT}"#,
                 if all { " all" } else { "" },
-                if all { "primary" } else { "" },
                 load = load_offer(),
+                finish = if staging() {
+                    format!(
+                        r#"<button id="rv-finish" class="{}" title="Get the command that stages what you chose">Stage…</button>"#,
+                        if all { "primary" } else { "" }
+                    )
+                } else {
+                    format!(
+                        r#"<button id="rv-finish" class="{}" title="Collect your verdicts and comments for GitHub">Finish<span class="btn-label"> review</span>…</button>"#,
+                        if all { "primary" } else { "" }
+                    )
+                },
             )
         }
     };
@@ -2085,6 +2193,7 @@ mod tests {
         REVIEW.with(|r| {
             *r.borrow_mut() = Review {
                 on: true,
+                stage: false,
                 key: String::new(),
                 since: false,
                 prints,

@@ -84,6 +84,7 @@ cargo build --release   # rustup installs the toolchain from rust-toolchain.toml
 ./target/release/rust-semantic-review pr rust-lang/log#613   # needs git; gh adds the title and review threads
 ./target/release/rust-semantic-review git path/to/repo main my-branch
 ./target/release/rust-semantic-review dirs fixtures/demo/base fixtures/demo/head
+./target/release/rust-semantic-review stage path/to/repo   # choose what to stage, like `git add -p`
 ```
 
 | Option | |
@@ -96,6 +97,8 @@ cargo build --release   # rustup installs the toolchain from rust-toolchain.toml
 | `--semver-checks` | Also run cargo-semver-checks (`cargo install cargo-semver-checks`). Only in a sandbox. |
 | `--base REV` | `pr`: compare against this revision instead of the merge base. |
 | `--since COMMIT` | `pr`: also write a page of what changed since an earlier commit of the PR. |
+| `--tracked-only` | `stage`: leave out untracked files. |
+| `--apply FILE` | `stage`: stage what a page chose (the page's command passes it; `-` for stdin). |
 
 `cargo build --release --features wasm-opt` makes the page smaller, at the cost of about 5 more minutes of build time.
 
