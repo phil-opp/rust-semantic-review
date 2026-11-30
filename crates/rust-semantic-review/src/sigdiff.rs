@@ -592,7 +592,9 @@ impl Cx<'_> {
         }
         // Matched by key, in the new order.
         let mut matched_old_order = Vec::new();
-        for np in &n.pieces {
+        // Added pieces: their index in `n.pieces`, their edit and its group.
+        let mut added = Vec::new();
+        for (ni, np) in n.pieces.iter().enumerate() {
             self.about(label, &np.key);
             let ntext = &new[np.range.clone()];
             // Each old piece pairs at most once (keys like `_` repeat).
@@ -691,9 +693,10 @@ impl Cx<'_> {
                 }
                 None => {
                     let g = self.g();
+                    added.push((ni, edits.len(), g));
                     edits.push(Edit {
                         range: np.range.clone(),
-                        spans: marked(ntext, true, g),
+                        spans: marked_added(ntext, g),
                     });
                     self.note(format!("{label} {} added", code(ntext, n.strip)), vec![g]);
                 }
@@ -720,10 +723,30 @@ impl Cx<'_> {
                 None => (n.pieces[0].range.start, format!("{otext}{}", n.sep)),
             };
             let g = self.g();
-            edits.push(Edit {
-                range: pos..pos,
-                spans: marked(&text, false, g),
-            });
+            // An added piece in its place (one per line, as fields of a
+            // multi-line definition): the lines both have, such as equal
+            // attributes, stay unchanged.
+            let next = match pred {
+                Some(p) => n
+                    .pieces
+                    .iter()
+                    .position(|np| np.key == p.key)
+                    .map(|i| i + 1),
+                None => Some(0),
+            };
+            let replaced = added
+                .iter()
+                .position(|&(ni, ..)| n.sep.is_empty() && Some(ni) == next);
+            match replaced {
+                Some(k) => {
+                    let (ni, e, added_g) = added.remove(k);
+                    edits[e].spans = line_diff(otext, &new[n.pieces[ni].range.clone()], g, added_g);
+                }
+                None => edits.push(Edit {
+                    range: pos..pos,
+                    spans: vec![DiffSpan::Removed { text, g }],
+                }),
+            }
             self.note(format!("{label} {} removed", code(otext, o.strip)), vec![g]);
         }
     }
@@ -1058,9 +1081,11 @@ fn tokenize(s: &str) -> Vec<&str> {
     out
 }
 
-/// An added or removed text, with surrounding whitespace (indentation,
-/// line breaks) kept unmarked.
-fn marked(text: &str, added: bool, g: u32) -> Vec<DiffSpan> {
+/// An added text, with surrounding whitespace (indentation, line breaks)
+/// kept unmarked. A removed text stays one span: its whitespace is not
+/// part of the new text, which `Same` spans are (the viewer counts their
+/// characters to place links), so the viewer leaves it unmarked instead.
+fn marked_added(text: &str, g: u32) -> Vec<DiffSpan> {
     let core = text.trim();
     let start = text.len() - text.trim_start().len();
     let (lead, rest) = text.split_at(if core.is_empty() { 0 } else { start });
@@ -1069,13 +1094,31 @@ fn marked(text: &str, added: bool, g: u32) -> Vec<DiffSpan> {
     } else {
         core.len()
     });
-    let core = core.to_string();
-    let change = if added {
-        DiffSpan::Added { text: core, g }
-    } else {
-        DiffSpan::Removed { text: core, g }
+    let change = DiffSpan::Added {
+        text: core.to_string(),
+        g,
     };
     vec![same(lead), change, same(trail)]
+}
+
+/// A removed piece and the added one in its place, as a line diff: lines
+/// in both stay unchanged, the others are removed (group `removed`) or
+/// added (group `added`).
+fn line_diff(old: &str, new: &str, removed: u32, added: u32) -> Vec<DiffSpan> {
+    use similar::{ChangeTag, TextDiff};
+    let mut spans = Vec::new();
+    for c in TextDiff::from_lines(old, new).iter_all_changes() {
+        let text = c.value();
+        match c.tag() {
+            ChangeTag::Equal => spans.push(same(text)),
+            ChangeTag::Delete => spans.push(DiffSpan::Removed {
+                text: text.to_string(),
+                g: removed,
+            }),
+            ChangeTag::Insert => spans.extend(marked_added(text, added)),
+        }
+    }
+    spans
 }
 
 fn same(text: &str) -> DiffSpan {
@@ -1121,7 +1164,12 @@ mod tests {
             .map(|s| match s {
                 DiffSpan::Same { text } => text.clone(),
                 DiffSpan::Added { text, .. } => format!("[+{text}+]"),
-                DiffSpan::Removed { text, .. } => format!("[-{text}-]"),
+                // Whitespace around removed text is shown unmarked, as
+                // the viewer does.
+                DiffSpan::Removed { text, .. } => {
+                    let (lead, core, trail) = model::split_whitespace(text);
+                    format!("{lead}[-{core}-]{trail}")
+                }
                 DiffSpan::Wrap {
                     before,
                     inner,
@@ -1301,6 +1349,85 @@ mod tests {
                 "variant `V`: field `b: u8` removed"
             ]
         );
+    }
+
+    /// The text of the spans that are part of the new signature.
+    fn new_text(spans: &[DiffSpan]) -> String {
+        spans
+            .iter()
+            .map(|s| match s {
+                DiffSpan::Same { text } | DiffSpan::Added { text, .. } => text.clone(),
+                DiffSpan::Removed { .. } => String::new(),
+                DiffSpan::Wrap {
+                    before,
+                    inner,
+                    after,
+                    unwrap,
+                    ..
+                } if !unwrap => format!("{before}{}{after}", new_text(inner)),
+                DiffSpan::Wrap { inner, .. } => new_text(inner),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn replaced_field_keeps_equal_attributes() {
+        let old = "pub enum Command {\n    Pause,\n    Cancel {\n        #[serde(default)]\n        ids: Vec<String>,\n        #[serde(default)]\n        reason: String,\n    },\n}";
+        let new = "pub enum Command {\n    Pause,\n    Cancel {\n        #[serde(default)]\n        orders: Vec<Order>,\n        #[serde(default)]\n        reason: String,\n    },\n}";
+        let d = diff(Kind::Enum, old, new).unwrap();
+        assert_eq!(
+            show(&d.spans),
+            "pub enum Command {\n    Pause,\n    Cancel {\n        #[serde(default)]\n        [-ids: Vec<String>,-]\n        [+orders: Vec<Order>,+]\n        #[serde(default)]\n        reason: String,\n    },\n}"
+        );
+        assert_eq!(new_text(&d.spans), new);
+        assert_eq!(
+            notes(&d),
+            [
+                "variant `Cancel`: field `#[serde(default)] orders: Vec<Order>` added",
+                "variant `Cancel`: field `#[serde(default)] ids: Vec<String>` removed"
+            ]
+        );
+        // Each note still highlights its own lines.
+        let groups = |removed: bool| -> Vec<u32> {
+            d.spans
+                .iter()
+                .filter_map(|s| match s {
+                    DiffSpan::Removed { g, .. } if removed => Some(*g),
+                    DiffSpan::Added { g, .. } if !removed => Some(*g),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(groups(false), d.notes[0].groups);
+        assert_eq!(groups(true), d.notes[1].groups);
+    }
+
+    #[test]
+    fn removed_text_is_not_new_text() {
+        // The viewer links names by their offset in the new signature, so
+        // the indentation and line breaks of removed lines must not count.
+        let cases = [
+            (
+                Kind::Struct,
+                "pub struct S {\n    a: u8,\n    b: u8,\n}",
+                "pub struct S {\n    b: Item,\n}",
+            ),
+            (
+                Kind::Struct,
+                "pub struct S {\n    a: u8,\n    b: u8,\n}",
+                "pub struct S {\n    a: u8,\n    c: Vec<Item>,\n}",
+            ),
+            (
+                Kind::Enum,
+                "pub enum E {\n    A,\n    B,\n    C(u8),\n}",
+                "pub enum E {\n    A,\n    C(Item),\n}",
+            ),
+            (Kind::Fn, "fn f(a: u8, b: u8)", "fn f(b: Item)"),
+        ];
+        for (kind, old, new) in cases {
+            let d = diff(kind, old, new).unwrap();
+            assert_eq!(new_text(&d.spans), new, "{}", show(&d.spans));
+        }
     }
 
     #[test]
