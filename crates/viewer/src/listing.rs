@@ -188,7 +188,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     }
     let body: String = secs.iter().map(|s| section_html(d, gs, s)).collect();
     format!(
-        r#"<h2>Diffs by call graph {}</h2>{body}"#,
+        r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
         crate::pages::help_html(
             "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants they use and the tests that reach it. An item that several graphs list is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
         )
@@ -276,9 +276,106 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     } else {
         ("cgi", "")
     };
+    // Shown in focus mode only.
+    let step = r#"<span class="cgi-step"><a class="btn" data-cgi-step="-1" title="The previous section">◂ Previous section</a><a class="btn" data-cgi-step="1" title="The next section">Next section ▸</a></span>"#;
+    // Also at its end, for when its last item is read.
+    let foot = r#"<div class="cgi-foot"><a class="btn" data-cgi-step="1" title="The next section">Next section ▸</a></div>"#;
     format!(
-        r#"<section class="{class}" id="{id}"><div class="cgi-h">{head}{toggle}</div>{groups}</section>"#
+        r#"<section class="{class}" id="{id}"><div class="cgi-h">{head}{toggle}{step}</div>{groups}{foot}</section>"#
     )
+}
+
+thread_local! {
+    /// Focus mode: the id of the one section that the overview shows, if
+    /// it is on.
+    static FOCUS: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The overview's sections.
+fn focus_sections() -> Vec<Element> {
+    crate::dom::by_id("view-overview")
+        .map(|v| crate::dom::query_all_in(&v.into(), "section.cgi"))
+        .unwrap_or_default()
+}
+
+/// Shows only section `sec` in focus mode.
+fn show_only(sec: &Element) {
+    for s in focus_sections() {
+        crate::dom::toggle_class(&s, "cgi-shown", &s == sec);
+    }
+    FOCUS.with(|f| *f.borrow_mut() = Some(sec.id()));
+}
+
+/// Turns focus mode on or off. It starts with the section in view.
+pub fn toggle_focus() {
+    let Some(view) = crate::dom::by_id("view-overview") else {
+        return;
+    };
+    let on = !view.class_list().contains("cgi-focus");
+    crate::dom::toggle_class(&view, "cgi-focus", on);
+    if !on {
+        FOCUS.with(|f| *f.borrow_mut() = None);
+        return;
+    }
+    let secs = focus_sections();
+    let top = view.get_bounding_client_rect().top();
+    // The first section that reaches below the top of the view.
+    let cur = secs
+        .iter()
+        .find(|s| s.get_bounding_client_rect().bottom() > top + 80.0)
+        .or(secs.first());
+    if let Some(sec) = cur {
+        show_only(sec);
+        to_top(sec);
+    }
+}
+
+/// Shows the section `delta` steps from the one shown, in focus mode.
+pub fn step(delta: isize) {
+    let secs = focus_sections();
+    let Some(k) = secs
+        .iter()
+        .position(|s| s.class_list().contains("cgi-shown"))
+    else {
+        return;
+    };
+    let Some(sec) = k.checked_add_signed(delta).and_then(|k| secs.get(k)) else {
+        return;
+    };
+    show_only(sec);
+    to_top(sec);
+}
+
+/// In focus mode, shows the section that `el` is in, so that a jump to
+/// `el` can find it.
+pub fn focus_around(el: &Element) {
+    let in_focus =
+        crate::dom::by_id("view-overview").is_some_and(|v| v.class_list().contains("cgi-focus"));
+    if let Some(sec) = crate::dom::closest(el, "section.cgi")
+        && in_focus
+        && !sec.class_list().contains("cgi-shown")
+    {
+        show_only(&sec);
+    }
+}
+
+/// Shows the focused section again after the overview is drawn anew, or
+/// the first if it is gone.
+pub fn restore_focus() {
+    let Some(id) = FOCUS.with(|f| f.borrow().clone()) else {
+        return;
+    };
+    let secs = focus_sections();
+    if let Some(sec) = secs.iter().find(|s| s.id() == id).or(secs.first()) {
+        show_only(sec);
+    }
+}
+
+/// Scrolls section `sec` to the top of the view.
+fn to_top(sec: &Element) {
+    let opts = web_sys::ScrollIntoViewOptions::new();
+    opts.set_block(web_sys::ScrollLogicalPosition::Start);
+    sec.scroll_into_view_with_scroll_into_view_options(&opts);
 }
 
 /// A graph section's heading: its roots, with links to the graph on the

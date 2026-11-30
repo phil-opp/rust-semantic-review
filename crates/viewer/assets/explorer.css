@@ -1243,6 +1243,16 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 /* Reached from the same public items as the graph's band says. */
 .ientry.reach-above > .irow:not(.member) .impact { display: none; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }
+/* Focus mode: one section of the diffs at a time, with buttons to step. */
+.cgi-focus-btn { margin-left: 8px; font: 400 13px var(--sans); vertical-align: middle; }
+.cgi-focus-off, .cgi-step, .cgi-foot { display: none; }
+#view-overview.cgi-focus .cgi-focus-on { display: none; }
+#view-overview.cgi-focus .cgi-focus-off { display: inline; }
+#view-overview.cgi-focus section.cgi:not(.cgi-shown) { display: none; }
+#view-overview.cgi-focus .cgi-step { display: flex; align-items: center; gap: 6px; }
+#view-overview.cgi-focus .cgi-foot { display: flex; justify-content: flex-end; padding: 4px 0 10px; }
+.cgi-step .dim { font: 13px var(--sans); white-space: nowrap; }
+.cgi-shown:first-of-type .cgi-step [data-cgi-step="-1"], .cgi-shown:last-of-type [data-cgi-step="1"] { display: none; }
 @media (max-width: 760px) {
   .cgi { --cgi-pad: 6px; }
   .cgi-h { top: -14px; }
