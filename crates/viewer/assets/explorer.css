@@ -1306,3 +1306,9 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   .side-closed #sidebar:not(.hidden) ~ #side-show { display: block; }
   #side-show { flex: none; width: 22px; padding: 8px 0 0; border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--panel); font-size: 14px; line-height: 1; vertical-align: top; text-align: center; align-self: stretch; }
 }
+/* Untracked files outside the analysis on a `stage` page: one line each. */
+.loose-list { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.loose-list .ientry.loose { border: 0; border-radius: 0; padding: 4px 14px; margin: 0; }
+.loose-list .ientry.loose + .ientry.loose { border-top: 1px solid var(--border); }
+.loose-list .loose-body > summary { display: none; }
+.loose-list .ientry.loose .irow { padding: 0; }
