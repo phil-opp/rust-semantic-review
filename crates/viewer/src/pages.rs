@@ -553,6 +553,7 @@ pub fn render_overview(app: &App) {
     );
     dom::set_html("view-overview", &html);
     crate::listing::observe(&app.d);
+    crate::listing::restore_focus();
     crate::outline::reset_overview();
     crate::outline::sync_overview();
     sync_header_title();

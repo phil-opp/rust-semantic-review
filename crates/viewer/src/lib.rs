@@ -755,6 +755,18 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         open_item(app, &dom::data(&b, "open").unwrap_or_default());
         return;
     }
+    // Focus mode: one section of the overview's diffs at a time.
+    if dom::closest(el, "[data-cgi-focus]").is_some() {
+        listing::toggle_focus();
+        return;
+    }
+    if let Some(b) = dom::closest(el, "[data-cgi-step]") {
+        let delta = dom::data(&b, "cgi-step")
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(0);
+        listing::step(delta);
+        return;
+    }
     // The sidebar's call graphs on the overview: to a graph's diffs.
     if let Some(b) = dom::closest(el, "[data-goto-cgi]") {
         let i = dom::data(&b, "goto-cgi").unwrap_or_default();
@@ -1671,6 +1683,7 @@ fn mark_current_later() {
 /// Scrolls the row of a review control into view and highlights it.
 fn reveal(control: &Element) {
     open_groups_around(control);
+    listing::focus_around(control);
     let row = keys::row_of(control);
     let opts = web_sys::ScrollIntoViewOptions::new();
     opts.set_block(web_sys::ScrollLogicalPosition::Start);
