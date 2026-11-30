@@ -893,9 +893,14 @@ mod tests {
         desk.old_line = Some(7);
         for r in ["Receiver", "Option", "TryRecvError"] {
             let path = format!("x::{r}");
-            desk.info
-                .sig_refs
-                .insert(r.into(), model::Ref { id: None, path });
+            desk.info.sig_refs.insert(
+                r.into(),
+                model::Ref {
+                    id: None,
+                    path,
+                    member: None,
+                },
+            );
         }
         let (count, rest, _, imports) = outside_items(&file, [&desk].into_iter(), (old, new), true);
         let found: Vec<(Vec<u32>, Vec<u32>, Vec<String>)> = imports
