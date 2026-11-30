@@ -130,7 +130,7 @@ code { font-size: .92em; }
 /* Opens the sidebar drawer on a narrow screen. */
 #side-btn { display: none; font-size: 16px; padding: 0 9px; line-height: 28px; flex: none; }
 #sidebar {
-  width: 260px; flex: none; overflow: auto; border-right: 1px solid var(--border);
+  width: var(--side-w, 260px); flex: none; overflow: auto; border-right: 1px solid var(--border);
   background: var(--panel); padding: 10px 0; font-size: 14px;
 }
 #main { flex: 1; min-width: 0; position: relative; }
@@ -143,8 +143,10 @@ code { font-size: .92em; }
 .tree { list-style: none; margin: 0; padding: 0 0 0 12px; }
 .tree > li { margin: 0; }
 #sidebar > .tree { padding-left: 6px; }
-.tree-row { color: inherit; display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+/* Long names wrap rather than being cut off. */
+.tree-row { color: inherit; display: flex; align-items: baseline; gap: 6px; padding: 2px 8px; border-radius: 4px; cursor: pointer; overflow-wrap: break-word; }
 .tree-row:hover { background: var(--bg-alt); }
+.tree-row > .dot { align-self: flex-start; margin-top: 3px; }
 .tree-row.sel { background: var(--bg-alt); box-shadow: inset 3px 0 0 var(--link); }
 .tree-row .nm { font-family: var(--mono); font-size: 13px; color: var(--mod); }
 .tree-row.priv .nm { color: var(--private); }
@@ -155,7 +157,7 @@ code { font-size: .92em; }
 .legend-dots > span { display: inline-flex; align-items: center; gap: 5px; }
 .side-h-n { text-transform: none; letter-spacing: 0; margin-left: 4px; }
 .tree.files { padding-left: 6px; }
-.file-row .fn { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
+.file-row .fn { font-family: var(--mono); font-size: 12.5px; min-width: 0; }
 .file-row .fdir { color: var(--muted); font-size: 11.5px; margin-left: 6px; }
 .file-row.gen .fn { opacity: .7; }
 .file-row .cnt { flex: none; font-family: var(--mono); }
@@ -1293,11 +1295,11 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    graphs. */
 .ol-g-h { display: flex; align-items: baseline; gap: 6px; padding: 6px 14px 2px; font-family: var(--mono); font-size: 12.5px; font-weight: 600; }
 .ol-g-h .cnt, .ol-graph .cnt { margin-left: auto; font: 11px var(--sans); color: var(--muted); }
-.ol-g-nm { overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
+.ol-g-nm { min-width: 0; overflow-wrap: break-word; }
 .tree.ol { padding-left: 6px; }
 .tree.ol > li { padding-left: calc(var(--depth, 0) * 14px);
   background: repeating-linear-gradient(to right, transparent 0 7px, color-mix(in srgb, var(--border) 60%, transparent) 7px 8px, transparent 8px 14px) no-repeat 0 0 / calc(var(--depth, 0) * 14px) 100%; }
-.ol-nm { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ol-nm { font-family: var(--mono); font-size: 12.5px; min-width: 0; }
 .ol-nm[data-kind="fn"], .ol-nm[data-kind="method"], .ol-nm[data-kind="trait_method"] { color: var(--fn); }
 .ol-nm[data-kind="struct"], .ol-nm[data-kind="enum"], .ol-nm[data-kind="union"], .ol-nm[data-kind="type_alias"] { color: var(--type); }
 .ol-nm[data-kind="trait"] { color: var(--trait); }
@@ -1313,12 +1315,16 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 /* Collapsing the sidebar, per view: « at its top right hides it, and a
    thin strip with » in its place shows it again. On a narrow screen the
    sidebar is a drawer instead. */
-#side-hide, #side-show { display: none; }
+#side-hide, #side-show, #side-resize { display: none; }
 @media (min-width: 761px) {
   .side-closed #sidebar { display: none; }
-  #side-hide { position: absolute; top: 6px; left: 226px; z-index: 5; padding: 0 6px; line-height: 22px; font-size: 14px; }
+  #side-hide { position: absolute; top: 6px; left: calc(var(--side-w, 260px) - 34px); z-index: 5; padding: 0 6px; line-height: 22px; font-size: 14px; }
   body:not(.side-closed) #sidebar:not(.hidden) ~ #side-hide { display: block; }
   .side-closed #sidebar:not(.hidden) ~ #side-show { display: block; }
+  /* Its right edge: drag to change its width. */
+  body:not(.side-closed) #sidebar:not(.hidden) ~ #side-resize { display: block; }
+  #side-resize { position: absolute; top: 0; bottom: 0; left: calc(var(--side-w, 260px) - 4px); width: 8px; z-index: 4; cursor: col-resize; touch-action: none; }
+  #side-resize:hover, #side-resize.on { background: linear-gradient(to right, transparent 3px, var(--link) 3px 5px, transparent 5px); }
   #side-show { flex: none; width: 22px; padding: 8px 0 0; border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--panel); font-size: 14px; line-height: 1; vertical-align: top; text-align: center; align-self: stretch; }
 }
 /* Untracked files outside the analysis on a `stage` page: one line each. */

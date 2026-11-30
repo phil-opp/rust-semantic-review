@@ -47,6 +47,8 @@ Below the modules, the sidebar lists every changed file with its status and its 
 
 On the canvas and in the call view, the sidebar shows the call graph instead (when the PR has a changed call graph): the changed call graphs that the cards on the canvas (or the call view's focused item) belong to, as call trees like in the overview, with a guide line per call depth and the types and constants they use. Everything in a graph is changed, so only new and removed items are marked. In review mode, each row shows its verdict (✓ approved, ✗ changes requested, ✎ commented, ↻ changed since the review), and each graph's heading counts what is left. On the canvas, names in gray italics have no card yet: a click opens one next to its caller, a click on any other name shows its card, and hovering a name outlines its card. Below come the other cards on the canvas and the other call graphs, which open on the canvas with a click. In the call view, a click focuses the item.
 
+Dragging the sidebar's right edge changes its width, between 180 pixels and half the window; the browser remembers it, and a double click on the edge goes back to the default. Long names and paths wrap rather than being cut off.
+
 **«** at the sidebar's top right hides it, and **»** on the thin strip left in its place shows it again. This is remembered per view, so the sidebar can be hidden on the canvas but kept on the module pages. On a narrow screen, the sidebar is a drawer that the ☰ button opens.
 
 ## Changed files

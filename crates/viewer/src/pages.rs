@@ -91,7 +91,7 @@ fn files_html(d: &Data) -> String {
                 )
             };
             format!(
-                r#"<li><a class="tree-row file-row {}" {target} title="{}{}"><span class="dot {}"></span><span class="fn">{}<span class="fdir">{}</span></span><span class="cnt">{counts}</span></a></li>"#,
+                r#"<li><a class="tree-row file-row {}" {target} title="{}{}"><span class="dot {}"></span><span class="fn">{}<wbr><span class="fdir">{}</span></span><span class="cnt">{counts}</span></a></li>"#,
                 if f.generated.is_some() { "gen" } else { "" },
                 esc(&f.path),
                 f.generated
@@ -100,7 +100,8 @@ fn files_html(d: &Data) -> String {
                     .unwrap_or_default(),
                 f.status.css(),
                 esc(name),
-                esc(&dir),
+                // Wraps after a `/` rather than inside a name.
+                esc(&dir).replace('/', "/<wbr>"),
             )
         })
         .chain(loose_row)
