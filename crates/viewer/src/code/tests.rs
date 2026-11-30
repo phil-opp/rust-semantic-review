@@ -1721,7 +1721,7 @@ fn rows_of_changed_definitions_have_their_source() {
     // Like a new item's source, with its location and line numbers, but
     // closed: the signature diff above already shows the change.
     assert!(
-        html.contains(r#"<details class="src "  ><summary>Source"#),
+        html.contains(r#"<details class="src "  ><summary><b>Source</b>"#),
         "{html}"
     );
     assert!(html.contains("src/lib.rs:1"), "{html}");

@@ -365,40 +365,53 @@ impl Data {
         segs.extend(self.exports_segs(it));
         segs.extend(self.docs_segs(it, full_docs));
         segs.extend(src);
-        segs.extend(self.imports_segs(it));
         marked_html(segs)
     }
 
     /// On a `stage` page: the changes to imports that the item depends on,
-    /// which are staged with it.
-    pub fn imports_segs(&self, it: &Item) -> Vec<Seg> {
-        self.out
-            .files
-            .iter()
-            .flat_map(|f| f.imports.iter().map(move |imp| (f, imp)))
-            .filter(|(_, imp)| imp.items.contains(&it.info.id))
-            .map(|(f, imp)| {
-                let others: Vec<String> = imp
-                    .items
+    /// which are staged with it: how many, and their diffs under one
+    /// heading, per file. Shown inside the item's source, which they fold
+    /// with.
+    pub fn imports_html(&self, it: &Item) -> (usize, String) {
+        let mut count = 0;
+        let mut html = String::new();
+        for f in &self.out.files {
+            let mine: Vec<&model::ImportChange> = f
+                .imports
+                .iter()
+                .filter(|imp| imp.items.contains(&it.info.id))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            count += mine.len();
+            let mut others: Vec<&String> = mine
+                .iter()
+                .flat_map(|imp| &imp.items)
+                .filter(|o| **o != it.info.id)
+                .collect();
+            others.sort();
+            others.dedup();
+            let also = if others.is_empty() {
+                String::new()
+            } else {
+                let names: Vec<String> = others
                     .iter()
-                    .filter(|o| **o != it.info.id)
                     .map(|o| format!("<code>{}</code>", esc_name(&self.display_name_of(o))))
                     .collect();
-                let also = if others.is_empty() {
-                    String::new()
-                } else {
-                    format!(", and with {}", others.join(", "))
-                };
-                Seg::new(
-                    "m-chg",
-                    format!(
-                        r#"<div class="export">Import change, staged with it{also} · <span class="dim">{}</span></div>{}"#,
-                        esc(&f.path),
-                        crate::files::diff_html(self, &imp.lines, "rust", &Default::default())
-                    ),
-                )
-            })
-            .collect()
+                format!(" (also with {})", names.join(", "))
+            };
+            let lines: Vec<model::SourceLine> = mine
+                .iter()
+                .flat_map(|imp| imp.lines.iter().cloned())
+                .collect();
+            html.push_str(&format!(
+                r#"<div class="src-imports"><div class="export">Imports staged with it{also} · <span class="dim">{}</span></div>{}</div>"#,
+                esc(&f.path),
+                crate::files::diff_html(self, &lines, "rust", &Default::default())
+            ));
+        }
+        (count, html)
     }
 
     /// What is known about an item outside the analyzed crates.
@@ -1817,14 +1830,17 @@ impl Data {
                     "Removed source"
                 };
                 let n = it.source.len();
-                ("", format!("{what} · {where_} · {n} lines{moved}"))
+                ("", format!("<b>{what}</b> · {where_} · {n} lines{moved}"))
             }
             _ if it.changes.cosmetic => (
                 "",
-                format!("Source {stats} (formatting, comments or imports only) · {where_}"),
+                format!("<b>Source</b> {stats} (formatting, comments or imports only) · {where_}"),
             ),
-            _ if added + removed > 0 => ("", format!("Source {stats} · {where_}")),
-            _ => ("", format!("Source · {where_} · {} lines", it.source.len())),
+            _ if added + removed > 0 => ("", format!("<b>Source</b> {stats} · {where_}")),
+            _ => (
+                "",
+                format!("<b>Source</b> · {where_} · {} lines", it.source.len()),
+            ),
         };
         // What each retargeted name referred to and does now, above the
         // code: the lines alone look unchanged.
@@ -1845,8 +1861,15 @@ impl Data {
                 )
             })
             .collect();
+        // On a `stage` page, the imports it brings along, in the same fold.
+        let (imports, imports_html) = self.imports_html(it);
+        let summary = match imports {
+            0 => summary,
+            1 => format!("{summary} · 1 import change"),
+            n => format!("{summary} · {n} import changes"),
+        };
         let html = format!(
-            r#"<details class="src {}" {} {}><summary>{summary}</summary>{retarget_notes}{code}</details>"#,
+            r#"<details class="src {}" {} {}><summary>{summary}</summary>{retarget_notes}{code}{imports_html}</details>"#,
             // The marker is drawn around it; this only colors the summary.
             class.replace("m-", "src-"),
             if card {

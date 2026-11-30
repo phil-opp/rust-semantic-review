@@ -1682,6 +1682,7 @@ fn reveal(control: &Element) {
     open_groups_around(control);
     listing::focus_around(control);
     let row = keys::row_of(control);
+    clear_stuck_headers(&row);
     let opts = web_sys::ScrollIntoViewOptions::new();
     opts.set_block(web_sys::ScrollLogicalPosition::Start);
     if dom::closest(&row, "#view-overview").is_some() {
@@ -1708,6 +1709,49 @@ fn reveal(control: &Element) {
     dom::raf(move || {
         dom::toggle_class(&row, "rv-flash", true);
     });
+}
+
+/// Makes a scroll to `row` stop below the headers that stick to the top
+/// of the page around it, such as a call graph's heading and the name and
+/// buttons of the item or file it is in. Else a change of an item, which
+/// the keys go to one after another, would end up under them.
+fn clear_stuck_headers(row: &Element) {
+    let win = dom::window();
+    let mut cover = 0.0f64;
+    let mut up = row.parent_element();
+    while let Some(a) = up {
+        let mut next = a.first_element_child();
+        while let Some(k) = next {
+            next = k.next_element_sibling();
+            // Headers come before what they head.
+            if k.contains(Some(row)) {
+                break;
+            }
+            let Ok(Some(style)) = win.get_computed_style(&k) else {
+                continue;
+            };
+            let sticky = style.get_property_value("position").ok().as_deref() == Some("sticky");
+            let at_top = style.get_property_value("top").ok().as_deref() != Some("auto");
+            if sticky && at_top {
+                cover = cover.max(k.get_bounding_client_rect().height());
+            }
+        }
+        if a.class_list().contains("page") {
+            break;
+        }
+        up = a.parent_element();
+    }
+    if let Some(row) = row.dyn_ref::<web_sys::HtmlElement>() {
+        // The headers stick at the top of the page's padding, which
+        // scrolling into view leaves out.
+        let margin = if cover > 0.0 { cover + 8.0 } else { 0.0 };
+        let _ = if margin > 0.0 {
+            row.style()
+                .set_property("scroll-margin-top", &format!("{margin}px"))
+        } else {
+            row.style().remove_property("scroll-margin-top").map(|_| ())
+        };
+    }
 }
 
 /// Opens the closed groups (generated files, for example) that `el` is in.
