@@ -739,12 +739,15 @@ details.private-def .sigbox { margin-top: 4px; }
 #space-alt { cursor: grab; }
 #space-alt.panning { cursor: grabbing; user-select: none; }
 #space-alt :is(a, button, input, select, label, .mm-more) { cursor: pointer; }
-.mm-wrap { position: relative; display: inline-block; min-width: 100%; padding: 32px 40px 60px; box-sizing: border-box; }
+.mm-wrap { position: relative; padding: 32px 40px 60px; box-sizing: border-box; }
 #mm-edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 2; }
-/* Centered when it fits; otherwise it starts at the left edge and scrolls. */
-.mm-tree { display: flex; gap: 48px; justify-content: safe center; position: relative; width: max-content; min-width: 100%; }
-.mm-node { display: flex; flex-direction: column; align-items: center; }
-.mm-kids { display: flex; gap: 40px; margin-top: 56px; align-items: flex-start; }
+/* An indented tree that wraps to the width of the view: a module's
+   submodules sit below it, shifted right, and fill as many rows as they
+   need. The tree lines run down the left of each module's submodules, in
+   the space the shift leaves free, and across the gap above each row. */
+.mm-tree { display: flex; flex-wrap: wrap; gap: 48px; align-items: flex-start; position: relative; }
+.mm-node { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.mm-kids { display: flex; flex-wrap: wrap; gap: 40px 32px; margin: 40px 0 0 40px; align-items: flex-start; }
 .mm-box { background: var(--bg); border: 1.5px solid var(--mod); border-radius: 8px; padding: 8px 10px; min-width: 150px; max-width: 340px; position: relative; z-index: 1; overflow: hidden; }
 .mm-box.priv { border-style: dashed; }
 .mm-box.added { background: color-mix(in srgb, var(--added-bg) 55%, var(--bg)); }
