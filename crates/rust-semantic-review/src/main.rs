@@ -568,22 +568,23 @@ fn compare(
         },
     );
     // Files the Rust analysis covers: one per module.
-    let analyzed: std::collections::BTreeSet<&str> = output
+    let analyzed: std::collections::BTreeSet<String> = output
         .items
         .values()
         .filter(|i| i.info.kind == model::Kind::Mod)
-        .map(|i| i.info.file.as_str())
+        .map(|i| i.info.file.clone())
         .collect();
     // The analysis has had Cargo download the dependencies' sources.
     let registry = lockfile::registry_sources();
     let stage = output.meta.stage.is_some();
     for f in &mut files {
         lockfile::add_info(&mut f.lock, &registry);
-        f.analyzed = analyzed.contains(f.path.as_str());
+        f.analyzed = analyzed.contains(&f.path);
         if f.analyzed {
             let text = |dir: &Path| std::fs::read_to_string(dir.join(&f.path)).unwrap_or_default();
             let (old, new) = (text(base_dir), text(head_dir));
             if stage {
+                attach_blank_lines(&mut output.items, &f.path, (&old, &new));
                 let (o, n) = item_lines(output.items.values(), &f.path);
                 f.hunks = files::hunks_apart(&old, &new, &o, &n);
             }
@@ -611,6 +612,106 @@ fn compare(
         output.warnings.extend(warnings);
     }
     output
+}
+
+/// For `stage` pages: an added (or removed) blank line right after an
+/// item whose last line is added (removed) too, or right before an added
+/// item, becomes part of that item. It separates the item from the next
+/// one, so it is staged with it, rather than shown as a change of its own
+/// outside every item.
+fn attach_blank_lines(
+    items: &mut std::collections::BTreeMap<String, model::Item>,
+    path: &str,
+    (old, new): (&str, &str),
+) {
+    let (o, n) = item_lines(items.values(), path);
+    let hunks = files::hunks_apart(old, new, &o, &n);
+    let (added, removed) = files::changed_lines(&hunks);
+    let blank = |text: &str, line: u32| {
+        text.lines()
+            .nth((line as usize).wrapping_sub(1))
+            .is_some_and(|l| l.trim().is_empty())
+    };
+    for (side, lines, text, taken) in [('+', added, new, &n), ('-', removed, old, &o)] {
+        for line in lines {
+            let line = line as usize;
+            if taken.contains(&line) || !blank(text, line as u32) {
+                continue;
+            }
+            // The item's span on this side, and its first and last line's
+            // tags there.
+            let edges = |it: &model::Item| -> Option<(usize, usize, char, char)> {
+                let file = match side {
+                    '+' => &it.info.file,
+                    _ => it.old_file.as_ref().unwrap_or(&it.info.file),
+                };
+                let gone = if side == '+' {
+                    model::Status::Removed
+                } else {
+                    model::Status::Added
+                };
+                if it.info.kind == model::Kind::Mod || file != path || it.status == gone {
+                    return None;
+                }
+                let other = if side == '+' { '-' } else { '+' };
+                let own: Vec<char> = it
+                    .source
+                    .iter()
+                    .map(|l| l.0)
+                    .filter(|&t| t != other && t != '@')
+                    .collect();
+                let start = match side {
+                    '+' => it.info.line,
+                    _ => it.old_line.unwrap_or(it.info.line),
+                };
+                Some((
+                    start,
+                    start + own.len().checked_sub(1)?,
+                    own[0],
+                    *own.last()?,
+                ))
+            };
+            // After an item that ends with a change on this side.
+            let after = items.values_mut().find(|it| {
+                edges(it).is_some_and(|(_, end, _, last)| end + 1 == line && last == side)
+            });
+            if let Some(it) = after {
+                append_line(it, side);
+                continue;
+            }
+            // Before an added (removed) item, whose lines nothing else counts.
+            let before = items.values_mut().find(|it| {
+                edges(it).is_some_and(|(start, ..)| start == line + 1)
+                    && it.status
+                        == if side == '+' {
+                            model::Status::Added
+                        } else {
+                            model::Status::Removed
+                        }
+                    && it.moved_lines.is_empty()
+                    && it.reformatted.is_empty()
+                    && it.retargeted.is_empty()
+                    && it.unsafe_code.is_empty()
+            });
+            if let Some(it) = before {
+                it.source.insert(0, model::SourceLine(side, String::new()));
+                it.info.line -= 1;
+            }
+        }
+    }
+}
+
+/// Adds a blank line to the end of an item's source, on one side.
+fn append_line(it: &mut model::Item, side: char) {
+    // After the last line of that side, before any of the other side's
+    // that follow it.
+    let other = if side == '+' { '-' } else { '+' };
+    let at = it
+        .source
+        .iter()
+        .rposition(|l| l.0 != other)
+        .map_or(0, |i| i + 1);
+    it.source.insert(at, model::SourceLine(side, String::new()));
 }
 
 /// The lines of a file that the items' diffs show as removed (in the base
