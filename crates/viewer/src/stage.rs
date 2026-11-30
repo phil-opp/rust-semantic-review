@@ -85,6 +85,25 @@ fn item_lines(it: &Item, tag: char) -> (String, Vec<usize>) {
     (path, out)
 }
 
+/// A change's lines with the rest of the reformatted lines it is part of
+/// (see `model::Reformatted`): a call that gets an argument and that
+/// rustfmt splits over several lines changes some of them, which are the
+/// change, and only rewraps the others, which are not. Staging one
+/// without the others would leave half of the call in each version.
+fn with_reformatted(it: &Item, old: &[usize], new: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    let (o0, n0) = (it.old_line.unwrap_or(it.info.line), it.info.line);
+    let (mut o, mut n) = (old.to_vec(), new.to_vec());
+    for g in &it.reformatted {
+        let go = o0 + g.old as usize..o0 + (g.old + g.old_len) as usize;
+        let gn = n0 + g.new as usize..n0 + (g.new + g.new_len) as usize;
+        if old.iter().any(|l| go.contains(l)) || new.iter().any(|l| gn.contains(l)) {
+            o.extend(go.filter(|l| !old.contains(l)));
+            n.extend(gn.filter(|l| !new.contains(l)));
+        }
+    }
+    (o, n)
+}
+
 fn add(map: &mut BTreeMap<String, Lines>, path: &str, old: &[usize], new: &[usize]) {
     let e = map.entry(path.to_string()).or_default();
     e.old.extend(old);
@@ -273,11 +292,17 @@ pub fn plan(d: &Data) -> Plan {
         let by_hunk = hunks
             .iter()
             .any(|h| review::mark(&h.id) == Some(review::Mark::Done));
-        let whole_unit = !by_hunk && review::chosen(&unit);
         let picked: Vec<&review::Hunk> = hunks
             .iter()
             .filter(|h| by_hunk && review::chosen(&h.id))
             .collect();
+        // Every change chosen one by one is the whole unit, with the lines
+        // that are in none of them (only reformatted ones).
+        let whole_unit = if by_hunk {
+            !hunks.is_empty() && picked.len() == hunks.len()
+        } else {
+            review::chosen(&unit)
+        };
         let some = whole_unit || !picked.is_empty();
         if some {
             plan.staged += 1;
@@ -326,8 +351,9 @@ pub fn plan(d: &Data) -> Plan {
             add(&mut chosen, &new_path, &[], &new);
         } else {
             for h in &picked {
-                add(&mut chosen, &old_path, &h.old, &[]);
-                add(&mut chosen, &new_path, &[], &h.new);
+                let (o, n) = with_reformatted(it, &h.old, &h.new);
+                add(&mut chosen, &old_path, &o, &[]);
+                add(&mut chosen, &new_path, &[], &n);
             }
         }
         if some {
@@ -632,7 +658,8 @@ mod tests {
         assert!(p.files[0].whole, "{:?}", p.files[0]);
         // Its card shows the import.
         let it = d.item("c::f").unwrap();
-        assert_eq!(d.imports_segs(it).len(), 1);
+        assert_eq!(d.imports_html(it).0, 1);
+        assert!(d.source_html(it, None, false).contains("1 import change"));
     }
 
     #[test]
@@ -708,5 +735,108 @@ mod tests {
         assert!(html.contains("1 item or file to unstage"), "{html}");
         assert!(html.contains("What gets unstaged"), "{html}");
         assert!(command(&d).contains("\"unstage\":true"));
+    }
+
+    #[test]
+    fn staging_each_change_stages_its_reformatted_lines() {
+        use review::Verdict::Approve;
+        let mut it = Item {
+            status: Status::Changed,
+            ..Default::default()
+        };
+        it.info.id = "c::f".into();
+        it.info.name = "f".into();
+        it.info.kind = model::Kind::Fn;
+        it.info.module = "c".into();
+        it.info.file = "src/lib.rs".into();
+        it.info.line = 1;
+        it.old_line = Some(1);
+        // A call that gets two more calls before it, which rustfmt splits
+        // over four lines, and another change further down.
+        it.source = vec![
+            sl(' ', "fn f() {"),
+            sl('-', "    a.push(x);"),
+            sl('+', "    a"),
+            sl('+', "        .entry(k)"),
+            sl('+', "        .or_default()"),
+            sl('+', "        .push(x);"),
+            sl(' ', "    b();"),
+            sl(' ', "    b();"),
+            sl(' ', "    b();"),
+            sl(' ', "    b();"),
+            sl(' ', "    b();"),
+            sl(' ', "    b();"),
+            sl(' ', "    b();"),
+            sl(' ', "    b();"),
+            sl('-', "    c(1);"),
+            sl('+', "    c(2);"),
+            sl(' ', "}"),
+        ];
+        let span = |line: u32, end: u32| model::TokenSpan {
+            line,
+            start: 8,
+            end,
+        };
+        it.reformatted = vec![model::Reformatted {
+            old: 1,
+            old_len: 1,
+            new: 1,
+            new_len: 4,
+            added: vec![span(2, 17), span(3, 21)],
+            removed: Vec::new(),
+            requalified_added: Vec::new(),
+            requalified_removed: Vec::new(),
+        }];
+        let lib = ChangedFile {
+            path: "src/lib.rs".into(),
+            status: Status::Changed,
+            lang: "rust".into(),
+            analyzed: true,
+            added: 5,
+            removed: 2,
+            added_lines: vec![2, 3, 4, 5, 14],
+            removed_lines: vec![2, 11],
+            ..Default::default()
+        };
+        let mut out = Output {
+            meta: Default::default(),
+            crates: vec!["c".into()],
+            items: Default::default(),
+            files: vec![lib],
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        };
+        out.items.insert(it.info.id.clone(), it);
+        out.meta.project = Some("p".into());
+        out.meta.stage = Some(StageMeta {
+            prefix: String::new(),
+            index_tree: "t".into(),
+            files: [(
+                "src/lib.rs".to_string(),
+                StageBlobs {
+                    base: "i".into(),
+                    head: "w".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        });
+        let d = Data::new(out);
+        review::set_for_test(&d, &[]);
+        let hunks = review::hunks_of("c::f");
+        assert_eq!(hunks.len(), 2, "{hunks:?}");
+        // Each change staged on its own: all of the item's lines.
+        let marks: Vec<(&str, _)> = hunks.iter().map(|h| (h.id.as_str(), Approve)).collect();
+        review::set_for_test(&d, &marks);
+        let p = plan(&d);
+        assert!(p.left.is_empty(), "{:?}", p.left);
+        assert!(p.files[0].whole, "{:?}", p.files);
+        // Only the first: the whole reformatted call, not the other one.
+        review::set_for_test(&d, &[(&hunks[0].id, Approve)]);
+        let p = plan(&d);
+        let f = &p.files[0];
+        assert_eq!((f.old.clone(), f.new.clone()), (vec![2], vec![2, 3, 4, 5]));
     }
 }
