@@ -731,11 +731,11 @@ details.private-def .sigbox { margin-top: 4px; }
 
 /* Module map. */
 #space-alt { position: absolute; top: 40px; left: 0; right: 0; bottom: 0; overflow: auto; background: var(--bg-alt); }
-/* Dragged by its background to pan, like the canvas; links and matrix cells
-   keep their own cursor. */
+/* Dragged by its background to pan, like the canvas; links keep their own
+   cursor. */
 #space-alt { cursor: grab; }
 #space-alt.panning { cursor: grabbing; user-select: none; }
-#space-alt :is(a, button, input, select, label, [data-mx-a], .mm-more) { cursor: pointer; }
+#space-alt :is(a, button, input, select, label, .mm-more) { cursor: pointer; }
 .mm-wrap { position: relative; display: inline-block; min-width: 100%; padding: 32px 40px 60px; box-sizing: border-box; }
 #mm-edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 2; }
 /* Centered when it fits; otherwise it starts at the left edge and scrolls. */
@@ -762,19 +762,6 @@ details.private-def .sigbox { margin-top: 4px; }
 .mm-flow.hot path { opacity: 1; }
 .mm-flow.dim { opacity: .15; }
 
-/* Matrix. */
-.mx-wrap { padding: 20px 32px 60px; }
-.mx { border-collapse: collapse; font-size: 13px; }
-.mx th, .mx td { border: 1px solid var(--border); }
-.mx-col { width: 36px; height: 30px; font: 600 12px var(--mono); color: var(--muted); background: var(--panel); }
-.mx-row { text-align: left; font: 13px var(--mono); white-space: nowrap; padding: 4px 12px 4px 8px; background: var(--panel); }
-.mx-row a { color: var(--mod); cursor: pointer; }
-.mx-row.priv a { font-style: italic; }
-.mx-i { display: inline-block; min-width: 18px; color: var(--muted); }
-.mx-cell { width: 36px; height: 30px; text-align: center; font: 600 12px var(--mono); }
-.mx-cell.diag { box-shadow: inset 0 0 0 1px var(--border); background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--border) 50%, transparent) 5px 6px); }
-.mx-cell.hit { cursor: pointer; }
-.mx-cell.hit:hover { outline: 2px solid var(--link); }
 .mm-more { font-size: 12px; color: var(--link); cursor: pointer; padding: 1px 4px; }
 .mm-wrap.busy .mm-flow:not(.hot) { opacity: .25; }
 .mm-wrap.busy .mm-flow:not(.hot) text { display: none; }

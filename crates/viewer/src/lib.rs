@@ -624,7 +624,7 @@ fn install_listeners() {
     dom::listen(&dom::window().into(), "resize", |_| {
         with_app(|app| match app.s.view {
             View::Canvas => canvas::draw_edges(app),
-            View::Space if app.s.space.mode == space::Mode::Map => map::draw_map_edges(app),
+            View::Space => map::draw_map_edges(app),
             _ => {}
         });
     });
@@ -715,9 +715,6 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         return;
     }
     if dom::closest(el, "#view-calls").is_some() && calls::on_click(app, el) {
-        return;
-    }
-    if dom::closest(el, "#view-space").is_some() && space::on_click(app, el) {
         return;
     }
     if let Some(a) = dom::closest(el, "a.ref[data-id]") {
@@ -1765,7 +1762,7 @@ fn highlight_diff_group(el: &Element) {
 
 fn on_mouse_over(app: &mut App, el: &Element) {
     highlight_diff_group(el);
-    if app.s.view == View::Space && app.s.space.mode == space::Mode::Map {
+    if app.s.view == View::Space {
         map::hover(el);
     }
     for c in dom::query_all(".card.hover-target") {
