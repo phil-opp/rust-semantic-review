@@ -263,7 +263,7 @@ pub fn render_sidebar(app: &App) {
     dom::set_html(
         "sidebar",
         &format!(
-            r#"<div class="side-h">Modules</div>{note}<ul class="tree">{roots}</ul>{toggle}{files}
+            r#"{}<div class="side-h">Modules</div>{note}<ul class="tree">{roots}</ul>{toggle}{files}
             <div class="side-legend">
               <div class="legend-dots"><span><span class="dot added"></span> added</span><span><span class="dot changed"></span> changed</span><span><span class="dot removed"></span> removed</span></div>
               <div>No symbol: unchanged.</div>
@@ -271,6 +271,11 @@ pub fn render_sidebar(app: &App) {
               <div>{}</div>
               <div>Calls resolved with: {}</div>
             </div>{warnings}"#,
+            if app.s.view == crate::View::Overview {
+                crate::outline::overview_html(app)
+            } else {
+                String::new()
+            },
             if crate::review::is_on() {
                 "Numbers: changed items defined directly in the module that are not reviewed yet; ✓ when all are, and for a module without changes of its own, when everything in its submodules is."
             } else {
@@ -279,6 +284,8 @@ pub fn render_sidebar(app: &App) {
             esc(&d.out.meta.resolution)
         ),
     );
+    crate::outline::reset_overview();
+    crate::outline::sync_overview();
 }
 
 /// An item's row in the overview's list of changed items, with its
@@ -530,6 +537,8 @@ pub fn render_overview(app: &App) {
     );
     dom::set_html("view-overview", &html);
     crate::listing::observe(&app.d);
+    crate::outline::reset_overview();
+    crate::outline::sync_overview();
     sync_header_title();
 }
 
