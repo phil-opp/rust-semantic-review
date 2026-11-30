@@ -1835,7 +1835,14 @@ fn on_mouse_over(app: &mut App, el: &Element) {
             }
             canvas::highlight_card_of(app, &id);
         }
-        None => html.push_str(r#"<div class="dim">outside the analyzed crates</div>"#),
+        None => html.push_str(&format!(
+            r#"<div class="dim">outside the analyzed crates{}</div>"#,
+            if code::std_docs_url(&path).is_some() {
+                " · click to search for it on doc.rust-lang.org"
+            } else {
+                ""
+            }
+        )),
     }
     show_tooltip(&html);
 }
