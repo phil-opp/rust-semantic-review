@@ -637,57 +637,75 @@ pub struct Meta {
 /// refuse when the index or a file changed since.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct StageMeta {
+    /// The page shows the staged changes (from `HEAD` to the index), and
+    /// its verdicts choose what to unstage. Otherwise it shows the
+    /// unstaged ones (from the index to the working tree), and they choose
+    /// what to stage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub staged: bool,
     /// The analyzed subdirectory of the repository, e.g. `crates/foo/`;
     /// empty for the whole repository. File paths are relative to it.
     pub prefix: String,
     /// The git tree of the index. The page keeps its choices per index,
-    /// so that once they are staged, the next page starts afresh.
+    /// so that once they are applied, the next page starts afresh.
     pub index_tree: String,
-    /// The git blob ids of each changed file, in the index and in the
-    /// working tree (empty for a side without the file).
+    /// The git blob ids of each changed file, on the page's base side and
+    /// head side (empty for a side without the file).
     pub files: BTreeMap<String, StageBlobs>,
+    /// The file name of the other page (the staged changes' for the
+    /// unstaged ones, and the other way round), written next to this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
 }
 
-/// A file's git blob ids on both sides of a `stage` page.
+/// A file's git blob ids on both sides of a `stage` page: the index and
+/// the working tree, or for staged changes `HEAD` and the index.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct StageBlobs {
-    pub index: String,
-    pub work: String,
+    pub base: String,
+    pub head: String,
 }
 
-/// What to stage, as a `stage` page's command passes it to
+/// What to stage (or unstage), as a `stage` page's command passes it to
 /// `stage --apply`.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct StageRequest {
     /// [`Meta::project`] of the page, to refuse another repository.
     pub project: String,
     pub prefix: String,
+    /// Unstage these changes of the staged ones (see [`StageMeta::staged`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstage: bool,
     pub files: Vec<StageFile>,
 }
 
-/// One file of a [`StageRequest`].
+/// One file of a [`StageRequest`]. Line numbers are 1-based, on the
+/// page's base side (`old`) and head side (`new`).
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct StageFile {
     /// Relative to the request's `prefix`.
     pub path: String,
     /// The blob ids the page showed (see [`StageBlobs`]).
-    pub index: String,
-    pub work: String,
-    /// Stage the file as it is in the working tree (also its removal).
+    pub base: String,
+    pub head: String,
+    /// Stage the file as it is in the working tree (also its removal), or
+    /// unstage it whole, back to `HEAD`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
-    /// Otherwise: the removed lines to stage (by their line number in the
-    /// index) and the added ones (by their line number in the working
-    /// tree), 1-based.
+    /// Otherwise: the removed and added lines to stage (or unstage).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub old: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new: Vec<u32>,
-    /// For each of `new`: the line of the index's version that it comes
-    /// after where the page shows it (0: before the first). `None` (or a
-    /// missing entry) leaves it to a line diff.
+    /// For each of `new`: the line of the base side that it comes after
+    /// where the page shows it (0: before the first). `None` (or a missing
+    /// entry) leaves it to a line diff.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<Option<u32>>,
+    /// For each of `old`: the line of the head side that it comes after,
+    /// for unstaging, which puts removed lines back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_old: Vec<Option<u32>>,
 }
 
 /// A library crate's version on both sides.

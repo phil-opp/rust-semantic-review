@@ -122,7 +122,7 @@ Review mode is on when the page opens, for going through a PR one item at a time
 
 ## Staging
 
-`rust-semantic-review stage` makes a page of what `git add` would stage in a local repository: the changes from the index to the working tree, like `git add -p`, with the page's views of items, hunks and files. Its review mode chooses what to stage instead of making a review:
+`rust-semantic-review stage` makes a page of what `git add` would stage in a local repository: the changes from the index to the working tree, like `git add -p`, with the page's views of items, hunks and files. Its review mode chooses what to stage instead of making a review. When something is staged already, it also makes a second page of the staged changes (from `HEAD` to the index), next to the first one with `-staged` added to its name, where the choice is what to unstage (see below). The two pages link to each other under their titles.
 
 - Each item, change (hunk) and file has **✓ Stage** and **✗ Skip** instead of the review's verdicts, without comments. The keys are the same: `a` stages, `r` skips, and `j`, `n` and `p` move on as in a review. What isn't decided stays unstaged.
 - **Stage…** in the review bar sums up the choices, lists which files get staged (whole, or how many of their changed lines), and offers one command to copy and run in a terminal, anywhere in the repository: `printf '%s' '{…}' | rust-semantic-review stage --apply -`. The page can't change the repository itself. The command stages nothing if the index or one of the files changed since the page was made; then make the page again. After it ran, `rust-semantic-review stage` makes a page of what is left.
@@ -131,7 +131,13 @@ Review mode is on when the page opens, for going through a PR one item at a time
 - Untracked files (not ignored ones) are folded into a section of their own at the end of "Changed files", and come last in the review order. They stay untracked unless staged; `--tracked-only` leaves them out. A new Rust file's items are part of the analysis as usual.
 - The choices are kept per state of the index, so once they are staged, the next page starts afresh. They are kept apart from the review marks of the `git` command's pages.
 
-The page compares exactly what git stores: both sides are the blobs that `git add` would write, without smudge filters or line ending conversions, so that the line numbers of the page are those of what gets staged. Taking them writes nothing to the repository (the working tree's blobs go to a temporary object directory). `--apply` holds git's lock on the index while it works on a copy, and replaces the index in one step. Files whose mode alone changed, submodules and merge conflicts can't be staged from the page.
+The page of the staged changes reviews what the next commit holds, with the same views, before committing it: for example after staging only the relevant files with `git add`, to leave out untracked ones that don't belong in the commit.
+
+- Each item, change and file has **✓ Approve** and **↩ Unstage**. The keys are the same: `a` approves and `r` unstages. What isn't decided stays staged, as does what is approved.
+- **Unstage…** offers the command as on the other page, which runs the same `stage --apply -`: it takes the chosen changes out of the index and leaves the working tree as it is. Unstaging a new file makes it untracked again, and unstaging a removal brings the file back to the index. After it ran, `rust-semantic-review stage` makes both pages again.
+- What gets unstaged follows the same rules as staging: an item unstages all of its changed lines, a change only its own, a moved item its removal and addition together, and a method of a new `impl` the `impl`'s own lines with it.
+
+The pages compare exactly what git stores: both sides are the blobs that `git add` would write, without smudge filters or line ending conversions, so that the line numbers of the page are those of what gets staged. A file's changes outside items pair their lines as the items' diffs do, so that no line belongs to an item and to its file at once. Taking them writes nothing to the repository (the working tree's blobs go to a temporary object directory). `--apply` holds git's lock on the index while it works on a copy, and replaces the index in one step. Files whose mode alone changed, submodules and merge conflicts can't be staged from the page.
 
 ## Commit filter
 

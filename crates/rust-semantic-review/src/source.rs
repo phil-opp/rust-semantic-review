@@ -80,6 +80,8 @@ pub struct Checkout {
     pub head_tree: Option<String>,
     /// For `stage`: what the page compares (see [`model::StageMeta`]).
     pub stage: Option<model::StageMeta>,
+    /// For `stage`: the staged changes, for a second page.
+    pub staged: Option<Staged>,
     // Keeps temporary directories alive for as long as the checkout is used.
     pub(crate) _temp: Option<tempfile::TempDir>,
 }
@@ -121,6 +123,7 @@ impl Checkout {
             since: None,
             head_tree: None,
             stage: None,
+            staged: None,
             _temp: Some(temp),
         })
     }
@@ -215,6 +218,7 @@ impl Checkout {
             since: None,
             head_tree: None,
             stage: None,
+            staged: None,
             _temp: Some(temp),
         })
     }
@@ -392,9 +396,20 @@ impl Checkout {
             since,
             head_tree: Some(head_tree),
             stage: None,
+            staged: None,
             _temp: Some(temp),
         })
     }
+}
+
+/// The staged changes of a `stage` checkout: from `HEAD` to the index,
+/// which is the checkout's base.
+pub struct Staged {
+    /// `HEAD`'s files.
+    pub dir: PathBuf,
+    pub files: Vec<model::ChangedFile>,
+    pub stage: model::StageMeta,
+    pub title: String,
 }
 
 /// What changed in a pull request since an earlier commit of it, such as

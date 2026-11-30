@@ -205,7 +205,11 @@ fn verdict(app: &mut App, v: Verdict) {
         return;
     }
     if v == Verdict::Comment && review::staging() {
-        crate::toast("This page chooses what to stage: a stages, r skips.");
+        crate::toast(if review::unstaging() {
+            "This page chooses what to unstage: a approves, r unstages."
+        } else {
+            "This page chooses what to stage: a stages, r skips."
+        });
         return;
     }
     if v == Verdict::Approve || (v == Verdict::Changes && review::staging()) {

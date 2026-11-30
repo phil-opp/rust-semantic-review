@@ -1539,7 +1539,7 @@ fn file_group(f: &ChangedFile) -> &'static str {
 /// Whether a file is untracked: on a `stage` page, one that the index
 /// doesn't have.
 pub fn untracked(d: &Data, f: &ChangedFile) -> bool {
-    d.out.meta.stage.is_some() && f.status == Status::Added
+    d.out.meta.stage.as_ref().is_some_and(|s| !s.staged) && f.status == Status::Added
 }
 
 /// Where a file comes under "Changed files": untracked and generated files
