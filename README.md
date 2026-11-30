@@ -78,14 +78,29 @@ The pages are stored as artifacts of the workflow run: opening one needs a GitHu
 
 ## Command line
 
-```sh
-cargo build --release   # rustup installs the toolchain from rust-toolchain.toml
+Install the tool with `cargo install`, from a clone of this repository:
 
-./target/release/rust-semantic-review pr rust-lang/log#613   # needs git; gh adds the title and review threads
-./target/release/rust-semantic-review git path/to/repo main my-branch
-./target/release/rust-semantic-review dirs fixtures/demo/base fixtures/demo/head
-./target/release/rust-semantic-review stage path/to/repo   # choose what to stage, like `git add -p`
+```sh
+cargo install --locked --path crates/rust-semantic-review   # rustup installs the toolchain from rust-toolchain.toml
 ```
+
+Or directly from GitHub. The repository's `rust-toolchain.toml` doesn't apply there, so the default toolchain needs the WebAssembly target that the viewer is compiled to:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked --git https://github.com/phil-opp/rust-semantic-review
+```
+
+Then run it by name:
+
+```sh
+rust-semantic-review pr rust-lang/log#613   # needs git; gh adds the title and review threads
+rust-semantic-review git path/to/repo main my-branch
+rust-semantic-review dirs fixtures/demo/base fixtures/demo/head   # the demo, from a clone
+rust-semantic-review stage path/to/repo   # choose what to stage, like `git add -p`
+```
+
+To try it without installing, `cargo run --release -- <args>` in the clone builds and runs it in one step.
 
 | Option | |
 |---|---|
@@ -100,7 +115,7 @@ cargo build --release   # rustup installs the toolchain from rust-toolchain.toml
 | `--tracked-only` | `stage`: leave out untracked files. |
 | `--apply FILE` | `stage`: stage what a page chose (the page's command passes it; `-` for stdin). |
 
-`cargo build --release --features wasm-opt` makes the page smaller, at the cost of about 5 more minutes of build time.
+Installing with `--features wasm-opt` makes the page smaller, at the cost of about 5 more minutes of build time.
 
 Crates that don't follow SemVer on purpose can mark their breaking changes as allowed:
 
