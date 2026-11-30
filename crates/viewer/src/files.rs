@@ -724,6 +724,19 @@ struct Row<'a> {
     hunk: usize,
 }
 
+/// The changed lines of a diff with `@` lines (see `rows`): the removed
+/// ones by their base line number, the added ones by their new one.
+pub fn changed_lines(lines: &[SourceLine]) -> (Vec<usize>, Vec<usize>) {
+    let rows = rows(lines);
+    let pick = |tag: char| {
+        rows.iter()
+            .filter(|r| r.tag == tag)
+            .map(|r| if tag == '-' { r.old } else { r.new })
+            .collect()
+    };
+    (pick('-'), pick('+'))
+}
+
 fn rows(lines: &[SourceLine]) -> Vec<Row<'_>> {
     let (mut o, mut n) = (1, 1);
     let mut hunk = 0;
@@ -764,6 +777,15 @@ fn rows(lines: &[SourceLine]) -> Vec<Row<'_>> {
 /// keeps its mark. Added, removed, generated, binary and very large files
 /// have no hunks.
 pub fn review_hunks(f: &ChangedFile) -> Vec<crate::review::Hunk> {
+    let out = file_changes(f);
+    if out.len() < 2 {
+        return Vec::new();
+    }
+    out
+}
+
+/// The changes of a file, as [`review_hunks`], also when it has only one.
+pub fn file_changes(f: &ChangedFile) -> Vec<crate::review::Hunk> {
     if f.status != Status::Changed || f.generated.is_some() || f.too_large || f.lang == "binary" {
         return Vec::new();
     }
@@ -910,9 +932,6 @@ pub fn review_hunks(f: &ChangedFile) -> Vec<crate::review::Hunk> {
                 ..Default::default()
             },
         ));
-    }
-    if out.len() < 2 {
-        return Vec::new();
     }
     crate::review::with_ids(&crate::review::file_unit(&f.path), out)
 }
@@ -1517,11 +1536,18 @@ fn file_group(f: &ChangedFile) -> &'static str {
     }
 }
 
-/// Where a file comes under "Changed files": generated files last, the
-/// others by group. The review order follows it.
-pub fn file_rank(f: &ChangedFile) -> (bool, usize) {
+/// Whether a file is untracked: on a `stage` page, one that the index
+/// doesn't have.
+pub fn untracked(d: &Data, f: &ChangedFile) -> bool {
+    d.out.meta.stage.is_some() && f.status == Status::Added
+}
+
+/// Where a file comes under "Changed files": untracked and generated files
+/// last, the others by group. The review order follows it.
+pub fn file_rank(d: &Data, f: &ChangedFile) -> (bool, bool, usize) {
     let group = file_group(f);
     (
+        untracked(d, f),
         f.generated.is_some(),
         GROUPS
             .iter()
@@ -1542,10 +1568,12 @@ pub fn other_files_html(d: &Data) -> String {
         .filter(|f| !f.analyzed || f.outside_items > 0 || !f.parts.is_empty())
         .filter(|f| crate::commit_filter::file_in(&f.path))
         .collect();
+    let (new, others): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
+        others.into_iter().partition(|f| untracked(d, f));
     let (generated, mut own): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
         others.into_iter().partition(|f| f.generated.is_some());
-    own.sort_by_key(|f| file_rank(f));
-    if own.is_empty() && generated.is_empty() {
+    own.sort_by_key(|f| file_rank(d, f));
+    if own.is_empty() && generated.is_empty() && new.is_empty() {
         return String::new();
     }
     let mut html = format!(
@@ -1582,6 +1610,17 @@ pub fn other_files_html(d: &Data) -> String {
                 .collect::<Vec<_>>()
                 .join(", "),
             generated.iter().map(|f| file_card(d, f)).collect::<String>()
+        ));
+    }
+    // On a `stage` page: folded, since often most are not to be committed.
+    if !new.is_empty() {
+        let mut new = new;
+        new.sort_by_key(|f| file_rank(d, f));
+        html.push_str(&format!(
+            r#"<details class="generated untracked"><summary>{} untracked file{} <span class="dim">· not in the index; stays so unless staged</span></summary>{}</details>"#,
+            new.len(),
+            if new.len() == 1 { "" } else { "s" },
+            new.iter().map(|f| file_card(d, f)).collect::<String>()
         ));
     }
     html

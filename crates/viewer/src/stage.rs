@@ -1,0 +1,578 @@
+//! The choices of a `stage` page (one made by `rust-semantic-review
+//! stage`): which changed lines to stage, and the command that stages
+//! them with `rust-semantic-review stage --apply`.
+//!
+//! "Stage" on an item stages all of its changed lines, also the
+//! reformatted ones that a review doesn't count; on one change of it,
+//! that change's lines. A file's boxes and line hunks work the same way.
+//! Lines that belong to no unit of the page stay unstaged, unless
+//! everything else in their file is staged: then the file is staged as it
+//! is in the working tree.
+
+use crate::code::esc;
+use crate::data::Data;
+use crate::review;
+use model::{ChangedFile, Item, StageFile, StageRequest};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Line numbers in one file: removed ones in the index's version, added
+/// ones in the working tree's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Lines {
+    old: BTreeSet<usize>,
+    new: BTreeSet<usize>,
+}
+
+impl Lines {
+    fn is_empty(&self) -> bool {
+        self.old.is_empty() && self.new.is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.old.len() + self.new.len()
+    }
+
+    fn contains_all(&self, other: &Lines) -> bool {
+        other.old.is_subset(&self.old) && other.new.is_subset(&self.new)
+    }
+}
+
+/// What the page's choices stage.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// Per file: what to stage.
+    pub files: Vec<StageFile>,
+    /// Units chosen to stage (also in part), skipped, and not decided.
+    pub staged: usize,
+    pub skipped: usize,
+    pub open: usize,
+    /// Files staged in part, with the number of their changed lines that
+    /// belong to nothing on the page, and so stay unstaged.
+    pub left: Vec<(String, usize)>,
+    /// Files staged in part: their staged and changed lines.
+    pub counts: BTreeMap<String, (usize, usize)>,
+}
+
+/// Lines of `it` with the given tag (`+` in the working tree, `-` in the
+/// index), each in its file.
+fn item_lines(it: &Item, tag: char) -> (String, Vec<usize>) {
+    let path = match tag {
+        '-' => it.old_file.clone().unwrap_or_else(|| it.info.file.clone()),
+        _ => it.info.file.clone(),
+    };
+    // A moved item's unchanged lines are removed from one file and added
+    // to the other.
+    let moved = it.old_file.as_ref().is_some_and(|f| *f != it.info.file);
+    if !moved {
+        return (path, crate::post::item_lines(it, &[tag]));
+    }
+    let (mut o, mut n) = (it.old_line.unwrap_or(it.info.line), it.info.line);
+    let mut out = Vec::new();
+    for l in &it.source {
+        let t = if matches!(l.0, '+' | '-') { l.0 } else { ' ' };
+        if t == tag || t == ' ' {
+            out.push(if tag == '-' { o } else { n });
+        }
+        o += usize::from(t != '+');
+        n += usize::from(t != '-');
+    }
+    (path, out)
+}
+
+fn add(map: &mut BTreeMap<String, Lines>, path: &str, old: &[usize], new: &[usize]) {
+    let e = map.entry(path.to_string()).or_default();
+    e.old.extend(old);
+    e.new.extend(new);
+}
+
+/// For the added lines of a diff (`@` lines with "old new"), the old
+/// line each comes after.
+fn diff_anchors(lines: &[model::SourceLine], to: &mut BTreeMap<usize, usize>) {
+    let (mut o, mut n) = (1usize, 1usize);
+    for l in lines {
+        match l.0 {
+            '@' => {
+                let mut it = l.1.split(' ').filter_map(|x| x.parse::<usize>().ok());
+                o = it.next().unwrap_or(1);
+                n = it.next().unwrap_or(1);
+            }
+            '+' => {
+                to.entry(n).or_insert(o - 1);
+                n += 1;
+            }
+            '-' => o += 1,
+            _ => {
+                o += 1;
+                n += 1;
+            }
+        }
+    }
+}
+
+/// For the added lines of a changed item that stays in its file, the
+/// line of the index's version each comes after in the item's diff.
+fn item_anchors(it: &Item, to: &mut BTreeMap<usize, usize>) {
+    if it.status != model::Status::Changed
+        || it.old_file.as_ref().is_some_and(|f| *f != it.info.file)
+    {
+        return;
+    }
+    let (mut o, mut n) = (it.old_line.unwrap_or(it.info.line), it.info.line);
+    for l in &it.source {
+        match l.0 {
+            '+' => {
+                to.insert(n, o - 1);
+                n += 1;
+            }
+            '-' => o += 1,
+            _ => {
+                o += 1;
+                n += 1;
+            }
+        }
+    }
+}
+
+/// The changed lines of a file that its own unit shows: for a file of the
+/// Rust analysis only those outside items.
+fn file_unit_lines(f: &ChangedFile) -> Lines {
+    let mut l = Lines::default();
+    let mut take = |lines: &[model::SourceLine]| {
+        let (old, new) = crate::files::changed_lines(lines);
+        l.old.extend(old);
+        l.new.extend(new);
+    };
+    take(&f.hunks);
+    for p in &f.parts {
+        take(&p.lines);
+    }
+    l
+}
+
+/// Every changed line of a file.
+fn all_lines(f: &ChangedFile) -> Lines {
+    if f.analyzed {
+        Lines {
+            old: f.removed_lines.iter().map(|&l| l as usize).collect(),
+            new: f.added_lines.iter().map(|&l| l as usize).collect(),
+        }
+    } else {
+        file_unit_lines(f)
+    }
+}
+
+/// Whether a file can only be staged whole: one without a line diff.
+fn whole_only(f: &ChangedFile) -> bool {
+    f.lang == "binary" || f.lang == "symlink" || f.too_large || (f.hunks.is_empty() && !f.analyzed)
+}
+
+/// Chooses the lines of the added (or removed) items around a chosen one
+/// that are their own, not their other items': the header and closing
+/// brace of a new `impl` whose method is staged, without its other
+/// methods. Else the staged method would be outside of any `impl`.
+fn with_new_parents(d: &Data, it: &Item, chosen: &mut BTreeMap<String, Lines>) {
+    let mut at = it;
+    while let Some(parent) = at.info.parent.as_deref().and_then(|p| d.item(p)) {
+        let tag = match parent.status {
+            model::Status::Added => '+',
+            model::Status::Removed => '-',
+            _ => break,
+        };
+        let (path, lines) = item_lines(parent, tag);
+        let mut inner = BTreeSet::new();
+        for child in d
+            .items()
+            .filter(|c| c.info.parent.as_deref() == Some(&parent.info.id))
+        {
+            inner.extend(item_lines(child, tag).1);
+        }
+        let own: Vec<usize> = lines.into_iter().filter(|l| !inner.contains(l)).collect();
+        match tag {
+            '+' => add(chosen, &path, &[], &own),
+            _ => add(chosen, &path, &own, &[]),
+        }
+        at = parent;
+    }
+}
+
+pub fn plan(d: &Data) -> Plan {
+    let mut plan = Plan::default();
+    // What units of the page hold, and what was chosen.
+    let mut held: BTreeMap<String, Lines> = BTreeMap::new();
+    let mut chosen: BTreeMap<String, Lines> = BTreeMap::new();
+    let mut whole: BTreeSet<String> = BTreeSet::new();
+    // Where the page shows each added line (see `item_anchors`): items
+    // first, which can pair lines differently than the file's diff.
+    let mut anchors: BTreeMap<String, BTreeMap<usize, usize>> = BTreeMap::new();
+    for it in d.items() {
+        item_anchors(it, anchors.entry(it.info.file.clone()).or_default());
+    }
+    // Files outside the analysis: their line diff is the file's. Not
+    // for the others, whose line diffs (only the code outside items)
+    // pair lines as a diff of the whole file does, not as the items' do:
+    // there the tool's line diff, made to keep the page's chosen lines
+    // apart, places the rest.
+    for f in d.out.files.iter().filter(|f| !f.analyzed) {
+        diff_anchors(&f.hunks, anchors.entry(f.path.clone()).or_default());
+    }
+    // The lines that items hold. The line diff of a file in the analysis
+    // shows changes outside items with a few changed lines around them,
+    // which can be items' lines: those are the items'.
+    let mut in_items: BTreeMap<String, Lines> = BTreeMap::new();
+    for it in d.items().filter(|it| review::is_unit_item(it)) {
+        let (old_path, old) = item_lines(it, '-');
+        let (new_path, new) = item_lines(it, '+');
+        add(&mut in_items, &old_path, &old, &[]);
+        add(&mut in_items, &new_path, &[], &new);
+    }
+    let not_items = |path: &str, old: &[usize], new: &[usize]| {
+        let empty = Lines::default();
+        let held = in_items.get(path).unwrap_or(&empty);
+        (
+            old.iter()
+                .copied()
+                .filter(|l| !held.old.contains(l))
+                .collect::<Vec<_>>(),
+            new.iter()
+                .copied()
+                .filter(|l| !held.new.contains(l))
+                .collect::<Vec<_>>(),
+        )
+    };
+    for unit in review::units() {
+        let hunks = review::hunks_of(&unit);
+        let some = review::approved(&unit) || hunks.iter().any(|h| review::approved(&h.id));
+        if some {
+            plan.staged += 1;
+        } else if review::mark(&unit) == Some(review::Mark::Done) {
+            plan.skipped += 1;
+        } else {
+            plan.open += 1;
+        }
+        if let Some(path) = unit.strip_prefix("file:") {
+            let Some(f) = d.out.files.iter().find(|f| f.path == path) else {
+                continue;
+            };
+            if !f.analyzed && whole_only(f) {
+                if review::approved(&unit) {
+                    whole.insert(path.to_string());
+                }
+                continue;
+            }
+            let mine = file_unit_lines(f);
+            let to = |l: &Lines| {
+                (
+                    l.old.iter().copied().collect::<Vec<_>>(),
+                    l.new.iter().copied().collect::<Vec<_>>(),
+                )
+            };
+            let (o, n) = to(&mine);
+            let (o, n) = not_items(path, &o, &n);
+            add(&mut held, path, &o, &n);
+            if review::approved(&unit) {
+                add(&mut chosen, path, &o, &n);
+            } else {
+                for h in hunks.iter().filter(|h| review::approved(&h.id)) {
+                    let (o, n) = not_items(path, &h.old, &h.new);
+                    add(&mut chosen, path, &o, &n);
+                }
+            }
+            continue;
+        }
+        let Some(it) = d.item(&unit) else { continue };
+        let (old_path, old) = item_lines(it, '-');
+        let (new_path, new) = item_lines(it, '+');
+        add(&mut held, &old_path, &old, &[]);
+        add(&mut held, &new_path, &[], &new);
+        if review::approved(&unit) {
+            add(&mut chosen, &old_path, &old, &[]);
+            add(&mut chosen, &new_path, &[], &new);
+        } else {
+            for h in hunks.iter().filter(|h| review::approved(&h.id)) {
+                add(&mut chosen, &old_path, &h.old, &[]);
+                add(&mut chosen, &new_path, &[], &h.new);
+            }
+        }
+        if some {
+            with_new_parents(d, it, &mut chosen);
+        }
+    }
+    let Some(stage) = &d.out.meta.stage else {
+        return plan;
+    };
+    for f in &d.out.files {
+        let Some(blobs) = stage.files.get(&f.path) else {
+            continue;
+        };
+        let file = |whole: bool, l: &Lines| StageFile {
+            path: f.path.clone(),
+            index: blobs.index.clone(),
+            work: blobs.work.clone(),
+            whole,
+            old: if whole {
+                Vec::new()
+            } else {
+                l.old.iter().map(|&x| x as u32).collect()
+            },
+            new: if whole {
+                Vec::new()
+            } else {
+                l.new.iter().map(|&x| x as u32).collect()
+            },
+            after: if whole {
+                Vec::new()
+            } else {
+                let at = anchors.get(&f.path);
+                l.new.iter().map(|x| Some(*at?.get(x)? as u32)).collect()
+            },
+        };
+        if whole.contains(&f.path) {
+            plan.files.push(file(true, &Lines::default()));
+            continue;
+        }
+        let c = chosen.get(&f.path).cloned().unwrap_or_default();
+        if c.is_empty() {
+            continue;
+        }
+        let all = all_lines(f);
+        let h = held.get(&f.path).cloned().unwrap_or_default();
+        // Everything that can be chosen is: the whole file, also the lines
+        // that nothing on the page holds, and its last line break.
+        if c.contains_all(&all) || c.contains_all(&h) {
+            plan.files.push(file(true, &c));
+            continue;
+        }
+        let left = Lines {
+            old: all.old.difference(&h.old).copied().collect(),
+            new: all.new.difference(&h.new).copied().collect(),
+        };
+        if !left.is_empty() {
+            plan.left.push((f.path.clone(), left.len()));
+        }
+        // The page's lines come from the items' diffs, which can count a
+        // line as changed that the file's diff keeps (see `stage::partial`
+        // in the tool).
+        let changed = h.old.union(&all.old).count() + h.new.union(&all.new).count();
+        plan.counts.insert(f.path.clone(), (c.len(), changed));
+        plan.files.push(file(false, &c));
+    }
+    plan
+}
+
+/// The request that `stage --apply` reads.
+fn request(d: &Data, plan: &Plan) -> StageRequest {
+    let stage = d.out.meta.stage.clone().unwrap_or_default();
+    StageRequest {
+        project: d.out.meta.project.clone().unwrap_or_default(),
+        prefix: stage.prefix,
+        files: plan.files.clone(),
+    }
+}
+
+/// The command that stages the choices. Like the command that posts a
+/// review (see `post::command`), it pipes the JSON in, quoted so that it
+/// works the same in bash, zsh and fish.
+pub fn command(d: &Data) -> String {
+    let json = serde_json::to_string(&request(d, &plan(d))).unwrap_or_default();
+    format!(
+        "printf '%s' '{}' | rust-semantic-review stage --apply -",
+        crate::post::shell_safe(&json)
+    )
+}
+
+/// The dialog that sums up the choices and offers the command.
+pub fn dialog_html(d: &Data) -> String {
+    let p = plan(d);
+    let n = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+    let mut facts = vec![
+        format!(
+            "{} to stage",
+            n(p.staged, "item or file", "items and files")
+        ),
+        format!("{} skipped", p.skipped),
+    ];
+    if p.open > 0 {
+        facts.push(format!(
+            "{} not decided yet, which {} unstaged",
+            p.open,
+            if p.open == 1 { "stays" } else { "stay" }
+        ));
+    }
+    let left: String = p
+        .left
+        .iter()
+        .map(|(path, k)| {
+            format!(
+                r#"<p class="note">{} of <code>{}</code> {} to nothing on this page (reformatting inside a change that is only staged in part, for example) and {} unstaged.</p>"#,
+                n(*k, "changed line", "changed lines"),
+                esc(path),
+                if *k == 1 { "belongs" } else { "belong" },
+                if *k == 1 { "stays" } else { "stay" },
+            )
+        })
+        .collect();
+    let list: String = p
+        .files
+        .iter()
+        .map(|f| {
+            let what = if f.whole {
+                match (f.index.is_empty(), f.work.is_empty()) {
+                    (true, _) => "new file".to_string(),
+                    (_, true) => "removed".to_string(),
+                    _ => "whole file".to_string(),
+                }
+            } else {
+                let (k, all) = p.counts.get(&f.path).copied().unwrap_or_default();
+                format!("{k} of {all} changed lines")
+            };
+            format!(
+                r#"<li><code>{}</code> <span class="dim">{}</span></li>"#,
+                esc(&f.path),
+                esc(&what)
+            )
+        })
+        .collect();
+    let action = if p.files.is_empty() {
+        r#"<p class="sub">Nothing is chosen to stage yet: <b>✓ Stage</b> an item, a change or a file first.</p>"#.to_string()
+    } else {
+        format!(
+            r#"<h4>What gets staged</h4><ul class="rv-list">{list}</ul>
+<h4>Stage it</h4>
+<p class="sub">This page can't change your repository. Copy the command and run it in a terminal, anywhere in the repository. It works in bash, zsh and fish, with <code>rust-semantic-review</code> on your <code>PATH</code> (else put the path to it there).</p>
+<div class="rv-row"><button data-rv-out="stage" class="primary">Copy command</button></div>
+<textarea id="rv-out" class="hidden" rows="6" readonly></textarea>
+<p class="sub">It stages nothing if the index or one of these files changed since this page was made: then make the page again. Afterwards, <code>git diff --cached</code> shows what is staged, and <code>rust-semantic-review stage</code> makes a page of what is left.</p>"#
+        )
+    };
+    format!(
+        r#"<div class="rv-finish"><p>{}.</p>{left}{action}</div>"#,
+        facts.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model::{Output, SourceLine, StageBlobs, StageMeta, Status};
+
+    fn sl(t: char, s: &str) -> SourceLine {
+        SourceLine(t, s.into())
+    }
+
+    /// A page with one changed function in `src/lib.rs`, whose file also
+    /// changed an import, and a text file with two changes.
+    fn data() -> Data {
+        let mut it = Item {
+            status: Status::Changed,
+            ..Default::default()
+        };
+        it.info.id = "c::f".into();
+        it.info.name = "f".into();
+        it.info.kind = model::Kind::Fn;
+        it.info.module = "c".into();
+        it.info.file = "src/lib.rs".into();
+        // After the new import.
+        it.info.line = 4;
+        it.old_line = Some(3);
+        it.source = vec![
+            sl(' ', "fn f() {"),
+            sl('-', "    a();"),
+            sl('+', "    b();"),
+            sl(' ', "}"),
+        ];
+        let lib = ChangedFile {
+            path: "src/lib.rs".into(),
+            status: Status::Changed,
+            lang: "rust".into(),
+            analyzed: true,
+            outside_items: 1,
+            hunks: vec![sl('@', "1 1"), sl('+', "use x;")],
+            added_lines: vec![1, 5],
+            removed_lines: vec![4],
+            ..Default::default()
+        };
+        let mut text = vec![sl('@', "1 1"), sl('-', "one"), sl('+', "1")];
+        text.extend((2..=10).map(|i| sl(' ', &format!("{i}"))));
+        text.push(sl('@', "20 20"));
+        text.push(sl('-', "twenty"));
+        text.push(sl('+', "20"));
+        let notes = ChangedFile {
+            path: "notes.txt".into(),
+            status: Status::Changed,
+            lang: "text".into(),
+            hunks: text,
+            ..Default::default()
+        };
+        let blobs = |i: &str, w: &str| StageBlobs {
+            index: i.into(),
+            work: w.into(),
+        };
+        let mut out = Output {
+            meta: Default::default(),
+            crates: vec!["c".into()],
+            items: Default::default(),
+            files: vec![lib, notes],
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        };
+        out.items.insert(it.info.id.clone(), it);
+        out.meta.project = Some("p".into());
+        out.meta.stage = Some(StageMeta {
+            prefix: String::new(),
+            index_tree: "t".into(),
+            files: [
+                ("src/lib.rs".to_string(), blobs("i1", "w1")),
+                ("notes.txt".to_string(), blobs("i2", "w2")),
+            ]
+            .into_iter()
+            .collect(),
+        });
+        Data::new(out)
+    }
+
+    #[test]
+    fn stages_what_was_chosen() {
+        use review::Verdict::{Approve, Changes};
+        let d = data();
+        review::set_for_test(&d, &[]);
+        assert!(review::staging());
+        let p = plan(&d);
+        assert_eq!((p.staged, p.skipped, p.open), (0, 0, 3));
+        assert!(p.files.is_empty());
+
+        // The function only: the import stays unstaged.
+        review::set_for_test(&d, &[("c::f", Approve)]);
+        let p = plan(&d);
+        assert_eq!(p.files.len(), 1);
+        let f = &p.files[0];
+        assert_eq!((f.path.as_str(), f.whole), ("src/lib.rs", false));
+        assert_eq!((f.old.clone(), f.new.clone()), (vec![4], vec![5]));
+        assert_eq!((f.index.as_str(), f.work.as_str()), ("i1", "w1"));
+        // `b();` replaces `a();`, the old line 4.
+        assert_eq!(f.after, [Some(4)]);
+
+        // And the import: everything, so the whole file.
+        review::set_for_test(&d, &[("c::f", Approve), ("file:src/lib.rs", Approve)]);
+        let p = plan(&d);
+        assert!(p.files[0].whole);
+
+        // One of the text file's two changes.
+        let hunks = review::hunks_of("file:notes.txt");
+        assert_eq!(hunks.len(), 2);
+        review::set_for_test(&d, &[(&hunks[0].id, Changes), (&hunks[1].id, Approve)]);
+        let p = plan(&d);
+        assert_eq!((p.staged, p.skipped, p.open), (1, 0, 2));
+        let f = p.files.iter().find(|f| f.path == "notes.txt").unwrap();
+        assert_eq!(
+            (f.whole, f.old.clone(), f.new.clone()),
+            (false, vec![20], vec![20])
+        );
+        let cmd = command(&d);
+        assert!(cmd.starts_with("printf '%s' '{\"project\":\"p\""), "{cmd}");
+        assert!(
+            cmd.ends_with("' | rust-semantic-review stage --apply -"),
+            "{cmd}"
+        );
+    }
+}

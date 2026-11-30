@@ -265,7 +265,7 @@ pub fn file_loc(f: &ChangedFile) -> Option<Loc> {
 
 /// The lines an item has in the PR's version (`' '` and `'+'`) and in
 /// the base (`' '` and `'-'`), by tag.
-fn item_lines(it: &Item, tags: &[char]) -> Vec<usize> {
+pub fn item_lines(it: &Item, tags: &[char]) -> Vec<usize> {
     let (mut o, mut n) = (it.old_line.unwrap_or(it.info.line), it.info.line);
     let mut out = Vec::new();
     for l in &it.source {
@@ -969,7 +969,7 @@ pub fn review_markdown(comments: &[Comment], own: &str, event: Verdict) -> Strin
 /// `'`, and no backslash followed by a backslash or `'` (fish unescapes
 /// those two even in single quotes). JSON allows `'` and `\` in
 /// strings instead, and has no other place for these.
-fn shell_safe(json: &str) -> String {
+pub fn shell_safe(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     let mut chars = json.chars();
     while let Some(c) = chars.next() {

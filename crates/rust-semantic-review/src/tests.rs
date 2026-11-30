@@ -23,6 +23,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             commits: Vec::new(),
             versions: Default::default(),
             run_url: None,
+            stage: None,
         },
     )
 }

@@ -34,6 +34,7 @@ mod settings;
 mod sha256;
 mod since;
 mod space;
+mod stage;
 mod threads;
 mod unsafety;
 mod yaml;
@@ -898,8 +899,9 @@ fn on_review_click(app: &mut App, el: &Element) -> bool {
             && let Some(act) =
                 dom::data(&btn, "rv-act").and_then(|a| review::Verdict::from_name(&a))
         {
-            if act == review::Verdict::Approve {
-                // Keeps a comment written earlier.
+            if act == review::Verdict::Approve || review::staging() {
+                // Keeps a comment written earlier. Skipping on a `stage`
+                // page needs none.
                 let text = review::note(&id).text;
                 let all = dom::data(&btn, "rv-all").is_some();
                 save_verdict(app, &id, act, text, all);
@@ -938,6 +940,10 @@ fn on_review_click(app: &mut App, el: &Element) -> bool {
     }
     if let Some(b) = dom::closest(el, "[data-rv-out]") {
         finish_output(app, &dom::data(&b, "rv-out").unwrap_or_default());
+        return true;
+    }
+    if dom::closest(el, "#rv-finish").is_some() && review::staging() {
+        open_modal("Stage your choices", &stage::dialog_html(&app.d));
         return true;
     }
     if dom::closest(el, "#rv-finish").is_some() {
@@ -1292,6 +1298,7 @@ fn finish_output(app: &App, what: &str) {
         .as_ref()
         .map_or("", |p| p.head_commit.as_str());
     let (text, label) = match what {
+        "stage" => (stage::command(&app.d), "The command"),
         "md" => (
             post::review_markdown(&comments, &own, event),
             "The review as Markdown",

@@ -204,7 +204,11 @@ fn verdict(app: &mut App, v: Verdict) {
         crate::toast("This is the current item: press the key again to mark it.");
         return;
     }
-    if v == Verdict::Approve {
+    if v == Verdict::Comment && review::staging() {
+        crate::toast("This page chooses what to stage: a stages, r skips.");
+        return;
+    }
+    if v == Verdict::Approve || (v == Verdict::Changes && review::staging()) {
         // Keeps a comment written earlier.
         let text = review::note(&id).text;
         // Like the first approve button: for an item with the same change
