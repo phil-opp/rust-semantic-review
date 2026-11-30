@@ -49,6 +49,10 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// A link (or, for names outside the analyzed crates, a hover target).
+///
+/// Hovering it shows a hover card, so the empty `title` keeps the browser
+/// from also showing the tooltip of an enclosing element (such as
+/// "signature changed" on a signature) on top of that card.
 pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     let item = match r.id.as_deref() {
         Some(id) => d.item(id),
@@ -57,16 +61,19 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     };
     if let Some(item) = item {
         format!(
-            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}"{}>{}</a>"#,
+            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}"{} title=""{}>{}</a>"#,
             esc(&item.info.id),
             item.info.kind.css(),
             esc(&r.path),
+            r.member
+                .as_ref()
+                .map_or(String::new(), |m| format!(r#" data-member="{}""#, esc(m))),
             crate::nav::item_href(&item.info.id),
             esc(text)
         )
     } else {
         format!(
-            r#"<span class="ref ext {extra}" data-path="{}">{}</span>"#,
+            r#"<span class="ref ext {extra}" data-path="{}" title="">{}</span>"#,
             esc(&r.path),
             esc(text)
         )
@@ -83,7 +90,11 @@ fn mark_class(d: &Data, r: &Ref, of: &str) -> &'static str {
         return "";
     };
     let done = || crate::review::mark(id) == Some(crate::review::Mark::Done);
-    match ref_tag(d, id, of) {
+    let tag = match &r.member {
+        Some(field) => field_tag(d, id, field),
+        None => ref_tag(d, id, of),
+    };
+    match tag {
         Some("new") if done() => "new rv-ok",
         Some("chg") if done() => "chg rv-ok",
         Some(tag) => tag,
@@ -106,6 +117,52 @@ pub fn ref_tag(d: &Data, id: &str, of: &str) -> Option<&'static str> {
         Status::Changed if it.info.kind.is_callable() => Some("chg"),
         _ => None,
     }
+}
+
+/// How source views tag an access to `field` of struct `id`: `new` for a
+/// field the PR adds (also in place of another one, or in a struct it
+/// adds), `chg` for one whose
+/// declaration it changes, such as its type, as the struct's signature
+/// diff says.
+pub fn field_tag(d: &Data, id: &str, field: &str) -> Option<&'static str> {
+    let it = d.item(id)?;
+    match it.status {
+        Status::Added => return Some("new"),
+        Status::Changed => {}
+        _ => return None,
+    }
+    let mut notes = it
+        .sig_diff
+        .iter()
+        .flat_map(|s| &s.notes)
+        .filter(|n| n.member.as_deref() == Some(field))
+        .peekable();
+    notes.peek()?;
+    let added = |n: &&model::DiffNote| {
+        matches!(
+            n.change,
+            Some(model::PieceChange::Added | model::PieceChange::Replaced)
+        )
+    };
+    Some(if notes.any(|n| added(&n)) {
+        "new"
+    } else {
+        "chg"
+    })
+}
+
+/// The line of a struct's signature that declares `field`.
+pub fn field_line<'a>(sig: &'a str, field: &str) -> Option<&'a str> {
+    sig.lines().find(|l| {
+        let mut l = l.trim_start();
+        if let Some(rest) = l.strip_prefix("pub(") {
+            l = rest.split_once(')').map_or(rest, |(_, r)| r).trim_start();
+        } else if let Some(rest) = l.strip_prefix("pub ") {
+            l = rest.trim_start();
+        }
+        l.strip_prefix(field)
+            .is_some_and(|rest| rest.trim_start().starts_with(':'))
+    })
 }
 
 /// Where names in rendered code may be linked. Links are only ever placed

@@ -5,6 +5,8 @@
 //! "Stage" on an item stages all of its changed lines, also the
 //! reformatted ones that a review doesn't count; on one change of it,
 //! that change's lines. A file's boxes and line hunks work the same way.
+//! A change to the imports that an item depends on (see
+//! `model::ImportChange`) is staged with it.
 //! Lines that belong to no unit of the page stay unstaged, unless
 //! everything else in their file is staged: then the file is staged as it
 //! is in the working tree.
@@ -51,6 +53,10 @@ pub struct Plan {
     pub left: Vec<(String, usize)>,
     /// Files staged in part: their staged and changed lines.
     pub counts: BTreeMap<String, (usize, usize)>,
+}
+
+fn to_usize(lines: &[u32]) -> Vec<usize> {
+    lines.iter().map(|&l| l as usize).collect()
 }
 
 /// Lines of `it` with the given tag (`+` in the working tree, `-` in the
@@ -253,6 +259,12 @@ pub fn plan(d: &Data) -> Plan {
                 .collect::<Vec<_>>(),
         )
     };
+    // Imports that items depend on are held by those items.
+    for f in &d.out.files {
+        for imp in &f.imports {
+            add(&mut held, &f.path, &to_usize(&imp.old), &to_usize(&imp.new));
+        }
+    }
     for unit in review::units() {
         let hunks = review::hunks_of(&unit);
         // Decisions on hunks come first: a unit's verdict that its hunks
@@ -320,6 +332,17 @@ pub fn plan(d: &Data) -> Plan {
         }
         if some {
             with_new_parents(d, it, &mut chosen);
+            // The imports it depends on.
+            for f in &d.out.files {
+                for imp in f.imports.iter().filter(|i| i.items.contains(&unit)) {
+                    add(
+                        &mut chosen,
+                        &f.path,
+                        &to_usize(&imp.old),
+                        &to_usize(&imp.new),
+                    );
+                }
+            }
         }
     }
     let Some(stage) = &d.out.meta.stage else {
@@ -583,6 +606,33 @@ mod tests {
             ..Default::default()
         });
         Data::new(out)
+    }
+
+    #[test]
+    fn imports_are_staged_with_the_items_that_use_them() {
+        use review::Verdict::Approve;
+        let mut d = data();
+        let lib = &mut d.out.files[0];
+        lib.outside_items = 0;
+        lib.hunks.clear();
+        lib.imports = vec![model::ImportChange {
+            lines: vec![sl('@', "1 1"), sl('+', "use x;")],
+            old: vec![],
+            new: vec![1],
+            items: vec!["c::f".into()],
+        }];
+        let d = Data::new(d.out);
+        // The file has nothing of its own to stage left.
+        review::set_for_test(&d, &[]);
+        assert_eq!(plan(&d).open, 2);
+        // The function brings its import along: the whole file.
+        review::set_for_test(&d, &[("c::f", Approve)]);
+        let p = plan(&d);
+        assert_eq!(p.files.len(), 1);
+        assert!(p.files[0].whole, "{:?}", p.files[0]);
+        // Its card shows the import.
+        let it = d.item("c::f").unwrap();
+        assert_eq!(d.imports_segs(it).len(), 1);
     }
 
     #[test]

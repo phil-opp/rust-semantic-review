@@ -141,6 +141,11 @@ code { font-size: .92em; }
 .view { position: absolute; inset: 0; display: none; }
 .view.active { display: block; }
 .page { overflow: auto; padding: 22px 34px 80px; }
+/* On wide screens, the page's content stays at most 1440px wide, centred:
+   wider, code and diff boxes stretch far past their lines and the review
+   buttons at their right edge end up far from the code. Its own text is
+   narrower still (see .docs). */
+.page { padding-inline: max(34px, calc((100% - 1440px) / 2)); }
 
 /* Sidebar */
 .side-h { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 14px 4px; }
@@ -182,6 +187,9 @@ code { font-size: .92em; }
 .vis { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
 .vis.pub { color: var(--added); border-color: var(--added-bg); }
 .kind { font: 600 11px var(--sans); text-transform: lowercase; color: var(--muted); }
+/* Centered on the file name's capitals rather than on its line box, which
+   reaches lower for descenders. */
+svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; transform: translateY(-2.5px); }
 /* SemVer labels: differ in border style and icon too, not only in color. */
 .api { display: inline-block; font: 600 11px/16px var(--sans); padding: 0 6px; border-radius: 3px; white-space: nowrap; cursor: help; }
 .api-breaking { color: var(--removed); border: 1.5px solid var(--removed); }
@@ -538,9 +546,30 @@ a.ref:hover { text-decoration: underline; }
 .sig-notes:empty { display: none; }
 .sig-notes li { margin: 1px 0; border-radius: 3px; cursor: default; }
 .sig-notes code { font-size: 12px; color: var(--text); background: var(--bg-code); padding: 0 3px; border-radius: 3px; }
-.sig-notes .note-docs { color: var(--text); font-size: 13px; margin: 2px 0 6px; }
-.sig-notes .note-docs p { margin: 2px 0; }
-.sig-notes .note-more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+/* A member's doc comment, set apart from the tool's note above it: prose, behind a rule. */
+.sig-notes .note-docs { color: var(--text); font-size: 14px; margin: 3px 0 8px; padding-left: 9px; border-left: 3px solid var(--border); }
+.sig-notes .note-docs p { margin: 3px 0; }
+/* Long docs: their start, fading out, until the toggle below them is opened. */
+.sig-notes .note-docs.folded { max-height: 10em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 40%, transparent); margin-bottom: 0; }
+.sig-notes .note-docs.folded:has(+ .note-unfold[open]) { max-height: none; mask-image: none; }
+.sig-notes .note-unfold { margin: 0 0 8px 12px; }
+.sig-notes .note-unfold summary { cursor: pointer; color: var(--link); font-size: 12.5px; list-style: none; }
+.sig-notes .note-unfold summary::-webkit-details-marker { display: none; }
+.sig-notes .note-unfold summary::before { content: "Show all ▾"; }
+.sig-notes .note-unfold[open] summary::before { content: "Show less ▴"; }
+.sig-notes .note-tdiff { white-space: pre-wrap; }
+/* A doc diff has its own change bars. */
+.sig-notes .note-docs.note-docs-diff { border-left: none; padding-left: 0; }
+/* Notes about added, removed or replaced pieces: their sign in place of the bullet. */
+.sig-notes li.nc-added, .sig-notes li.nc-removed, .sig-notes li.nc-replaced { list-style: none; }
+.sig-notes .nc-sign { display: inline-block; width: 14px; margin: 0 4px 0 -18px; text-align: center; font-family: var(--code-font); font-weight: 700; border-radius: 3px; }
+.sig-notes .nc-word { font-weight: 700; }
+.sig-notes .nc-added .nc-sign { color: var(--added); background: var(--added-bg); }
+.sig-notes .nc-added .nc-word { color: var(--added); }
+.sig-notes .nc-removed .nc-sign { color: var(--removed); background: var(--removed-bg); }
+.sig-notes .nc-removed .nc-word { color: var(--removed); }
+.sig-notes .nc-replaced .nc-sign { color: var(--changed); background: var(--changed-bg); }
+.sig-notes .nc-replaced .nc-word { color: var(--changed); }
 .sig-note { font-size: 12px; color: var(--muted); }
 .legend-bars { display: flex; gap: 10px; margin-top: 6px !important; }
 .legend-bars .lb { padding-left: 5px; }
@@ -870,6 +899,13 @@ body:not(.reviewing) .rv-group { display: none; }
 .irow:has(> .iacts .rvc.done), .impl-line:has(.rvc.done) { box-shadow: inset 3px 0 0 var(--reviewed); padding-left: 10px !important; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > :not(.ihead, .iacts) { display: none; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > .ihead, .impl-line:has(.rvc.done:not(.unfold)) > code { opacity: .6; }
+/* Its ▾ Expand sits at its bottom, where the hidden details would
+   appear, rather than among the buttons at its top. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) { position: relative; padding-bottom: 32px; }
+.irow > .iacts .rvc.done:not(.unfold) .rv-fold { position: absolute; left: 10px; right: 0; bottom: 4px; text-align: left; }
+/* A folded row is short: its buttons need not stick, and so place the
+   button against the row. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) > :is(.ihead, .iacts) { position: static; }
 /* A reviewed file keeps only its header row; its parts (YAML keys, Python
    and JavaScript functions) are rows too, but fold with the rest. */
 .ientry.file:has(> .irow:not(.part) .rvc.done:not(.unfold)) > :not(.irow:not(.part)) { display: none; }
@@ -1337,6 +1373,14 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ol-chg { color: var(--removed); font-weight: 700; }
 .ol-cmt, .ol-stale { color: var(--changed); font-weight: 700; }
 .ol-graph .ol-g-nm { font-family: var(--mono); font-size: 12.5px; }
+/* The overview's call graphs: the tree of the graph in view unfolds. */
+.ol-og-tree { display: none; padding: 2px 0 4px 22px; }
+/* Space between the graphs, so that each reads as a group. */
+.ol-og + .ol-og { margin-top: 6px; }
+.ol-og.cur { margin-bottom: 10px; }
+.ol-og.cur > .ol-og-tree { display: block; }
+.ol-og.cur > .ol-graph { background: var(--bg-alt); font-weight: 600; }
+.ol-num { flex: none; min-width: 1.4em; font: 11px var(--sans); color: var(--muted); text-align: right; }
 /* Collapsing the sidebar, per view: « at its top right hides it, and a
    thin strip with » in its place shows it again. On a narrow screen the
    sidebar is a drawer instead. */

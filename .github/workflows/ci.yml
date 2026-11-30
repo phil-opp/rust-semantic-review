@@ -20,7 +20,13 @@ jobs:
       - run: cargo clippy -p viewer --target wasm32-unknown-unknown -- -D warnings
       - run: cargo check -p rust-semantic-review --no-default-features
       - run: cargo test --workspace
-      - run: cargo run --release -- dirs fixtures/demo/base fixtures/demo/head -o demo.html
+      # A debug build (the dependencies are optimized, see `Cargo.toml`). With
+      # `--workspace`, it reuses the tests' build of the build script and the
+      # viewer's wasm: a plain `cargo run` builds only the default members,
+      # which changes the features of wasm-bindgen's crates in the build
+      # dependencies and builds both again (about a minute).
+      - run: cargo build --workspace
+      - run: target/debug/rust-semantic-review dirs fixtures/demo/base fixtures/demo/head -o demo.html
       # Headless browser smoke test: every view of the demo page, in the
       # light and the dark theme, with a WCAG AA text contrast check. The page and the screenshots are uploaded,
       # so that the viewer can be looked at without building it.

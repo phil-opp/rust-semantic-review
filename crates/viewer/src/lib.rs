@@ -23,6 +23,7 @@ mod js;
 mod keys;
 mod line_notes;
 mod listing;
+mod logos;
 mod map;
 mod nav;
 mod outline;
@@ -330,7 +331,8 @@ fn install_listeners() {
     let doc: web_sys::EventTarget = dom::document().into();
     if let Some(overview) = dom::by_id("view-overview") {
         dom::listen_with(&overview, "scroll", false, true, |_| {
-            pages::sync_header_title()
+            pages::sync_header_title();
+            outline::sync_overview();
         });
     }
     // Not passive: clicks on cross links prevent the default navigation.
@@ -763,6 +765,14 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
             .and_then(|d| d.parse().ok())
             .unwrap_or(0);
         listing::step(delta);
+        return;
+    }
+    // The sidebar's call graphs on the overview: to a graph's diffs.
+    if let Some(b) = dom::closest(el, "[data-goto-cgi]") {
+        let i = dom::data(&b, "goto-cgi").unwrap_or_default();
+        if let Some(t) = dom::by_id(&format!("cgitems-{i}")) {
+            reveal(&t);
+        }
         return;
     }
     // A reviewed call graph's card of diffs, folded to its heading.
@@ -1773,6 +1783,26 @@ fn on_mouse_over(app: &mut App, el: &Element) {
     let d = app.d.clone();
     let mut html = format!(r#"<div class="tp">{}</div>"#, esc(&path));
     match dom::data(&r, "id").and_then(|id| d.item(&id).map(|_| id)) {
+        // A field access: the field's declaration, and whether the PR
+        // added or changed it.
+        Some(id) if dom::data(&r, "member").is_some() => {
+            let it = d.item(&id).unwrap();
+            let field = dom::data(&r, "member").unwrap_or_default();
+            let st = match code::field_tag(&d, &id, &field) {
+                Some("new") => "added",
+                Some(_) => "changed",
+                None => "unchanged",
+            };
+            html.push_str(&format!(
+                r#"<div>field of {} {} · <span class="st st-{st}">{st}</span></div>"#,
+                it.info.kind.label(),
+                esc(&d.display_name(it)),
+            ));
+            if let Some(line) = code::field_line(&it.info.sig, &field) {
+                html.push_str(&format!("<pre>{}</pre>", esc(line.trim())));
+            }
+            canvas::highlight_card_of(app, &id);
+        }
         Some(id) => {
             let it = d.item(&id).unwrap();
             html.push_str(&format!(
