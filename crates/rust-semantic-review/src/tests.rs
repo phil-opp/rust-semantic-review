@@ -1405,6 +1405,40 @@ fn changes_outside_items_are_counted() {
 }
 
 #[test]
+fn lines_outside_items_leave_out_the_lines_of_items() {
+    // A new struct whose last lines repeat those of the struct before it,
+    // and a blank line after it, which a `stage` page counts as outside
+    // every item.
+    let old = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub fn f() {}\n";
+    let new = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub struct B {\n    pub name: String,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub fn f() {}\n";
+    let (base, head) = (
+        write_crate(&[("src/lib.rs", old)]),
+        write_crate(&[("src/lib.rs", new)]),
+    );
+    let checkout =
+        crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+    let out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+    let mut lib = out
+        .files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .unwrap()
+        .clone();
+    // As `stage` makes them.
+    let (o, n) = crate::item_lines(out.items.values(), &lib.path);
+    lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
+    let (count, hunks, _) = crate::files::outside_items(&lib, out.items.values(), (old, new), true);
+    // Only the blank line 12 is outside; `B` (lines 7 to 11) shows its own
+    // lines, so they are not context here.
+    assert_eq!(count, 1, "{hunks:#?}");
+    assert_eq!(
+        crate::files::changed_lines(&hunks),
+        (vec![12], vec![]),
+        "{hunks:#?}"
+    );
+}
+
+#[test]
 fn mutual_glob_imports_stay_fast() {
     let n = 10;
     let mut files: Vec<(String, String)> = vec![(
@@ -1629,6 +1663,28 @@ fn notes_on_fields_and_variants_carry_their_docs() {
         find(&docs("t::Mode"), "`B`"),
         Some("The new mode.".to_string())
     );
+}
+
+#[test]
+fn a_replaced_field_carries_both_docs() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Shop {\n    /// The order ids.\n    pub ids: Vec<u32>,\n    pub open: bool,\n}\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Shop {\n    /// The orders.\n    pub orders: Vec<String>,\n    pub open: bool,\n}\n",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let notes = &out.items["t::Shop"].sig_diff.as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let n = &notes[0];
+    assert_eq!(
+        n.text,
+        "field `pub ids: Vec<u32>` replaced by `pub orders: Vec<String>`"
+    );
+    assert_eq!(n.docs.as_deref(), Some("The orders."));
+    assert_eq!(n.old_docs.as_deref(), Some("The order ids."));
 }
 
 #[test]

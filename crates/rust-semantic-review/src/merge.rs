@@ -179,6 +179,7 @@ fn compare(ctx: &semver::Context, b: ItemData, h: ItemData, moved_from: Option<S
                         .as_ref()
                         .and_then(|m| docs.1.get(m).or_else(|| docs.0.get(m)))
                         .cloned();
+                    n.old_docs = n.old_member.as_ref().and_then(|m| docs.0.get(m)).cloned();
                 }
                 d
             })

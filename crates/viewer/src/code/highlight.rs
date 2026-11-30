@@ -49,6 +49,10 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// A link (or, for names outside the analyzed crates, a hover target).
+///
+/// Hovering it shows a hover card, so the empty `title` keeps the browser
+/// from also showing the tooltip of an enclosing element (such as
+/// "signature changed" on a signature) on top of that card.
 pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     let item = match r.id.as_deref() {
         Some(id) => d.item(id),
@@ -57,7 +61,7 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     };
     if let Some(item) = item {
         format!(
-            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}"{}{}>{}</a>"#,
+            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}"{} title=""{}>{}</a>"#,
             esc(&item.info.id),
             item.info.kind.css(),
             esc(&r.path),
@@ -69,7 +73,7 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
         )
     } else {
         format!(
-            r#"<span class="ref ext {extra}" data-path="{}">{}</span>"#,
+            r#"<span class="ref ext {extra}" data-path="{}" title="">{}</span>"#,
             esc(&r.path),
             esc(text)
         )
@@ -116,7 +120,8 @@ pub fn ref_tag(d: &Data, id: &str, of: &str) -> Option<&'static str> {
 }
 
 /// How source views tag an access to `field` of struct `id`: `new` for a
-/// field the PR adds (or of a struct it adds), `chg` for one whose
+/// field the PR adds (also in place of another one, or in a struct it
+/// adds), `chg` for one whose
 /// declaration it changes, such as its type, as the struct's signature
 /// diff says.
 pub fn field_tag(d: &Data, id: &str, field: &str) -> Option<&'static str> {
@@ -133,7 +138,13 @@ pub fn field_tag(d: &Data, id: &str, field: &str) -> Option<&'static str> {
         .filter(|n| n.member.as_deref() == Some(field))
         .peekable();
     notes.peek()?;
-    Some(if notes.any(|n| n.text.ends_with(" added")) {
+    let added = |n: &&model::DiffNote| {
+        matches!(
+            n.change,
+            Some(model::PieceChange::Added | model::PieceChange::Replaced)
+        )
+    };
+    Some(if notes.any(|n| added(&n)) {
         "new"
     } else {
         "chg"

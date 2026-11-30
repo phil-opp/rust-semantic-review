@@ -22,6 +22,15 @@ flate2 = "1.1"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Debug builds (`cargo test`, `cargo run`) optimize the dependencies, not
+# the workspace's own crates. The tests and the demo run rust-analyzer, which
+# is very slow unoptimized: on 4 cores, the tests run in 20 s instead of
+# 141 s, and the demo analysis in 9 s instead of 74 s. The price is a slower
+# first build of the dependencies (about 6 instead of 2.5 minutes); rebuilds
+# of the workspace crates stay as fast as before.
+[profile.dev.package."*"]
+opt-level = 1
+
 # The viewer's wasm, built by the CLI's build script. A profile of its own,
 # so that link-time optimization doesn't slow down the CLI's release build.
 [profile.wasm-release]

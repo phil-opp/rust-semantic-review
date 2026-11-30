@@ -149,12 +149,42 @@ fn structured_signature_diff() {
             },
             DiffSpan::Same { text: "}".into() },
         ],
-        notes: vec![model::DiffNote {
-            text: "variant `B` removed".into(),
-            groups: vec![1],
-            member: Some("B".into()),
-            docs: None,
-        }],
+        notes: vec![
+            model::DiffNote {
+                text: "variant `B` removed".into(),
+                groups: vec![1],
+                member: Some("B".into()),
+                docs: None,
+                change: None,
+                old_member: None,
+                old_docs: None,
+                replaced: None,
+            },
+            model::DiffNote {
+                text: "variant `D` added".into(),
+                groups: vec![3],
+                member: Some("D".into()),
+                docs: Some("The new one.".into()),
+                change: Some(model::PieceChange::Added),
+                old_member: None,
+                old_docs: None,
+                replaced: None,
+            },
+            model::DiffNote {
+                text: "field `a: u8` replaced by `b: u16`".into(),
+                groups: vec![4, 5],
+                member: Some("b".into()),
+                docs: Some("The wide one.".into()),
+                change: Some(model::PieceChange::Replaced),
+                old_member: Some("a".into()),
+                old_docs: Some("The narrow one.".into()),
+                replaced: Some(model::NoteReplace {
+                    subject: "field".into(),
+                    old: "a: u8".into(),
+                    new: "b: u16".into(),
+                }),
+            },
+        ],
     };
     let html = structured_diff_html(&d, &diff, &BTreeMap::new(), &[], "c::E");
     assert!(html.contains(r#"<span class="wrap" data-g="2""#), "{html}");
@@ -167,6 +197,23 @@ fn structured_signature_diff() {
         "{html}"
     );
     assert!(!html.contains("sig-gutter"), "{html}");
+    // Added, removed and replaced pieces get a sign and a colored word.
+    assert!(
+        html.contains(
+            r#"<li data-gs="3" class="nc-added"><span class="nc-sign" title="added">+</span>variant <code>D</code><span class="nc-word"> added</span>"#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<span class="nc-sign" title="replaced">±</span>field <span class="nc-word">replaced</span>: <code class="sig-diff note-tdiff"><del class="sd" data-g="1">a</del><ins class="sd" data-g="1">b</ins>: <del class="sd" data-g="3">u8</del><ins class="sd" data-g="3">u16</ins></code>"#
+        ),
+        "{html}"
+    );
+    // A replaced piece's docs as a diff of the old ones.
+    assert!(html.contains("note-docs-diff"), "{html}");
+    assert!(html.contains("narrow"), "{html}");
+    assert!(html.contains("wide"), "{html}");
     // A removed line's indentation and line break are not marked.
     assert!(
         html.contains("\n    <del class=\"sd\" data-g=\"1\">B,</del>\n    C("),
@@ -198,7 +245,7 @@ fn method_links_by_position_only() {
     );
     assert_eq!(html.matches("c::A::get").count(), 1, "{html}");
     assert!(
-        html.contains(r#".<span class="ref ext " data-path="c::A::get">get</span>"#),
+        html.contains(r#".<span class="ref ext " data-path="c::A::get" title="">get</span>"#),
         "{html}"
     );
 }
@@ -228,7 +275,7 @@ fn signature_links_only_at_recorded_offsets() {
     );
     assert_eq!(
         html,
-        r#"Op(<span class="ref ext " data-path="c::Op">Op</span>)"#
+        r#"Op(<span class="ref ext " data-path="c::Op" title="">Op</span>)"#
     );
 }
 
@@ -1015,17 +1062,70 @@ fn small_new_items_start_open() {
 }
 
 #[test]
-fn member_docs_split_after_the_first_paragraph() {
-    use super::sig_diff::split_first_paragraph;
-    assert_eq!(split_first_paragraph("One line."), ("One line.", ""));
-    assert_eq!(
-        split_first_paragraph("First\nstill first.\n\nSecond.\n\nThird."),
-        ("First\nstill first.", "Second.\n\nThird.")
+fn member_docs_are_shown_in_full_unless_long() {
+    let d = empty();
+    let note = |docs: &str| model::DiffNote {
+        text: "field `a: u8` added".into(),
+        groups: vec![1],
+        member: Some("a".into()),
+        docs: Some(docs.into()),
+        change: Some(model::PieceChange::Added),
+        old_member: None,
+        old_docs: None,
+        replaced: None,
+    };
+    let html = |docs: &str| {
+        let diff = SigDiff {
+            spans: vec![DiffSpan::Same {
+                text: "struct S;".into(),
+            }],
+            notes: vec![note(docs)],
+        };
+        structured_diff_html(&d, &diff, &BTreeMap::new(), &[], "c::S")
+    };
+    // Several paragraphs, all shown.
+    let short = html("First.\n\nSecond.\n\nThird.");
+    assert!(short.contains("Third."), "{short}");
+    assert!(!short.contains("folded"), "{short}");
+    assert!(!short.contains("note-unfold"), "{short}");
+    // Long ones are folded, with a toggle after them.
+    let long = html(&"A line.\n".repeat(20));
+    assert!(
+        long.contains(r#"<div class="docs note-docs folded">"#),
+        "{long}"
     );
-    // A blank line inside a code block doesn't end the paragraph.
-    assert_eq!(
-        split_first_paragraph("```\na\n\nb\n```\n\nAfter."),
-        ("```\na\n\nb\n```", "After.")
+    assert!(
+        long.contains(r#"</div><details class="note-unfold"><summary></summary></details>"#),
+        "{long}"
+    );
+}
+
+#[test]
+fn type_change_notes_show_one_diff() {
+    let d = empty();
+    let diff = SigDiff {
+        spans: vec![DiffSpan::Same {
+            text: "struct S;".into(),
+        }],
+        notes: vec![model::DiffNote {
+            text: "field `a`: `Vec<u8>` → `Vec<u16>`".into(),
+            groups: vec![1],
+            member: Some("a".into()),
+            docs: None,
+            change: None,
+            old_member: None,
+            old_docs: None,
+            replaced: Some(model::NoteReplace {
+                subject: "field `a`".into(),
+                old: "Vec<u8>".into(),
+                new: "Vec<u16>".into(),
+            }),
+        }],
+    };
+    let html = structured_diff_html(&d, &diff, &BTreeMap::new(), &[], "c::S");
+    assert!(
+        html.contains(r#"field <code>a</code>: <code class="sig-diff note-tdiff">Vec&lt;<del class="sd" data-g="2">u8</del><ins class="sd" data-g="2">u16</ins>&gt;</code>"#),
+        "{html}"
     );
 }
 
@@ -1409,12 +1509,16 @@ fn signature_diffs_tag_new_items() {
 
 #[test]
 fn field_accesses_are_tagged_by_their_fields_change() {
-    use model::{DiffNote, Item, Kind, Status};
-    let note = |text: &str, member: &str| DiffNote {
+    use model::{DiffNote, Item, Kind, PieceChange, Status};
+    let note = |text: &str, member: &str, change| DiffNote {
         text: text.into(),
         groups: Vec::new(),
         member: Some(member.into()),
         docs: None,
+        change,
+        old_member: None,
+        old_docs: None,
+        replaced: None,
     };
     let mut queue = Item {
         status: Status::Changed,
@@ -1431,8 +1535,12 @@ fn field_accesses_are_tagged_by_their_fields_change() {
     queue.sig_diff = Some(SigDiff {
         spans: Vec::new(),
         notes: vec![
-            note("field `limit`: `u32` → `usize`", "limit"),
-            note("field `limit_hit: bool` added", "limit_hit"),
+            note("field `limit`: `u32` → `usize`", "limit", None),
+            note(
+                "field `limit_hit: bool` added",
+                "limit_hit",
+                Some(PieceChange::Added),
+            ),
         ],
     });
     let mut out = empty().out;
