@@ -83,9 +83,12 @@ enum Target {
 ///
 /// `manifest_dirs` are the directories whose `Cargo.toml` should be
 /// loaded; each is loaded as a cargo workspace. `cache` keeps them loaded
-/// for the next tree of the same run (see [`Cache`]).
+/// for the next tree of the same run (see [`Cache`]). `tree` is the
+/// checkout that `root` is in (the repository's top when only a
+/// subdirectory is analyzed), whose other crates can be described.
 pub fn refine(
     root: &Path,
+    tree: &Path,
     manifest_dirs: &[PathBuf],
     trust: Trust,
     target_dir: Option<&Path>,
@@ -93,6 +96,10 @@ pub fn refine(
     analysis: &mut Analysis,
 ) -> Result<Stats> {
     let root = std::fs::canonicalize(root)?;
+    // How deep `root` is in its checkout.
+    let depth = root
+        .strip_prefix(std::fs::canonicalize(tree)?)
+        .map_or(0, |r| r.components().count());
     let threads = threads();
     let mut stats = Stats {
         threads,
@@ -223,7 +230,7 @@ pub fn refine(
         describe_externals(
             &host.analysis(),
             vfs,
-            paths,
+            (paths, depth),
             &mut texts,
             analysis,
             &goto_config,
@@ -460,7 +467,7 @@ impl Resolver<'_> {
 fn describe_externals(
     ra: &ra_ap_ide::Analysis,
     vfs: &Vfs,
-    paths: Paths,
+    (paths, depth): (Paths, usize),
     texts: &mut Texts,
     analysis: &mut Analysis,
     goto_config: &GotoDefinitionConfig,
@@ -487,7 +494,10 @@ fn describe_externals(
                 .or_insert_with(|| (item.info.file.clone(), *pos));
         }
     }
-    let allowed = allowed_sources(paths.vfs);
+    // The whole checkout, as the VFS has it and on disk.
+    let tree = |dir: &Path| dir.ancestors().nth(depth).unwrap_or(dir).to_path_buf();
+    let (vfs_tree, disk_tree) = (tree(paths.vfs), tree(paths.disk));
+    let allowed = allowed_sources(&vfs_tree);
     for (path, (rel, pos)) in sites {
         if analysis.externals.contains_key(&path) {
             continue;
@@ -530,10 +540,31 @@ fn describe_externals(
             .file_path(nav.file_id)
             .as_path()
             .map(|p| PathBuf::from(p.as_str()));
-        if !source.is_some_and(|p| allowed.iter().any(|a| p.starts_with(a))) {
+        let Some(source) = source.filter(|p| allowed.iter().any(|a| p.starts_with(a))) else {
             continue;
-        }
-        if let Some(ext) = external_from(&path, &nav, &markup, url) {
+        };
+        // An item of the checkout (another crate of the repository) is
+        // shown where it is defined. rust-analyzer's documentation link for
+        // it is a guess at docs.rs, which has an unpublished crate, or this
+        // version of it, rarely.
+        let (url, location) = match source.strip_prefix(&vfs_tree) {
+            Ok(rel) => {
+                let line = std::fs::read_to_string(disk_tree.join(rel))
+                    .ok()
+                    .map(|text| {
+                        let at = nav.focus_range.unwrap_or(nav.full_range).start();
+                        to_linecol(&text, at.into()).line
+                    });
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                (
+                    None,
+                    Some(line.map_or(rel.clone(), |l| format!("{rel}:{l}"))),
+                )
+            }
+            Err(_) => (url, None),
+        };
+        if let Some(mut ext) = external_from(&path, &nav, &markup, url) {
+            ext.location = location;
             analysis.externals.insert(path, ext);
         }
     }
@@ -613,6 +644,7 @@ fn external_from(
         sig,
         docs,
         url,
+        location: None,
     })
 }
 
