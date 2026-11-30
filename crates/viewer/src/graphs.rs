@@ -1055,7 +1055,13 @@ pub fn used_by_html(gs: &Graphs, id: &str, attr: &str) -> String {
     let users = gs.users(id);
     let links: Vec<String> = users
         .iter()
-        .map(|i| format!(r#"<a class="ref" data-{attr}="{i}">{}</a>"#, i + 1))
+        // Not `.ref`, which is for items and would get an item's tooltip.
+        .map(|i| {
+            format!(
+                r#"<a class="cg-num" data-{attr}="{i}" title="Graph {0}">{0}</a>"#,
+                i + 1
+            )
+        })
         .collect();
     format!(
         r#"<span class="cg-users"><span class="dim">used by graph{}</span> {}</span>"#,
