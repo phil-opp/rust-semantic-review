@@ -176,8 +176,20 @@ fn called_on_changed_lines(it: &Item) -> HashSet<&str> {
     if it.status != Status::Changed {
         return HashSet::new();
     }
-    let (_, added) = crate::files::changed_lines(&it.source);
-    let added: HashSet<usize> = added.into_iter().collect();
+    // An item's source has no hunk header: its first line is the item's
+    // line in the new file.
+    let mut line = it.info.line;
+    let mut added = HashSet::new();
+    for l in &it.source {
+        match l.0 {
+            '-' => {}
+            '+' => {
+                added.insert(line);
+                line += 1;
+            }
+            _ => line += 1,
+        }
+    }
     it.info
         .source_refs
         .iter()
@@ -1160,8 +1172,9 @@ mod tests {
                 },
             );
         }
+        // An item's source starts at its line, without a hunk header.
+        run.1.info.line = 10;
         run.1.source = [
-            ('@', "10 10"),
             (' ', "fn run() {"),
             (' ', "    old();"),
             (' ', "    // keep"),
