@@ -31,6 +31,8 @@ use web_sys::{Element, IntersectionObserver, IntersectionObserverEntry};
 pub enum Part {
     /// The `i`th changed call graph.
     Graph(usize),
+    /// Changed types and constants that several graphs use.
+    Shared,
     /// Changed tests and test helpers that reach no graph.
     Tests,
     /// Changed types and constants that no graph uses.
@@ -59,6 +61,9 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
         for id in graph_ids(d, g) {
             head(&mut out, &mut at, Part::Graph(i), id);
         }
+    }
+    for id in &gs.shared {
+        head(&mut out, &mut at, Part::Shared, id);
     }
     // The rest: next to what it belongs to, if that is listed.
     let mut rest: Vec<(Part, &str)> = Vec::new();
@@ -128,7 +133,7 @@ fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
         .iter()
         .filter(|r| r.impl_of.is_none())
         .map(|r| &r.id)
-        .chain(&g.types)
+        .chain(g.own_types())
         .chain(tests)
         .map(String::as_str)
         .collect()
@@ -190,14 +195,14 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     format!(
         r#"<h2>Diffs by call graph {}</h2>{body}"#,
         crate::pages::help_html(
-            "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants they use and the tests that reach it. An item that several graphs list is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
+            "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
         )
     )
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
-    // The module of all of a graph's items, named once in its heading
-    // instead of on each card.
+    // The module of all of a graph's items: its heading names it with the
+    // roots, so the cards leave it out.
     let module = match s.part {
         Part::Graph(_) => shared_module(d, s),
         _ => None,
@@ -205,6 +210,19 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     // Each function's caller in the graph, named on top of its card.
     let callers: HashMap<&str, String> = match s.part {
         Part::Graph(i) => callers_html(d, &gs.graphs[i]),
+        Part::Shared => gs
+            .shared
+            .iter()
+            .map(|id| {
+                (
+                    id.as_str(),
+                    format!(
+                        r#"<div class="cg-caller">{}</div>"#,
+                        crate::graphs::used_by_html(gs, id, "cgitems")
+                    ),
+                )
+            })
+            .collect(),
         _ => HashMap::new(),
     };
     // Where the graph is reached from, as its band says: an item's own
@@ -241,10 +259,15 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     let (id, head) = match s.part {
         Part::Graph(i) => (
             format!("cgitems-{i}"),
-            graph_head(d, i, gs.graphs.len(), &gs.graphs[i], module),
+            graph_head(d, i, gs.graphs.len(), &gs.graphs[i]),
         ),
         part => {
             let (key, title, what) = match part {
+                Part::Shared => (
+                    "shared",
+                    "Used by several graphs",
+                    "changed types and constants",
+                ),
                 Part::Tests => ("tests", "Other changed tests", "reach no graph"),
                 Part::Types => (
                     "types",
@@ -283,21 +306,14 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
 
 /// A graph section's heading: its roots, with links to the graph on the
 /// canvas and in the call view, and back to its summary.
-fn graph_head(d: &Data, i: usize, n: usize, g: &Graph, module: Option<&str>) -> String {
+fn graph_head(d: &Data, i: usize, n: usize, g: &Graph) -> String {
     let number = i + 1;
-    let module = module.map_or(String::new(), |m| {
-        format!(
-            r#" <span class="cgi-mod"><span class="dim">in</span> <code>{}</code></span>"#,
-            esc_name(d.short_path(m))
-        )
-    });
-    let roots: String = g
-        .roots
-        .iter()
-        .take(3)
-        .map(|r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))))
-        .collect::<Vec<_>>()
-        .join(r#"<span class="dim"> · </span>"#);
+    let roots = crate::graphs::roots_html(
+        d,
+        g,
+        |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
+        |_| String::new(),
+    );
     let more = match g.roots.len() {
         n if n > 3 => format!(r#" <span class="dim">+{} more</span>"#, n - 3),
         _ => String::new(),
@@ -320,7 +336,7 @@ fn graph_head(d: &Data, i: usize, n: usize, g: &Graph, module: Option<&str>) -> 
         )
     });
     format!(
-        r#"<span class="cgi-title"><span class="dim">Graph {number} of {n}</span> {roots}{more}{module}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
+        r#"<span class="cgi-title"><span class="dim">Graph {number} of {n}</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
     )
 }
 
@@ -599,12 +615,7 @@ mod tests {
             vec![
                 (
                     Part::Graph(0),
-                    vec![
-                        vec!["c::run"],
-                        vec!["c::step"],
-                        vec!["c::Ty"],
-                        vec!["c::tests::t"]
-                    ]
+                    vec![vec!["c::run"], vec!["c::step"], vec!["c::tests::t"]]
                 ),
                 // `fmt` is a graph of its own (nothing calls it), and the
                 // impl goes with it, since its type isn't listed.
@@ -612,8 +623,9 @@ mod tests {
                     Part::Graph(1),
                     vec![vec!["c::impl-Display-Tok::fmt", "c::impl-Display-Tok"]]
                 ),
-                // `Ty` is shown under the first graph only.
                 (Part::Graph(2), vec![vec!["c::other"]]),
+                // `Ty` is used by two graphs: shown once, after them.
+                (Part::Shared, vec![vec!["c::Ty"]]),
                 (Part::Tests, vec![vec!["c::tests::lone"]]),
                 (Part::Removed, vec![vec!["c::gone"]]),
             ]

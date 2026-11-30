@@ -237,6 +237,7 @@ fn weight(x: u32) -> u32 {
             len: 1,
             other: "t::weight".into(),
             other_line: 10,
+            extracted: false,
         }]
     );
     assert_eq!(
@@ -247,6 +248,7 @@ fn weight(x: u32) -> u32 {
             len: 1,
             other: "t::run".into(),
             other_line: 4,
+            extracted: false,
         }]
     );
 }
@@ -1407,6 +1409,40 @@ fn changes_outside_items_are_counted() {
 }
 
 #[test]
+fn lines_outside_items_leave_out_the_lines_of_items() {
+    // A new struct whose last lines repeat those of the struct before it,
+    // and a blank line after it, which a `stage` page counts as outside
+    // every item.
+    let old = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub fn f() {}\n";
+    let new = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub struct B {\n    pub name: String,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub fn f() {}\n";
+    let (base, head) = (
+        write_crate(&[("src/lib.rs", old)]),
+        write_crate(&[("src/lib.rs", new)]),
+    );
+    let checkout =
+        crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+    let out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+    let mut lib = out
+        .files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .unwrap()
+        .clone();
+    // As `stage` makes them.
+    let (o, n) = crate::item_lines(out.items.values(), &lib.path);
+    lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
+    let (count, hunks, _) = crate::files::outside_items(&lib, out.items.values(), (old, new), true);
+    // Only the blank line 12 is outside; `B` (lines 7 to 11) shows its own
+    // lines, so they are not context here.
+    assert_eq!(count, 1, "{hunks:#?}");
+    assert_eq!(
+        crate::files::changed_lines(&hunks),
+        (vec![12], vec![]),
+        "{hunks:#?}"
+    );
+}
+
+#[test]
 fn mutual_glob_imports_stay_fast() {
     let n = 10;
     let mut files: Vec<(String, String)> = vec![(
@@ -1632,6 +1668,28 @@ fn notes_on_fields_and_variants_carry_their_docs() {
         find(&docs("t::Mode"), "`B`"),
         Some("The new mode.".to_string())
     );
+}
+
+#[test]
+fn a_replaced_field_carries_both_docs() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Shop {\n    /// The order ids.\n    pub ids: Vec<u32>,\n    pub open: bool,\n}\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Shop {\n    /// The orders.\n    pub orders: Vec<String>,\n    pub open: bool,\n}\n",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let notes = &out.items["t::Shop"].sig_diff.as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let n = &notes[0];
+    assert_eq!(
+        n.text,
+        "field `pub ids: Vec<u32>` replaced by `pub orders: Vec<String>`"
+    );
+    assert_eq!(n.docs.as_deref(), Some("The orders."));
+    assert_eq!(n.old_docs.as_deref(), Some("The order ids."));
 }
 
 #[test]
@@ -1981,4 +2039,114 @@ fn added_target_loads_the_workspace_again() {
             .iter()
             .any(|c| c.to == "t::f")
     );
+}
+
+#[test]
+fn signatures_that_only_start_using_an_alias_keep_their_type() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "use std::sync::Arc;
+
+pub type Batch = Vec<Arc<Option<String>>>;
+
+pub fn shelf() -> Vec<Arc<Option<String>>> {
+    Vec::new()
+}
+
+pub fn count() -> u32 {
+    0
+}
+
+pub fn first() -> Result<u8, std::fmt::Error> {
+    Ok(0)
+}
+
+pub struct Crate {
+    pub items: Vec<u8>,
+}
+
+impl Crate {
+    pub fn empty() -> Crate {
+        Crate { items: Vec::new() }
+    }
+}
+",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "use std::sync::Arc;
+
+pub type Batch = Vec<Entry>;
+
+/// One entry.
+pub type Entry = Arc<Option<String>>;
+
+pub fn shelf() -> Batch {
+    Vec::new()
+}
+
+pub type Num = u64;
+
+pub fn count() -> Num {
+    0
+}
+
+pub type Res<T> = Result<T, std::fmt::Error>;
+
+pub fn first() -> Res<u8> {
+    Ok(0)
+}
+
+type Bytes = Vec<u8>;
+
+pub struct Crate {
+    pub items: Bytes,
+}
+
+impl Crate {
+    pub fn empty() -> Self {
+        Crate { items: Vec::new() }
+    }
+}
+",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let api = |id: &str| {
+        let a = out.items[id].api.as_ref().unwrap();
+        (a.level, a.reasons.join("; "))
+    };
+    let same = (
+        model::ApiLevel::Compatible,
+        "same type, written via a type alias".to_string(),
+    );
+    assert_eq!(api("t::Batch"), same);
+    assert_eq!(api("t::shelf"), same);
+    assert_eq!(api("t::Crate"), same);
+    assert_eq!(
+        api("t::Crate::empty"),
+        (
+            model::ApiLevel::Compatible,
+            "same types, only written differently".to_string()
+        )
+    );
+    // A different type stays a change, and so (for now) does a generic
+    // alias.
+    assert_eq!(api("t::count").0, model::ApiLevel::Breaking);
+    assert_eq!(api("t::first").0, model::ApiLevel::Breaking);
+
+    // `Entry` names what `Batch` spelled out; `Num` names a new type.
+    let entry = &out.items["t::Entry"];
+    assert_eq!(entry.status, Status::Added);
+    assert_eq!(
+        entry.moved_lines,
+        [model::MovedLines {
+            side: '+',
+            start: 1,
+            len: 1,
+            other: "t::Batch".into(),
+            other_line: 3,
+            extracted: true,
+        }]
+    );
+    assert!(out.items["t::Num"].moved_lines.is_empty());
 }

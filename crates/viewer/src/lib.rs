@@ -23,6 +23,7 @@ mod js;
 mod keys;
 mod line_notes;
 mod listing;
+mod logos;
 mod map;
 mod nav;
 mod outline;
@@ -32,6 +33,7 @@ mod review;
 mod route;
 mod settings;
 mod sha256;
+mod side_width;
 mod since;
 mod space;
 mod stage;
@@ -185,6 +187,7 @@ pub fn start() {
     dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
+    side_width::install();
     with_app(nav::start);
 }
 
@@ -1825,7 +1828,10 @@ fn render_search(app: &mut App) {
     let mut results: Vec<&model::Item> = d
         .items()
         .filter(|it| {
-            it.info.id.to_lowercase().contains(&q) || d.display_name(it).to_lowercase().contains(&q)
+            it.info.id.to_lowercase().contains(&q)
+                || d.display_name(it).to_lowercase().contains(&q)
+                || d.qualified_name(it)
+                    .is_some_and(|n| n.to_lowercase().contains(&q))
         })
         .collect();
     results.sort_by(|a, b| {

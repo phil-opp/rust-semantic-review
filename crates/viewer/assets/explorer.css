@@ -134,21 +134,28 @@ code { font-size: .92em; }
 /* Opens the sidebar drawer on a narrow screen. */
 #side-btn { display: none; font-size: 16px; padding: 0 9px; line-height: 28px; flex: none; }
 #sidebar {
-  width: 260px; flex: none; overflow: auto; border-right: 1px solid var(--border);
+  width: var(--side-w, 260px); flex: none; overflow: auto; border-right: 1px solid var(--border);
   background: var(--panel); padding: 10px 0; font-size: 14px;
 }
 #main { flex: 1; min-width: 0; position: relative; }
 .view { position: absolute; inset: 0; display: none; }
 .view.active { display: block; }
 .page { overflow: auto; padding: 22px 34px 80px; }
+/* On wide screens, the page's content stays at most 1440px wide, centred:
+   wider, code and diff boxes stretch far past their lines and the review
+   buttons at their right edge end up far from the code. Its own text is
+   narrower still (see .docs). */
+.page { padding-inline: max(34px, calc((100% - 1440px) / 2)); }
 
 /* Sidebar */
 .side-h { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 14px 4px; }
 .tree { list-style: none; margin: 0; padding: 0 0 0 12px; }
 .tree > li { margin: 0; }
 #sidebar > .tree { padding-left: 6px; }
-.tree-row { color: inherit; display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+/* Long names wrap rather than being cut off. */
+.tree-row { color: inherit; display: flex; align-items: baseline; gap: 6px; padding: 2px 8px; border-radius: 4px; cursor: pointer; overflow-wrap: break-word; }
 .tree-row:hover { background: var(--bg-alt); }
+.tree-row > .dot { align-self: flex-start; margin-top: 3px; }
 .tree-row.sel { background: var(--bg-alt); box-shadow: inset 3px 0 0 var(--link); }
 .tree-row .nm { font-family: var(--mono); font-size: 13px; color: var(--mod); }
 .tree-row.priv .nm { color: var(--private); }
@@ -159,7 +166,7 @@ code { font-size: .92em; }
 .legend-dots > span { display: inline-flex; align-items: center; gap: 5px; }
 .side-h-n { text-transform: none; letter-spacing: 0; margin-left: 4px; }
 .tree.files { padding-left: 6px; }
-.file-row .fn { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
+.file-row .fn { font-family: var(--mono); font-size: 12.5px; min-width: 0; }
 .file-row .fdir { color: var(--muted); font-size: 11.5px; margin-left: 6px; }
 .file-row.gen .fn { opacity: .7; }
 .file-row .cnt { flex: none; font-family: var(--mono); }
@@ -180,6 +187,9 @@ code { font-size: .92em; }
 .vis { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
 .vis.pub { color: var(--added); border-color: var(--added-bg); }
 .kind { font: 600 11px var(--sans); text-transform: lowercase; color: var(--muted); }
+/* Centered on the file name's capitals rather than on its line box, which
+   reaches lower for descenders. */
+svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; transform: translateY(-2.5px); }
 /* SemVer labels: differ in border style and icon too, not only in color. */
 .api { display: inline-block; font: 600 11px/16px var(--sans); padding: 0 6px; border-radius: 3px; white-space: nowrap; cursor: help; }
 .api-breaking { color: var(--removed); border: 1.5px solid var(--removed); }
@@ -536,9 +546,30 @@ a.ref:hover { text-decoration: underline; }
 .sig-notes:empty { display: none; }
 .sig-notes li { margin: 1px 0; border-radius: 3px; cursor: default; }
 .sig-notes code { font-size: 12px; color: var(--text); background: var(--bg-code); padding: 0 3px; border-radius: 3px; }
-.sig-notes .note-docs { color: var(--text); font-size: 13px; margin: 2px 0 6px; }
-.sig-notes .note-docs p { margin: 2px 0; }
-.sig-notes .note-more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+/* A member's doc comment, set apart from the tool's note above it: prose, behind a rule. */
+.sig-notes .note-docs { color: var(--text); font-size: 14px; margin: 3px 0 8px; padding-left: 9px; border-left: 3px solid var(--border); }
+.sig-notes .note-docs p { margin: 3px 0; }
+/* Long docs: their start, fading out, until the toggle below them is opened. */
+.sig-notes .note-docs.folded { max-height: 10em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 40%, transparent); margin-bottom: 0; }
+.sig-notes .note-docs.folded:has(+ .note-unfold[open]) { max-height: none; mask-image: none; }
+.sig-notes .note-unfold { margin: 0 0 8px 12px; }
+.sig-notes .note-unfold summary { cursor: pointer; color: var(--link); font-size: 12.5px; list-style: none; }
+.sig-notes .note-unfold summary::-webkit-details-marker { display: none; }
+.sig-notes .note-unfold summary::before { content: "Show all ▾"; }
+.sig-notes .note-unfold[open] summary::before { content: "Show less ▴"; }
+.sig-notes .note-tdiff { white-space: pre-wrap; }
+/* A doc diff has its own change bars. */
+.sig-notes .note-docs.note-docs-diff { border-left: none; padding-left: 0; }
+/* Notes about added, removed or replaced pieces: their sign in place of the bullet. */
+.sig-notes li.nc-added, .sig-notes li.nc-removed, .sig-notes li.nc-replaced { list-style: none; }
+.sig-notes .nc-sign { display: inline-block; width: 14px; margin: 0 4px 0 -18px; text-align: center; font-family: var(--code-font); font-weight: 700; border-radius: 3px; }
+.sig-notes .nc-word { font-weight: 700; }
+.sig-notes .nc-added .nc-sign { color: var(--added); background: var(--added-bg); }
+.sig-notes .nc-added .nc-word { color: var(--added); }
+.sig-notes .nc-removed .nc-sign { color: var(--removed); background: var(--removed-bg); }
+.sig-notes .nc-removed .nc-word { color: var(--removed); }
+.sig-notes .nc-replaced .nc-sign { color: var(--changed); background: var(--changed-bg); }
+.sig-notes .nc-replaced .nc-word { color: var(--changed); }
 .sig-note { font-size: 12px; color: var(--muted); }
 .legend-bars { display: flex; gap: 10px; margin-top: 6px !important; }
 .legend-bars .lb { padding-left: 5px; }
@@ -868,6 +899,13 @@ body:not(.reviewing) .rv-group { display: none; }
 .irow:has(> .iacts .rvc.done), .impl-line:has(.rvc.done) { box-shadow: inset 3px 0 0 var(--reviewed); padding-left: 10px !important; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > :not(.ihead, .iacts) { display: none; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > .ihead, .impl-line:has(.rvc.done:not(.unfold)) > code { opacity: .6; }
+/* Its ▾ Expand sits at its bottom, where the hidden details would
+   appear, rather than among the buttons at its top. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) { position: relative; padding-bottom: 32px; }
+.irow > .iacts .rvc.done:not(.unfold) .rv-fold { position: absolute; left: 10px; right: 0; bottom: 4px; text-align: left; }
+/* A folded row is short: its buttons need not stick, and so place the
+   button against the row. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) > :is(.ihead, .iacts) { position: static; }
 /* A reviewed file keeps only its header row; its parts (YAML keys, Python
    and JavaScript functions) are rows too, but fold with the rest. */
 .ientry.file:has(> .irow:not(.part) .rvc.done:not(.unfold)) > :not(.irow:not(.part)) { display: none; }
@@ -1235,7 +1273,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .reviewing .cgi-done:not(.cgi-open) > :not(.cgi-h) { display: none; }
 .reviewing .cgi-done:not(.cgi-open) { padding-bottom: 0; }
 .reviewing .cgi-done:not(.cgi-open) > .cgi-h { border-bottom: none; border-radius: 9px; }
-.cgi-title .cgi-mod code { font: 400 14px var(--mono); color: var(--muted); }
+.cgi-title .cgi-mod code, .cgraph .cg-roots .cgi-mod code { font: 400 14px var(--mono); color: var(--muted); }
 /* "↳ called by f" on top of a function's card. */
 .cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
 /* Reached from the same public items as the graph's band says. */
@@ -1308,11 +1346,11 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    graphs. */
 .ol-g-h { display: flex; align-items: baseline; gap: 6px; padding: 6px 14px 2px; font-family: var(--mono); font-size: 12.5px; font-weight: 600; }
 .ol-g-h .cnt, .ol-graph .cnt { margin-left: auto; font: 11px var(--sans); color: var(--muted); }
-.ol-g-nm { overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
+.ol-g-nm { min-width: 0; overflow-wrap: break-word; }
 .tree.ol { padding-left: 6px; }
 .tree.ol > li { padding-left: calc(var(--depth, 0) * 14px);
   background: repeating-linear-gradient(to right, transparent 0 7px, color-mix(in srgb, var(--border) 60%, transparent) 7px 8px, transparent 8px 14px) no-repeat 0 0 / calc(var(--depth, 0) * 14px) 100%; }
-.ol-nm { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ol-nm { font-family: var(--mono); font-size: 12.5px; min-width: 0; }
 .ol-nm[data-kind="fn"], .ol-nm[data-kind="method"], .ol-nm[data-kind="trait_method"] { color: var(--fn); }
 .ol-nm[data-kind="struct"], .ol-nm[data-kind="enum"], .ol-nm[data-kind="union"], .ol-nm[data-kind="type_alias"] { color: var(--type); }
 .ol-nm[data-kind="trait"] { color: var(--trait); }
@@ -1328,12 +1366,16 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 /* Collapsing the sidebar, per view: « at its top right hides it, and a
    thin strip with » in its place shows it again. On a narrow screen the
    sidebar is a drawer instead. */
-#side-hide, #side-show { display: none; }
+#side-hide, #side-show, #side-resize { display: none; }
 @media (min-width: 761px) {
   .side-closed #sidebar { display: none; }
-  #side-hide { position: absolute; top: 6px; left: 226px; z-index: 5; padding: 0 6px; line-height: 22px; font-size: 14px; }
+  #side-hide { position: absolute; top: 6px; left: calc(var(--side-w, 260px) - 34px); z-index: 5; padding: 0 6px; line-height: 22px; font-size: 14px; }
   body:not(.side-closed) #sidebar:not(.hidden) ~ #side-hide { display: block; }
   .side-closed #sidebar:not(.hidden) ~ #side-show { display: block; }
+  /* Its right edge: drag to change its width. */
+  body:not(.side-closed) #sidebar:not(.hidden) ~ #side-resize { display: block; }
+  #side-resize { position: absolute; top: 0; bottom: 0; left: calc(var(--side-w, 260px) - 4px); width: 8px; z-index: 4; cursor: col-resize; touch-action: none; }
+  #side-resize:hover, #side-resize.on { background: linear-gradient(to right, transparent 3px, var(--link) 3px 5px, transparent 5px); }
   #side-show { flex: none; width: 22px; padding: 8px 0 0; border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--panel); font-size: 14px; line-height: 1; vertical-align: top; text-align: center; align-self: stretch; }
 }
 /* Untracked files outside the analysis on a `stage` page: one line each. */

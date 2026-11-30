@@ -593,6 +593,16 @@ fn compare(
                 files::outside_items(f, output.items.values(), (&old, &new), stage);
         }
     }
+    // Pages without a pull request have no GitHub to show the rest of a
+    // file: they hold all of it that the diffs leave out.
+    let all_gaps = stage || output.meta.pr.is_none();
+    for f in &mut files {
+        if !f.hunks.is_empty()
+            && let Ok(new) = std::fs::read_to_string(head_dir.join(&f.path))
+        {
+            f.gaps = files::gaps(&f.hunks, &new, all_gaps);
+        }
+    }
     output.files = files;
     if let Some(git) = git {
         eprintln!("tracing which commit changed what…");

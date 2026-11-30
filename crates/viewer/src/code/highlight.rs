@@ -49,6 +49,10 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// A link (or, for names outside the analyzed crates, a hover target).
+///
+/// Hovering it shows a hover card, so the empty `title` keeps the browser
+/// from also showing the tooltip of an enclosing element (such as
+/// "signature changed" on a signature) on top of that card.
 pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     let item = match r.id.as_deref() {
         Some(id) => d.item(id),
@@ -57,7 +61,7 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     };
     if let Some(item) = item {
         format!(
-            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}"{}>{}</a>"#,
+            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}" title=""{}>{}</a>"#,
             esc(&item.info.id),
             item.info.kind.css(),
             esc(&r.path),
@@ -66,7 +70,7 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
         )
     } else {
         format!(
-            r#"<span class="ref ext {extra}" data-path="{}">{}</span>"#,
+            r#"<span class="ref ext {extra}" data-path="{}" title="">{}</span>"#,
             esc(&r.path),
             esc(text)
         )
@@ -115,10 +119,13 @@ pub enum Links<'a> {
     None,
     /// (Part of) a signature: `text` starts at char offset `base` of the
     /// signature, and `at` are the offsets where resolved paths start.
+    /// `diff_of`: in the signature diff of this item, names of items the
+    /// PR adds are tagged `new`, as in source views.
     Sig {
         refs: &'a BTreeMap<String, Ref>,
         at: &'a [u32],
         base: usize,
+        diff_of: Option<&'a str>,
     },
     /// A line of source: names are linked by `line:column`. `of` is the
     /// item the source belongs to.
@@ -226,10 +233,13 @@ pub fn code_html(d: &Data, text: &str, links: Links) -> String {
                 }
             } else {
                 match links {
-                    Links::Sig { refs, at, base }
-                        if at.binary_search(&((base + start) as u32)).is_ok() =>
-                    {
-                        out.push_str(&path_html(d, &path, refs))
+                    Links::Sig {
+                        refs,
+                        at,
+                        base,
+                        diff_of,
+                    } if at.binary_search(&((base + start) as u32)).is_ok() => {
+                        out.push_str(&path_html(d, &path, refs, diff_of))
                     }
                     Links::Source { line, refs, of } => {
                         match refs.get(&format!("{line}:{start}")) {
@@ -314,10 +324,14 @@ fn char_literal_end(chars: &[char], start: usize) -> Option<usize> {
     }
 }
 
-fn path_html(d: &Data, path: &str, refs: &BTreeMap<String, Ref>) -> String {
+/// A path in a signature, linked as far as `refs` knows it. `diff_of`: see
+/// [`Links::Sig`].
+fn path_html(d: &Data, path: &str, refs: &BTreeMap<String, Ref>, diff_of: Option<&str>) -> String {
+    let link =
+        |text: &str, r: &Ref| ref_html(d, text, r, diff_of.map_or("", |of| mark_class(d, r, of)));
     if let Some(name) = path.strip_prefix('.') {
         return match refs.get(path) {
-            Some(r) => format!(".{}", ref_html(d, name, r, "")),
+            Some(r) => format!(".{}", link(name, r)),
             None => esc(path),
         };
     }
@@ -325,7 +339,7 @@ fn path_html(d: &Data, path: &str, refs: &BTreeMap<String, Ref>) -> String {
         return format!(r#"<span class="kw">{path}</span>"#);
     }
     if let Some(r) = refs.get(path) {
-        return ref_html(d, path, r, "");
+        return link(path, r);
     }
     // Link the longest known prefix and continue with the rest.
     let segs: Vec<&str> = path.split("::").collect();
@@ -334,15 +348,15 @@ fn path_html(d: &Data, path: &str, refs: &BTreeMap<String, Ref>) -> String {
         if let Some(r) = refs.get(&head) {
             return format!(
                 "{}::{}",
-                ref_html(d, &head, r, ""),
-                path_html(d, &segs[n..].join("::"), refs)
+                link(&head, r),
+                path_html(d, &segs[n..].join("::"), refs, diff_of)
             );
         }
     }
     if segs.len() > 1 {
         return segs
             .iter()
-            .map(|s| path_html(d, s, refs))
+            .map(|s| path_html(d, s, refs, diff_of))
             .collect::<Vec<_>>()
             .join("::");
     }
