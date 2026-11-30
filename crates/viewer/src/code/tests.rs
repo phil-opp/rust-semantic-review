@@ -1652,3 +1652,40 @@ fn joined_method_chain_marks_changed_words() {
     // A `get` of a removed line two lines down isn't taken for this one.
     assert!(marks(&ma[5]).contains("get"), "{}", ma[5]);
 }
+
+#[test]
+fn rows_of_changed_definitions_have_their_source() {
+    use model::{Item, SourceLine, Status};
+    let mut out = empty().out;
+    let mut it = Item {
+        status: Status::Changed,
+        ..Default::default()
+    };
+    it.changes.signature = true;
+    it.info.id = "c::Shape".into();
+    it.info.kind = model::Kind::Enum;
+    it.info.module = "c".into();
+    it.info.file = "src/lib.rs".into();
+    it.info.line = 1;
+    it.old_line = Some(1);
+    it.info.sig = "pub enum Shape {\n    Circle,\n    Square,\n}".into();
+    it.old_sig = Some("pub enum Shape {\n    Circle,\n}".into());
+    it.source = vec![
+        SourceLine(' ', "pub enum Shape {".into()),
+        SourceLine(' ', "    Circle,".into()),
+        SourceLine('+', "    /// Four equal sides.".into()),
+        SourceLine('+', "    Square,".into()),
+        SourceLine(' ', "}".into()),
+    ];
+    out.items.insert(it.info.id.clone(), it);
+    let d = Data::new(out);
+    let html = marked_html(crate::pages::row_source(&d, d.item("c::Shape").unwrap()));
+    // Like a new item's source, with its location and line numbers, but
+    // closed: the signature diff above already shows the change.
+    assert!(
+        html.contains(r#"<details class="src "  ><summary>Source"#),
+        "{html}"
+    );
+    assert!(html.contains("src/lib.rs:1"), "{html}");
+    assert!(html.contains("Four equal sides."), "{html}");
+}
