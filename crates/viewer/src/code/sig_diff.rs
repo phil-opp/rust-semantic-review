@@ -147,7 +147,16 @@ fn spans_html(
                 let links = new_text(text, cursor);
                 out.push_str(&added_html(d, text, links, *g))
             }
-            DiffSpan::Removed { text, g } => out.push_str(&removed_html(d, text, *g)),
+            DiffSpan::Removed { text, g } => {
+                // Indentation and line breaks around removed lines are not
+                // marked (and not in the new text, so not counted).
+                let (lead, core, trail) = model::split_whitespace(text);
+                out.push_str(lead);
+                if !core.is_empty() {
+                    out.push_str(&removed_html(d, core, *g));
+                }
+                out.push_str(trail);
+            }
             DiffSpan::Wrap {
                 before,
                 inner,

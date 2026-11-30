@@ -158,6 +158,11 @@ fn structured_signature_diff() {
         "{html}"
     );
     assert!(!html.contains("sig-gutter"), "{html}");
+    // A removed line's indentation and line break are not marked.
+    assert!(
+        html.contains("\n    <del class=\"sd\" data-g=\"1\">B,</del>\n    C("),
+        "{html}"
+    );
 }
 
 #[test]
