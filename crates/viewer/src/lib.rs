@@ -331,7 +331,8 @@ fn install_listeners() {
     let doc: web_sys::EventTarget = dom::document().into();
     if let Some(overview) = dom::by_id("view-overview") {
         dom::listen_with(&overview, "scroll", false, true, |_| {
-            pages::sync_header_title()
+            pages::sync_header_title();
+            outline::sync_overview();
         });
     }
     // Not passive: clicks on cross links prevent the default navigation.
@@ -752,6 +753,14 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
     }
     if let Some(b) = dom::closest(el, "[data-open]") {
         open_item(app, &dom::data(&b, "open").unwrap_or_default());
+        return;
+    }
+    // The sidebar's call graphs on the overview: to a graph's diffs.
+    if let Some(b) = dom::closest(el, "[data-goto-cgi]") {
+        let i = dom::data(&b, "goto-cgi").unwrap_or_default();
+        if let Some(t) = dom::by_id(&format!("cgitems-{i}")) {
+            reveal(&t);
+        }
         return;
     }
     // A reviewed call graph's card of diffs, folded to its heading.

@@ -1363,6 +1363,14 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ol-chg { color: var(--removed); font-weight: 700; }
 .ol-cmt, .ol-stale { color: var(--changed); font-weight: 700; }
 .ol-graph .ol-g-nm { font-family: var(--mono); font-size: 12.5px; }
+/* The overview's call graphs: the tree of the graph in view unfolds. */
+.ol-og-tree { display: none; padding: 2px 0 4px 22px; }
+/* Space between the graphs, so that each reads as a group. */
+.ol-og + .ol-og { margin-top: 6px; }
+.ol-og.cur { margin-bottom: 10px; }
+.ol-og.cur > .ol-og-tree { display: block; }
+.ol-og.cur > .ol-graph { background: var(--bg-alt); font-weight: 600; }
+.ol-num { flex: none; min-width: 1.4em; font: 11px var(--sans); color: var(--muted); text-align: right; }
 /* Collapsing the sidebar, per view: « at its top right hides it, and a
    thin strip with » in its place shows it again. On a narrow screen the
    sidebar is a drawer instead. */
