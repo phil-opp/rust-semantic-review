@@ -1320,6 +1320,7 @@ mod tests {
         let r = |p: &str| Ref {
             id: Some(p.into()),
             path: p.into(),
+            member: None,
         };
         let old_refs = BTreeMap::from([
             ("Error".to_string(), r("c::a::Error")),

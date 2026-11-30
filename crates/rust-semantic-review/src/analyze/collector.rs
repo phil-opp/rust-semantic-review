@@ -141,6 +141,7 @@ impl<'a> Collector<'a> {
         let r = Ref {
             id: res.id.clone(),
             path: res.path.clone(),
+            member: None,
         };
         if let Some(first) = path.segments.first() {
             let pos = first.ident.span().start();
@@ -305,6 +306,40 @@ impl VisitMut for Collector<'_> {
         visit_mut::visit_expr_call_mut(self, call);
         if let Some(site) = site {
             self.sites.push(site);
+        }
+    }
+
+    /// A field of `self` (`self.tasks`) links to the struct it is in, if
+    /// that is one of the analyzed structs. Other field accesses need the
+    /// type of the expression before the `.`, which only type inference
+    /// knows.
+    fn visit_expr_field_mut(&mut self, e: &mut syn::ExprField) {
+        visit_mut::visit_expr_field_mut(self, e);
+        let (Expr::Path(base), syn::Member::Named(ident), Some(ty)) =
+            (&*e.base, &e.member, self.self_ty)
+        else {
+            return;
+        };
+        let name = ident.to_string();
+        if !base.path.is_ident("self")
+            || !self
+                .an
+                .struct_fields
+                .get(ty)
+                .is_some_and(|f| f.contains(&name))
+        {
+            return;
+        }
+        let pos = ident.span().start();
+        if pos.line > 0 {
+            self.pos_refs.insert(
+                format!("{}:{}", pos.line, pos.column),
+                Ref {
+                    id: Some(ty.to_string()),
+                    path: format!("{ty}::{name}"),
+                    member: Some(name),
+                },
+            );
         }
     }
 

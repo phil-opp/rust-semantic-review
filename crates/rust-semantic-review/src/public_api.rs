@@ -384,6 +384,7 @@ fn apply_crate(ctx: &Ctx, analysis: &mut Analysis, krate: hir::Crate, crate_id: 
                 Ref {
                     id: target,
                     path: canonical.clone(),
+                    member: None,
                 },
             )]),
             sig_links: vec!["pub use ".len() as u32],

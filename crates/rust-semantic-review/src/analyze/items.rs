@@ -416,6 +416,7 @@ impl Analyzer {
                         Ref {
                             id: Some(id.clone()),
                             path: id.clone(),
+                            member: None,
                         },
                     );
                     continue;
@@ -429,6 +430,7 @@ impl Analyzer {
                     Ref {
                         id: r.id,
                         path: r.path,
+                        member: None,
                     },
                 );
             }

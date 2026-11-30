@@ -1982,6 +1982,43 @@ fn crate_lines_changed(it: &model::Item) -> Vec<String> {
 }
 
 #[test]
+fn fields_of_self_link_to_their_struct() {
+    let dir = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Queue { items: Vec<u32>, limit: usize }\n\
+         impl Queue {\n\
+         \x20   pub fn push(&mut self, x: u32) {\n\
+         \x20       if self.items.len() < self.limit { self.items.push(x); }\n\
+         \x20       let other = Queue { items: Vec::new(), limit: 0 };\n\
+         \x20       let _ = other.limit;\n\
+         \x20   }\n\
+         }\n",
+    )]);
+    let out = analyze_dirs(dir.path(), dir.path());
+    let refs = &out.items["t::Queue::push"].info.source_refs;
+    let fields: Vec<(&str, Option<&str>)> = refs
+        .iter()
+        .filter(|(_, r)| r.member.is_some())
+        .map(|(at, r)| (at.as_str(), r.member.as_deref()))
+        .collect();
+    // `self.items` (twice) and `self.limit`, by the position of the field's
+    // name; not `other.limit`, whose type the syntax doesn't tell.
+    assert_eq!(
+        fields,
+        [
+            ("4:16", Some("items")),
+            ("4:35", Some("limit")),
+            ("4:48", Some("items"))
+        ]
+    );
+    assert!(
+        refs.values()
+            .filter(|r| r.member.is_some())
+            .all(|r| r.id.as_deref() == Some("t::Queue"))
+    );
+}
+
+#[test]
 fn signatures_that_only_start_using_an_alias_keep_their_type() {
     let base = write_crate(&[(
         "src/lib.rs",

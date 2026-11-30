@@ -98,6 +98,10 @@ pub struct Ref {
     pub id: Option<String>,
     /// Fully qualified path.
     pub path: String,
+    /// The field of the struct `id` that the name is, for a field access
+    /// such as `self.tasks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 /// How an item uses another one.

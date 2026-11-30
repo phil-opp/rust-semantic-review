@@ -239,8 +239,15 @@ impl Analyzer {
                 }
                 Item::Struct(s) => {
                     let id = push(self, s.ident.to_string(), Kind::Struct);
-                    if !matches!(s.fields, syn::Fields::Named(_)) {
-                        self.value_structs.insert(id);
+                    match &s.fields {
+                        syn::Fields::Named(f) => {
+                            let names = f.named.iter().filter_map(|f| f.ident.as_ref());
+                            self.struct_fields
+                                .insert(id, names.map(|n| n.to_string()).collect());
+                        }
+                        _ => {
+                            self.value_structs.insert(id);
+                        }
                     }
                 }
                 Item::Union(u) => {
@@ -521,6 +528,7 @@ impl Analyzer {
                             trait_ref: Some(Ref {
                                 id: tr.id.clone(),
                                 path: tr.path.clone(),
+                                member: None,
                             }),
                             self_ty: self_id.clone(),
                             vis_parent: self_id.clone(),
@@ -543,6 +551,7 @@ impl Analyzer {
                 trait_ref: trait_res.as_ref().map(|tr| Ref {
                     id: tr.id.clone(),
                     path: tr.path.clone(),
+                    member: None,
                 }),
                 self_ty: self_id.clone(),
                 vis_parent: self_id.clone(),
