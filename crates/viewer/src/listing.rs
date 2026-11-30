@@ -193,6 +193,12 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
+    // The module of all of a graph's items, named once in its heading
+    // instead of on each card.
+    let module = match s.part {
+        Part::Graph(_) => shared_module(d, s),
+        _ => None,
+    };
     // Each function's caller in the graph, named on top of its card.
     let callers: HashMap<&str, String> = match s.part {
         Part::Graph(i) => callers_html(d, &gs.graphs[i]),
@@ -203,7 +209,7 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
         .iter()
         .map(|g| {
             let caller = g.first().and_then(|id| callers.get(id.as_str()));
-            group_html(d, g, caller.map_or("", String::as_str))
+            group_html(d, g, caller.map_or("", String::as_str), module.is_none())
         })
         .collect();
     // The graph's structure, under the heading, so that the section can be
@@ -212,7 +218,10 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
         groups = crate::graphs::graph_html(d, i, &gs.graphs[i], true) + &groups;
     }
     let (id, head) = match s.part {
-        Part::Graph(i) => (format!("cgitems-{i}"), graph_head(d, i, &gs.graphs[i])),
+        Part::Graph(i) => (
+            format!("cgitems-{i}"),
+            graph_head(d, i, &gs.graphs[i], module),
+        ),
         part => {
             let (key, title, what) = match part {
                 Part::Tests => ("tests", "Other changed tests", "reach no graph"),
@@ -237,7 +246,13 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
 
 /// A graph section's heading: its roots, with links to the graph on the
 /// canvas and in the call view, and back to its summary.
-fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
+fn graph_head(d: &Data, i: usize, g: &Graph, module: Option<&str>) -> String {
+    let module = module.map_or(String::new(), |m| {
+        format!(
+            r#" <span class="cgi-mod"><span class="dim">in</span> <code>{}</code></span>"#,
+            esc_name(d.short_path(m))
+        )
+    });
     let roots: String = g
         .roots
         .iter()
@@ -267,7 +282,7 @@ fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
         )
     });
     format!(
-        r#"<span class="cgi-title"><span class="dim">Call graph</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
+        r#"<span class="cgi-title"><span class="dim">Call graph</span> {roots}{more}{module}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
     )
 }
 
@@ -302,12 +317,12 @@ fn callers_html<'a>(d: &Data, g: &'a Graph) -> HashMap<&'a str, String> {
     out
 }
 
-fn group_html(d: &Data, ids: &[String], caller: &str) -> String {
+fn group_html(d: &Data, ids: &[String], caller: &str, with_module: bool) -> String {
     let rows: String = ids
         .iter()
         .enumerate()
         .filter_map(|(k, id)| Some((k, d.item(id)?)))
-        .map(|(k, it)| row_html(d, it, k > 0))
+        .map(|(k, it)| row_html(d, it, k > 0, with_module))
         .collect();
     format!(r#"<div class="ientry">{caller}{rows}</div>"#)
 }
@@ -408,11 +423,26 @@ fn fill(placeholder: &Element) {
     placeholder.set_outer_html(&html.unwrap_or_default());
 }
 
-fn row_html(d: &Data, it: &Item, member: bool) -> String {
+fn row_html(d: &Data, it: &Item, member: bool, with_module: bool) -> String {
     if it.info.kind == Kind::Impl {
         return crate::pages::impl_line(d, it, true);
     }
-    crate::pages::overview_row(d, it, member)
+    crate::pages::overview_row(d, it, member, with_module)
+}
+
+/// The module that all items of section `s` are in, if they share one and
+/// it isn't the crate root, which titles leave out anyway.
+fn shared_module<'a>(d: &'a Data, s: &Section) -> Option<&'a str> {
+    let mut items = s.groups.iter().flatten().filter_map(|id| d.item(id));
+    let first = items.next()?;
+    let m = first.info.module.as_str();
+    if d.item(m).is_some_and(|it| d.is_root(it)) {
+        return None;
+    }
+    items
+        .all(|it| it.info.module == m)
+        .then(|| d.item(m).map(|it| it.info.id.as_str()))
+        .flatten()
 }
 
 #[cfg(test)]
