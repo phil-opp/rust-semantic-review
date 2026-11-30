@@ -937,6 +937,34 @@ pub fn file_changes(f: &ChangedFile) -> Vec<crate::review::Hunk> {
 }
 
 fn file_card(d: &Data, f: &ChangedFile) -> String {
+    format!(
+        r#"<div class="ientry file {}" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span><span class="kind">{}</span>{}{}{}</div><div class="iacts">{}{}</div></div>{}{}</div>"#,
+        match f.status {
+            Status::Added => "whole whole-added",
+            Status::Removed => "whole whole-removed",
+            _ => "",
+        },
+        esc(&f.path),
+        esc(&f.path),
+        esc(&f.lang),
+        badge(f.status),
+        f.generated
+            .as_deref()
+            .map(|g| format!(r#"<span class="st st-unchanged">{}</span>"#, esc(g)))
+            .unwrap_or_default(),
+        if untracked(d, f) { UNTRACKED_CHIP } else { "" },
+        stats(f.added, f.removed),
+        crate::review::control_html(&crate::review::file_unit(&f.path)),
+        file_body(d, f),
+        crate::threads::file_html(d, &f.path),
+    )
+}
+
+const UNTRACKED_CHIP: &str = r#"<span class="st st-unchanged" title="Not in the index yet: it stays untracked unless staged">untracked</span>"#;
+
+/// What a file's card shows below its heading: the changed code that
+/// belongs to no item, the file's structured changes and its line diff.
+fn file_body(d: &Data, f: &ChangedFile) -> String {
     // An analyzed file's items are on its module's page; what is left here
     // is code that belongs to no item.
     let module = f
@@ -1057,25 +1085,43 @@ fn file_card(d: &Data, f: &ChangedFile) -> String {
             )
         )
     };
+    format!("{outside}{structured}{lines}")
+}
+
+/// An untracked file outside the Rust analysis, on one line: its path,
+/// line counts and choice. Its diff is made only once it is shown, since
+/// a repository can have many such files, which mostly stay untracked.
+fn loose_row(f: &ChangedFile) -> String {
     format!(
-        r#"<div class="ientry file {}" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span><span class="kind">{}</span>{}{}</div><div class="iacts">{}{}</div></div>{outside}{structured}{lines}{}</div>"#,
-        match f.status {
-            Status::Added => "whole whole-added",
-            Status::Removed => "whole whole-removed",
-            _ => "",
-        },
+        r#"<div class="ientry file loose" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span><span class="kind">{}</span></div><div class="iacts">{}<button class="btn" data-loose-show title="Show the file's diff">Diff</button>{}</div></div><details class="loose-body"><summary></summary><div class="lazy-file" data-lazy-file="{}"></div></details></div>"#,
         esc(&f.path),
         esc(&f.path),
         esc(&f.lang),
-        badge(f.status),
-        f.generated
-            .as_deref()
-            .map(|g| format!(r#"<span class="st st-unchanged">{}</span>"#, esc(g)))
-            .unwrap_or_default(),
         stats(f.added, f.removed),
         crate::review::control_html(&crate::review::file_unit(&f.path)),
-        crate::threads::file_html(d, &f.path),
+        esc(&f.path),
     )
+}
+
+/// Makes the diff of an untracked file's row once it is opened (see
+/// `loose_row`).
+pub fn on_details_toggle(el: &web_sys::Element) {
+    if !el.class_list().contains("loose-body") {
+        return;
+    }
+    for w in crate::dom::query_all_in(&el.clone().into(), ".lazy-file") {
+        let path = crate::dom::data(&w, "lazy-file").unwrap_or_default();
+        let html = crate::listing::with_data(|d| {
+            d.out
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| file_body(d, f))
+        })
+        .flatten()
+        .unwrap_or_default();
+        w.set_outer_html(&html);
+    }
 }
 
 /// The numeric parts of a version (`1.2.3-rc.1` gives `[1, 2, 3]`) and
@@ -1542,12 +1588,21 @@ pub fn untracked(d: &Data, f: &ChangedFile) -> bool {
     d.out.meta.stage.as_ref().is_some_and(|s| !s.staged) && f.status == Status::Added
 }
 
-/// Where a file comes under "Changed files": untracked and generated files
-/// last, the others by group. The review order follows it.
+/// Whether a file is untracked and outside the Rust analysis: listed by
+/// path at the end. An untracked Rust module belongs with the code that
+/// uses it, and is shown with the other files, so that it isn't forgotten
+/// when that code is staged.
+pub fn loose(d: &Data, f: &ChangedFile) -> bool {
+    untracked(d, f) && !f.analyzed
+}
+
+/// Where a file comes under "Changed files": untracked files outside the
+/// analysis and generated files last, the others by group. The review
+/// order follows it.
 pub fn file_rank(d: &Data, f: &ChangedFile) -> (bool, bool, usize) {
     let group = file_group(f);
     (
-        untracked(d, f),
+        loose(d, f),
         f.generated.is_some(),
         GROUPS
             .iter()
@@ -1569,7 +1624,7 @@ pub fn other_files_html(d: &Data) -> String {
         .filter(|f| crate::commit_filter::file_in(&f.path))
         .collect();
     let (new, others): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
-        others.into_iter().partition(|f| untracked(d, f));
+        others.into_iter().partition(|f| loose(d, f));
     let (generated, mut own): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
         others.into_iter().partition(|f| f.generated.is_some());
     own.sort_by_key(|f| file_rank(d, f));
@@ -1612,15 +1667,14 @@ pub fn other_files_html(d: &Data) -> String {
             generated.iter().map(|f| file_card(d, f)).collect::<String>()
         ));
     }
-    // On a `stage` page: folded, since often most are not to be committed.
+    // On a `stage` page: by path, since often most are not to be committed.
     if !new.is_empty() {
         let mut new = new;
         new.sort_by_key(|f| file_rank(d, f));
         html.push_str(&format!(
-            r#"<details class="generated untracked"><summary>{} untracked file{} <span class="dim">· not in the index; stays so unless staged</span></summary>{}</details>"#,
+            r#"<h3 class="files-group" id="untracked-files">Untracked files <span class="h-note">{} · not in the index; they stay so unless staged</span></h3><div class="loose-list">{}</div>"#,
             new.len(),
-            if new.len() == 1 { "" } else { "s" },
-            new.iter().map(|f| file_card(d, f)).collect::<String>()
+            new.iter().map(|f| loose_row(f)).collect::<String>()
         ));
     }
     html
@@ -1629,6 +1683,41 @@ pub fn other_files_html(d: &Data) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untracked_files_outside_the_analysis_are_listed_by_path() {
+        let file = |path: &str, analyzed: bool| ChangedFile {
+            path: path.into(),
+            status: Status::Added,
+            lang: if analyzed { "rust" } else { "text" }.into(),
+            analyzed,
+            outside_items: 1,
+            added: 1,
+            hunks: vec![SourceLine('@', "1 1".into()), SourceLine('+', "x".into())],
+            ..Default::default()
+        };
+        let mut out = model::Output {
+            meta: Default::default(),
+            crates: Vec::new(),
+            items: Default::default(),
+            files: vec![file("notes.txt", false), file("src/env.rs", true)],
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        };
+        out.meta.stage = Some(Default::default());
+        let d = Data::new(out);
+        let html = other_files_html(&d);
+        // The new module: a card with the others, before the list.
+        let module = html.find(r#"data-file="src/env.rs""#).unwrap();
+        let list = html.find("Untracked files").unwrap();
+        assert!(module < list, "{html}");
+        assert!(html.contains(">untracked</span>"), "{html}");
+        // The other file: one line, its diff made once shown.
+        assert!(html[list..].contains(r#"class="ientry file loose" data-file="notes.txt""#));
+        assert!(html.contains(r#"data-lazy-file="notes.txt""#));
+        assert!(!html[list..].contains("ln add"), "{html}");
+    }
 
     #[test]
     fn version_bumps() {

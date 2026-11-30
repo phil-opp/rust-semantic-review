@@ -41,6 +41,19 @@ fn files_html(d: &Data) -> String {
         return String::new();
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    // Untracked files outside the analysis: one row that leads to their
+    // list, since there can be many.
+    let (loose, files): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
+        files.into_iter().partition(|f| crate::files::loose(d, f));
+    let loose_row = loose.first().map(|first| {
+        format!(
+            r#"<li><a class="tree-row file-row gen" data-goto-file="{}"{} title="Not in the index; they stay so unless staged"><span class="dot added"></span><span class="fn">{} untracked file{}</span></a></li>"#,
+            esc(&first.path),
+            crate::nav::file_href(&first.path),
+            loose.len(),
+            if loose.len() == 1 { "" } else { "s" },
+        )
+    });
     let (added, removed) = files
         .iter()
         .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
@@ -90,6 +103,7 @@ fn files_html(d: &Data) -> String {
                 esc(&dir),
             )
         })
+        .chain(loose_row)
         .collect();
     format!(
         r#"<div class="side-h">Files <span class="side-h-n">{} · <span class="d-add">+{added}</span> <span class="d-del">−{removed}</span></span></div><ul class="tree files">{rows}</ul>"#,

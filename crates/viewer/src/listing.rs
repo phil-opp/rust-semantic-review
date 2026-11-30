@@ -332,6 +332,11 @@ pub fn observe(d: &Rc<Data>) {
     });
 }
 
+/// Runs `f` with the data of the overview's rows, once it was rendered.
+pub fn with_data<R>(f: impl FnOnce(&Data) -> R) -> Option<R> {
+    DATA.with(|x| Some(f(x.borrow().as_ref()?)))
+}
+
 /// Renders the bodies of the rows in `el` (or of `el` itself) that are
 /// still waiting, e.g. before the page scrolls to a row.
 pub fn fill_in(el: &Element) {

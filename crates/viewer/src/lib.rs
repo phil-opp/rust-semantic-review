@@ -565,6 +565,7 @@ fn install_listeners() {
         let Some(el) = dom::target_element(&ev) else {
             return;
         };
+        files::on_details_toggle(&el);
         with_app(|app| canvas::on_details_toggle(app, &el));
     });
     if let Some(input) = dom::by_id("search") {
@@ -785,6 +786,18 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         match row_on_page(&f, &id) {
             Some(row) => jump_to_row(app, id, &row),
             None => show_on_module_page(app, &id),
+        }
+        return;
+    }
+    if let Some(b) = dom::closest(el, "[data-loose-show]") {
+        // An untracked file's diff, made when first shown.
+        if let Some(det) = dom::closest(&b, ".ientry.loose")
+            .and_then(|row| row.query_selector(".loose-body").ok().flatten())
+            .and_then(|d| d.dyn_into::<web_sys::HtmlDetailsElement>().ok())
+        {
+            files::on_details_toggle(&det);
+            det.set_open(!det.open());
+            dom::toggle_class(&b, "on", det.open());
         }
         return;
     }
@@ -1665,6 +1678,9 @@ fn open_groups_around(el: &Element) {
             && !det.open()
         {
             det.set_open(true);
+            // Made now rather than on the `toggle` event, which comes
+            // later, so that the caller finds what is in it.
+            files::on_details_toggle(&el);
         }
         up = el.parent_element();
     }
