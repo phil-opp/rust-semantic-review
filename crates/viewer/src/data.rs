@@ -763,6 +763,9 @@ impl Data {
     /// when there is nothing to add to the title.
     pub fn compared_html(&self) -> String {
         let meta = &self.out.meta;
+        if let Some(stage) = &meta.stage {
+            return stage_links(stage);
+        }
         let Some(pr) = &meta.pr else {
             if meta.title.contains(&meta.base) {
                 return String::new();
@@ -2064,4 +2067,21 @@ mod tests {
             ]
         );
     }
+}
+
+/// The links between the two pages of `rust-semantic-review stage`: the
+/// unstaged changes and the staged ones, the current one in bold.
+fn stage_links(stage: &model::StageMeta) -> String {
+    let link = |name: &str, here: bool| match (&stage.other, here) {
+        (_, true) => format!("<b>{name}</b>"),
+        (Some(file), false) => format!(r#"<a href="{}">{name}</a>"#, esc(file)),
+        (None, false) => format!(
+            r#"<span class="dim" title="Nothing is staged, or nothing is left to stage">{name}</span>"#
+        ),
+    };
+    format!(
+        r#"<div class="pm-revs"><span class="pm-k">pages</span><span class="pm-v">{} · {}</span></div>"#,
+        link("Unstaged changes", !stage.staged),
+        link("Staged changes", stage.staged)
+    )
 }

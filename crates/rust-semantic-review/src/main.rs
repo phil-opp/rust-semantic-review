@@ -128,7 +128,10 @@ enum Input {
     Dirs { base: PathBuf, head: PathBuf },
     /// What `git add` would stage in a local repository: the changes from
     /// the index to the working tree. The page's verdicts then choose what
-    /// to stage, and its command stages them with `stage --apply`.
+    /// to stage, and its command stages them with `stage --apply`. When
+    /// something is staged, a second page (`-staged` added to the name)
+    /// shows the changes from `HEAD` to the index, to choose what to
+    /// unstage.
     Stage {
         /// The repository, or a subdirectory of it to analyze only that.
         #[arg(default_value = ".")]
@@ -138,8 +141,8 @@ enum Input {
         /// would stage them.
         #[arg(long)]
         tracked_only: bool,
-        /// Stage what a page chose, from the JSON its command passes (`-`
-        /// for stdin), instead of making a page. Changes nothing if the
+        /// Stage (or unstage) what a page chose, from the JSON its command
+        /// passes (`-` for stdin), instead of making a page. Changes nothing if the
         /// index or one of the files changed since the page was made.
         #[arg(long, value_name = "FILE")]
         apply: Option<PathBuf>,
@@ -243,7 +246,7 @@ fn main() -> Result<()> {
         save_head,
         since_analysis,
     };
-    let (mut output, since) = analyze_all(&checkout, &how);
+    let (mut output, mut since) = analyze_all(&checkout, &how);
     if cli.semver_checks {
         eprintln!("running cargo-semver-checks: build scripts and proc macros may run");
         // Base and head: the page of the changes since an earlier commit
@@ -262,7 +265,33 @@ fn main() -> Result<()> {
         }
     }
     output.meta.run_url = cli.run_url.clone();
+    // `stage`: the page of the staged changes goes next to the other one,
+    // and each links the other.
+    let staged_out = with_suffix(&cli.out, "-staged");
+    if checkout.staged.is_some()
+        && let (Some(stage), Some(staged)) = (output.meta.stage.as_mut(), since.as_mut())
+    {
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        stage.other = name(&staged_out);
+        if let Some(s) = staged.meta.stage.as_mut() {
+            s.other = name(&cli.out);
+        }
+    }
     write_outputs(&output, &cli.out, cli.json.as_deref())?;
+    if checkout.staged.is_some()
+        && let Some(staged) = &since
+    {
+        write_outputs(
+            staged,
+            &staged_out,
+            cli.json
+                .as_deref()
+                .map(|j| with_suffix(j, "-staged"))
+                .as_deref(),
+        )?;
+    } else if matches!(cli.input, Input::Stage { .. }) {
+        eprintln!("nothing is staged: no page of the staged changes");
+    }
     match (&checkout.since, since) {
         (Some(source::Since::Changes(s)), Some(mut since)) => {
             since.meta.run_url = cli.run_url.clone();
@@ -461,6 +490,24 @@ fn analyze_all(
         }
         _ => None,
     };
+    // `stage`: the staged changes, compared with the same analysis of the
+    // index.
+    let since = since.or_else(|| {
+        let st = checkout.staged.as_ref()?;
+        let commit = analyze_side(&st.dir, how, "HEAD");
+        Some(compare(
+            (&st.dir, commit),
+            (&checkout.base_dir, base.clone()),
+            st.files.clone(),
+            model::Meta {
+                title: st.title.clone(),
+                head: "index".into(),
+                stage: Some(st.stage.clone()),
+                ..meta("HEAD", None)
+            },
+            None,
+        ))
+    });
     let output = compare(
         (&checkout.base_dir, base),
         (&checkout.head_dir, head),
@@ -512,6 +559,10 @@ fn compare(
         if f.analyzed {
             let text = |dir: &Path| std::fs::read_to_string(dir.join(&f.path)).unwrap_or_default();
             let (old, new) = (text(base_dir), text(head_dir));
+            if stage {
+                let (o, n) = item_lines(output.items.values(), &f.path);
+                f.hunks = files::hunks_apart(&old, &new, &o, &n);
+            }
             (f.added_lines, f.removed_lines) = files::changed_lines(&f.hunks);
             // The items show the other changes: keep only these.
             (f.outside_items, f.hunks, f.parts) =
@@ -526,6 +577,39 @@ fn compare(
         output.warnings.extend(warnings);
     }
     output
+}
+
+/// The lines of a file that the items' diffs show as removed (in the base
+/// version) and as added (in the head version); all lines of a moved item,
+/// as it moves from one file to the other.
+fn item_lines<'a>(
+    items: impl Iterator<Item = &'a model::Item>,
+    path: &str,
+) -> (
+    std::collections::BTreeSet<usize>,
+    std::collections::BTreeSet<usize>,
+) {
+    let (mut old, mut new) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for it in items.filter(|i| i.info.kind != model::Kind::Mod) {
+        let old_file = it.old_file.as_deref().unwrap_or(&it.info.file);
+        let moved = old_file != it.info.file;
+        let (mut o, mut n) = (it.old_line.unwrap_or(it.info.line), it.info.line);
+        for l in &it.source {
+            let tag = if matches!(l.0, '+' | '-') { l.0 } else { ' ' };
+            if old_file == path && (tag == '-' || (moved && tag == ' ')) {
+                old.insert(o);
+            }
+            if it.info.file == path && (tag == '+' || (moved && tag == ' ')) {
+                new.insert(n);
+            }
+            o += usize::from(tag != '+');
+            n += usize::from(tag != '-');
+        }
+    }
+    (old, new)
 }
 
 /// Analyzes one source tree. Returns the analysis and a note on how calls

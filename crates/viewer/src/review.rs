@@ -111,6 +111,8 @@ struct Review {
     on: bool,
     /// A `stage` page: the verdicts choose what to stage (see `stage`).
     stage: bool,
+    /// A `stage` page of the staged changes: they choose what to unstage.
+    unstage: bool,
     /// Storage key of this PR's marks.
     key: String,
     /// The page shows the changes since an earlier commit, not the whole
@@ -366,6 +368,7 @@ pub fn set_for_test(d: &Data, verdicts: &[(&str, Verdict)]) {
         *r.borrow_mut() = Review {
             on: true,
             stage: d.out.meta.stage.is_some(),
+            unstage: d.out.meta.stage.as_ref().is_some_and(|s| s.staged),
             marks: verdicts
                 .iter()
                 .filter_map(|(id, _)| Some((id.to_string(), *prints.get(*id)?)))
@@ -485,7 +488,8 @@ fn identity(d: &Data) -> String {
     if let (Some(stage), Some(project)) = (&meta.stage, &meta.project) {
         // Per index: once the choices are staged, the next page starts
         // afresh.
-        return format!("stage:{project}:{}", stage.index_tree);
+        let page = if stage.staged { "staged" } else { "stage" };
+        return format!("{page}:{project}:{}", stage.index_tree);
     }
     match (&meta.pr, &meta.project) {
         (Some(pr), _) => format!("{}#{}", pr.repo, pr.number),
@@ -1025,6 +1029,7 @@ pub fn load(d: &Data) {
         *r.borrow_mut() = Review {
             on,
             stage: d.out.meta.stage.is_some(),
+            unstage: d.out.meta.stage.as_ref().is_some_and(|s| s.staged),
             key,
             since,
             prints,
@@ -1526,15 +1531,27 @@ pub fn staging() -> bool {
     REVIEW.with(|r| r.borrow().stage)
 }
 
+/// Whether the page is a `stage` page of the staged changes: "Approve"
+/// and "Unstage" instead.
+pub fn unstaging() -> bool {
+    REVIEW.with(|r| r.borrow().unstage)
+}
+
+/// Whether a unit (or hunk) is marked, up to date, with the verdict that
+/// acts on a `stage` page: "Stage", or on the staged changes' page
+/// "Unstage".
+pub fn chosen(id: &str) -> bool {
+    let acts = if unstaging() {
+        Verdict::Changes
+    } else {
+        Verdict::Approve
+    };
+    mark(id) == Some(Mark::Done) && note(id).verdict == acts
+}
+
 /// Every unit in reading order.
 pub fn units() -> Vec<String> {
     REVIEW.with(|r| r.borrow().units.clone())
-}
-
-/// Whether a unit (or hunk) is marked, up to date, with an approval: on
-/// a `stage` page, chosen to be staged.
-pub fn approved(id: &str) -> bool {
-    mark(id) == Some(Mark::Done) && note(id).verdict == Verdict::Approve
 }
 
 /// The storage key of this PR's marks: which pull request (or local
@@ -1778,6 +1795,11 @@ fn stage_actions(id: &str) -> String {
             ("this item", String::new())
         }
     };
+    if unstaging() {
+        return format!(
+            r#"{scope}<button class="rv-btn approve" data-rv-act="approve" title="Keep {what} staged, and go on (a)">✓ Approve</button><button class="rv-btn changes" data-rv-act="changes" title="Unstage {what}, and go on (r)">↩ Unstage</button>"#
+        );
+    }
     format!(
         r#"{scope}<button class="rv-btn approve" data-rv-act="approve" title="Stage {what}, and go on (a)">✓ Stage</button><button class="rv-btn changes" data-rv-act="changes" title="Leave {what} unstaged, and go on (r)">✗ Skip</button>"#
     )
@@ -1798,6 +1820,8 @@ fn control_inner(id: &str, m: Mark) -> String {
         Mark::Open => actions(id),
         Mark::Done => {
             let (class, label, what) = match n.verdict {
+                Verdict::Changes if unstaging() => ("changes", "↩ To unstage", "To unstage"),
+                Verdict::Approve if unstaging() => ("approved", "✓ Approved", "Stays staged"),
                 Verdict::Approve if staging() => ("approved", "✓ To stage", "To stage"),
                 Verdict::Changes if staging() => ("changes", "✗ Skipped", "Stays unstaged"),
                 Verdict::Approve => ("approved", "✓ Approved", "Approved"),
@@ -1947,8 +1971,10 @@ pub fn update_progress() {
                 load = load_offer(),
                 finish = if staging() {
                     format!(
-                        r#"<button id="rv-finish" class="{}" title="Get the command that stages what you chose">Stage…</button>"#,
-                        if all { "primary" } else { "" }
+                        r#"<button id="rv-finish" class="{}" title="Get the command that {}s what you chose">{}…</button>"#,
+                        if all { "primary" } else { "" },
+                        if unstaging() { "unstage" } else { "stage" },
+                        if unstaging() { "Unstage" } else { "Stage" },
                     )
                 } else {
                     format!(
@@ -2194,6 +2220,7 @@ mod tests {
             *r.borrow_mut() = Review {
                 on: true,
                 stage: false,
+                unstage: false,
                 key: String::new(),
                 since: false,
                 prints,

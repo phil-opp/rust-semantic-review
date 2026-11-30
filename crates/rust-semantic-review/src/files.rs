@@ -141,6 +141,65 @@ fn hunks(old: &str, new: &str) -> (Vec<SourceLine>, u32, u32) {
     (out, added, removed)
 }
 
+/// Like [`hunks`], but with the given lines (1-based) of each version
+/// never paired with a line of the other: those that the items' diffs show
+/// as removed or added. For `stage` pages, so that the lines that the file
+/// shows (outside items) agree with the items' and none is in both. A
+/// diff of the whole file can pair a function's closing `}` with the one
+/// of the `impl` before it, which the item's diff keeps, and then show a
+/// `}` as added that the items don't: staging or unstaging both would
+/// leave one `}` too many or too few.
+pub fn hunks_apart(
+    old: &str,
+    new: &str,
+    old_apart: &BTreeSet<usize>,
+    new_apart: &BTreeSet<usize>,
+) -> Vec<SourceLine> {
+    let lines = |text: &str| -> Vec<String> {
+        text.split_inclusive('\n')
+            .map(|l| l.trim_end_matches(['\n', '\r']).to_string())
+            .collect()
+    };
+    let (a, b) = (lines(old), lines(new));
+    // NUL ends no line of a text file that the page shows line by line.
+    let key = |list: &[String], apart: &BTreeSet<usize>, side: char| -> Vec<String> {
+        list.iter()
+            .enumerate()
+            .map(|(i, l)| match apart.contains(&(i + 1)) {
+                true => format!("\0{side}{i}"),
+                false => l.clone(),
+            })
+            .collect()
+    };
+    let (ka, kb) = (key(&a, old_apart, '-'), key(&b, new_apart, '+'));
+    let ops = similar::capture_diff_slices(similar::Algorithm::Myers, &ka, &kb);
+    let mut out = Vec::new();
+    for group in similar::group_diff_ops(ops, CONTEXT) {
+        let first = &group[0];
+        out.push(SourceLine(
+            '@',
+            format!(
+                "{} {}",
+                first.old_range().start + 1,
+                first.new_range().start + 1
+            ),
+        ));
+        for op in &group {
+            let (tag, old_range, new_range) = op.as_tag_tuple();
+            match tag {
+                similar::DiffTag::Equal => {
+                    out.extend(old_range.map(|i| SourceLine(' ', a[i].clone())));
+                }
+                _ => {
+                    out.extend(old_range.map(|i| SourceLine('-', a[i].clone())));
+                    out.extend(new_range.map(|i| SourceLine('+', b[i].clone())));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The line numbers of the added lines (in the new version) and of the
 /// removed lines (in the old one) of a file's hunks.
 pub fn changed_lines(hunks: &[SourceLine]) -> (Vec<u32>, Vec<u32>) {
@@ -529,6 +588,20 @@ pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hunks_apart_pairs_lines_as_the_items_do() {
+        // A method added to an `impl`, and a function after it.
+        let old = "impl A {\n    a\n}\n\nz\n";
+        let new = "impl A {\n    a\n    b\n}\n\nfn f() {\n}\n\nz\n";
+        // A diff of the whole file keeps the `impl`'s `}` as the function's.
+        let (plain, _, _) = hunks(old, new);
+        assert_eq!(changed_lines(&plain), (vec![3, 4, 5, 6], vec![]));
+        // The function's lines are its own: the `impl` keeps its `}`.
+        let f: BTreeSet<usize> = [6, 7].into();
+        let apart = hunks_apart(old, new, &BTreeSet::new(), &f);
+        assert_eq!(changed_lines(&apart), (vec![3, 6, 7, 8], vec![]));
+    }
+
     use super::*;
 
     #[test]

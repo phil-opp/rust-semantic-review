@@ -943,7 +943,12 @@ fn on_review_click(app: &mut App, el: &Element) -> bool {
         return true;
     }
     if dom::closest(el, "#rv-finish").is_some() && review::staging() {
-        open_modal("Stage your choices", &stage::dialog_html(&app.d));
+        let title = if review::unstaging() {
+            "Unstage your choices"
+        } else {
+            "Stage your choices"
+        };
+        open_modal(title, &stage::dialog_html(&app.d));
         return true;
     }
     if dom::closest(el, "#rv-finish").is_some() {

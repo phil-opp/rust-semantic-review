@@ -145,12 +145,14 @@ fn entries(out: &[u8], index: bool) -> Result<BTreeMap<String, Entry>> {
     Ok(map)
 }
 
-/// The index and the working tree as git trees.
+/// `HEAD`, the index and the working tree as git trees.
 struct Snapshot {
     /// Runs git with the temporary object directory.
     git: Git,
     prefix: String,
     index_tree: String,
+    /// Empty without a commit yet.
+    head: BTreeMap<String, Entry>,
     index: BTreeMap<String, Entry>,
     work: BTreeMap<String, Entry>,
 }
@@ -208,12 +210,21 @@ fn snapshot(repo: &Path, untracked: bool, temp: &Path) -> Result<Snapshot> {
     let index_entries = git.tree(&index_tree)?;
     let work = git.tree(&work_tree)?;
     Ok(Snapshot {
+        head: head_tree(&git)?,
         git,
         prefix,
         index_tree,
         index: index_entries,
         work,
     })
+}
+
+/// The files of `HEAD`'s tree, none without a commit yet.
+fn head_tree(git: &Git) -> Result<BTreeMap<String, Entry>> {
+    match git.text(&["rev-parse", "-q", "--verify", "HEAD^{tree}"]) {
+        Ok(tree) => git.tree(&tree),
+        Err(_) => Ok(BTreeMap::new()),
+    }
 }
 
 /// Writes the files of a tree to `dir`, as git stores them. Submodules
@@ -238,49 +249,73 @@ fn write_tree(git: &Git, tree: &BTreeMap<String, Entry>, dir: &Path) -> Result<(
 }
 
 /// The checkout of a `stage` page: the index as the base, the working
-/// tree as the head.
+/// tree as the head. With the staged changes as a second page (from
+/// `HEAD` to the index) if there are any.
 pub fn checkout(repo: &Path, untracked: bool, trust: Trust) -> Result<Checkout> {
     let temp = tempfile::tempdir()?;
     let snap = snapshot(repo, untracked, temp.path())?;
-    let (base_tree, head_tree) = (temp.path().join("base"), temp.path().join("head"));
+    let tree = |name: &str| temp.path().join(name);
+    let (commit_tree, base_tree, head_tree) = (tree("commit"), tree("base"), tree("head"));
     write_tree(&snap.git, &snap.index, &base_tree)?;
     write_tree(&snap.git, &snap.work, &head_tree)?;
-    let (base_dir, head_dir) = (base_tree.join(&snap.prefix), head_tree.join(&snap.prefix));
-    for dir in [&base_dir, &head_dir] {
-        std::fs::create_dir_all(dir)?;
+    let has_staged = snap.head != snap.index;
+    if has_staged {
+        write_tree(&snap.git, &snap.head, &commit_tree)?;
     }
-    let files = crate::files::changed_files(&base_dir, &head_dir, &[]);
-    sanitize(&base_tree, trust)?;
-    sanitize(&head_tree, trust)?;
-    let blob = |tree: &BTreeMap<String, Entry>, path: &str| {
-        tree.get(&format!("{}{path}", snap.prefix))
-            .map(|e| e.oid.clone())
-            .unwrap_or_default()
+    let dir = |tree: &Path| -> Result<PathBuf> {
+        let d = tree.join(&snap.prefix);
+        std::fs::create_dir_all(&d)?;
+        Ok(d)
     };
-    let stage = StageMeta {
-        prefix: snap.prefix.clone(),
-        index_tree: snap.index_tree.clone(),
-        files: files
-            .iter()
-            .map(|f| {
-                (
-                    f.path.clone(),
-                    StageBlobs {
-                        index: blob(&snap.index, &f.path),
-                        work: blob(&snap.work, &f.path),
-                    },
-                )
-            })
-            .collect(),
+    let (commit_dir, base_dir, head_dir) = (dir(&commit_tree)?, dir(&base_tree)?, dir(&head_tree)?);
+    // Before `sanitize` removes anything from the copies.
+    let files = crate::files::changed_files(&base_dir, &head_dir, &[]);
+    let staged_files = has_staged.then(|| crate::files::changed_files(&commit_dir, &base_dir, &[]));
+    for t in [&commit_tree, &base_tree, &head_tree] {
+        sanitize(t, trust)?;
+    }
+    let meta = |staged: bool, files: &[model::ChangedFile]| {
+        let (base, head) = if staged {
+            (&snap.head, &snap.index)
+        } else {
+            (&snap.index, &snap.work)
+        };
+        let blob = |tree: &BTreeMap<String, Entry>, path: &str| {
+            tree.get(&format!("{}{path}", snap.prefix))
+                .map(|e| e.oid.clone())
+                .unwrap_or_default()
+        };
+        StageMeta {
+            staged,
+            prefix: snap.prefix.clone(),
+            index_tree: snap.index_tree.clone(),
+            files: files
+                .iter()
+                .map(|f| {
+                    let blobs = StageBlobs {
+                        base: blob(base, &f.path),
+                        head: blob(head, &f.path),
+                    };
+                    (f.path.clone(), blobs)
+                })
+                .collect(),
+            other: None,
+        }
     };
     let within = match snap.prefix.trim_end_matches('/') {
         "" => String::new(),
         p => format!(" in {p}"),
     };
+    let staged = staged_files.map(|files| crate::source::Staged {
+        dir: commit_dir,
+        stage: meta(true, &files),
+        files,
+        title: format!("Staged changes{within}: HEAD → index"),
+    });
     Ok(Checkout {
         base_dir,
         head_dir,
-        title: format!("Staging{within}: index → working tree"),
+        title: format!("Unstaged changes{within}: index → working tree"),
         base_label: "index".into(),
         head_label: if untracked {
             "working tree".into()
@@ -290,11 +325,12 @@ pub fn checkout(repo: &Path, untracked: bool, trust: Trust) -> Result<Checkout> 
         url: None,
         pr: None,
         project: Some(project(&snap.git.top, &snap.prefix)?),
+        stage: Some(meta(false, &files)),
         files,
         git: None,
         since: None,
         head_tree: None,
-        stage: Some(stage),
+        staged,
         _temp: Some(temp),
     })
 }
@@ -391,13 +427,14 @@ impl Drop for Remove {
     }
 }
 
-/// Stages what a `stage` page chose, as its command passes it.
+/// Stages (or for the staged changes' page, unstages) what a `stage`
+/// page chose, as its command passes it.
 ///
 /// Refuses, changing nothing, if the request is for another repository
-/// (or subdirectory), or if the index's or the working tree's version of
-/// one of its files differs from the one the page showed. It holds git's
-/// lock of the index while it works on a copy, and replaces the index with
-/// the copy in one step at the end, as git does.
+/// (or subdirectory), or if one of its files differs on either side from
+/// the version the page showed. It holds git's lock of the index while it
+/// works on a copy, and replaces the index with the copy in one step at
+/// the end, as git does.
 pub fn apply(repo: &Path, req: &StageRequest) -> Result<String> {
     let plain = Git {
         top: repo.to_path_buf(),
@@ -443,8 +480,118 @@ pub fn apply(repo: &Path, req: &StageRequest) -> Result<String> {
     } else {
         entries(&git.run(&args, &[])?, true)?
     };
-    let mut now_work: BTreeMap<String, Entry> = BTreeMap::new();
-    for p in &paths {
+    let now_other = if req.unstage {
+        head_tree(&git)?
+    } else {
+        work_entries(&git, &paths)?
+    };
+    // The page's base and head sides.
+    let (base, head) = if req.unstage {
+        (&now_other, &now_index)
+    } else {
+        (&now_index, &now_other)
+    };
+    let changed: Vec<&str> = req
+        .files
+        .iter()
+        .zip(&paths)
+        .filter(|(f, p)| {
+            let oid = |m: &BTreeMap<String, Entry>| m.get(*p).map(|e| e.oid.clone());
+            oid(base).unwrap_or_default() != f.base || oid(head).unwrap_or_default() != f.head
+        })
+        .map(|(f, _)| f.path.as_str())
+        .collect();
+    if !changed.is_empty() {
+        bail!(
+            "nothing was changed: these files changed since the page was made, make it again: {}",
+            changed.join(", ")
+        );
+    }
+
+    let mut whole = Vec::new();
+    let mut info = Vec::new();
+    let (mut n_whole, mut partly) = (0, 0);
+    for (f, p) in req.files.iter().zip(&paths) {
+        let (old, new): (BTreeSet<u32>, BTreeSet<u32>) = (
+            f.old.iter().copied().collect(),
+            f.new.iter().copied().collect(),
+        );
+        if f.whole {
+            n_whole += 1;
+            match (req.unstage, base.get(p)) {
+                // Back to `HEAD`'s version, or out of the index.
+                (true, Some(e)) => info.extend(format!("{} {}\t{p}\0", e.mode, e.oid).bytes()),
+                (true, None) => info.extend(format!("0 {}\t{p}\0", "0".repeat(40)).bytes()),
+                (false, _) => whole.push(p.as_str()),
+            }
+            continue;
+        }
+        if old.is_empty() && new.is_empty() {
+            continue;
+        }
+        let entry = now_index
+            .get(p)
+            .or(now_other.get(p))
+            .context("no such file")?;
+        if entry.mode == "120000" || entry.mode == "160000" {
+            bail!("{} can only be staged whole", f.path);
+        }
+        let text = |oid: &str| -> Result<String> {
+            if oid.is_empty() {
+                return Ok(String::new());
+            }
+            let blob = git.blobs(&[oid])?.pop().unwrap_or_default();
+            String::from_utf8(blob).with_context(|| format!("{} is not UTF-8 text", f.path))
+        };
+        let anchors = |lines: &[u32], after: &[Option<u32>]| -> BTreeMap<u32, u32> {
+            lines
+                .iter()
+                .zip(after)
+                .filter_map(|(&n, a)| Some((n, (*a)?)))
+                .collect()
+        };
+        let content = if req.unstage {
+            // Undoes the chosen changes: from the index's version, the
+            // added lines go and the removed ones come back.
+            let after = anchors(&f.old, &f.after_old);
+            partial(&text(&f.head)?, &text(&f.base)?, &new, &old, &after)
+        } else {
+            let after = anchors(&f.new, &f.after);
+            partial(&text(&f.base)?, &text(&f.head)?, &old, &new, &after)
+        };
+        let oid = git.run(
+            &["hash-object", "-w", "--stdin", "--no-filters"],
+            content.as_bytes(),
+        )?;
+        let oid = String::from_utf8(oid)?.trim().to_string();
+        info.extend(format!("{} {oid}\t{p}\0", entry.mode).bytes());
+        partly += 1;
+    }
+    if !info.is_empty() {
+        git.run(&["update-index", "-z", "--index-info"], &info)?;
+    }
+    if !whole.is_empty() {
+        let mut args = vec!["update-index", "--add", "--remove", "--"];
+        args.extend(whole.iter().copied());
+        git.run(&args, &[])?;
+    }
+    // Replaces the index in one step, while holding its lock.
+    std::fs::rename(&copy, &index).context("replacing the index")?;
+    let n = |k: usize| format!("{k} file{}", if k == 1 { "" } else { "s" });
+    let did = if req.unstage { "unstaged" } else { "staged" };
+    Ok(match (n_whole, partly) {
+        (0, 0) => format!("nothing {did}"),
+        (w, 0) => format!("{did} {}", n(w)),
+        (0, p) => format!("{did} parts of {}", n(p)),
+        (w, p) => format!("{did} {} and parts of {}", n(w), n(p)),
+    })
+}
+
+/// The working tree's versions of some files, as `git add` would store
+/// them (and does store them, so that they can be staged whole).
+fn work_entries(git: &Git, paths: &[String]) -> Result<BTreeMap<String, Entry>> {
+    let mut out = BTreeMap::new();
+    for p in paths {
         let on_disk = git.top.join(p);
         let Ok(meta) = std::fs::symlink_metadata(&on_disk) else {
             continue;
@@ -467,7 +614,7 @@ pub fn apply(repo: &Path, req: &StageRequest) -> Result<String> {
         } else {
             continue;
         };
-        now_work.insert(
+        out.insert(
             p.clone(),
             Entry {
                 mode: mode.into(),
@@ -475,85 +622,7 @@ pub fn apply(repo: &Path, req: &StageRequest) -> Result<String> {
             },
         );
     }
-    let changed: Vec<&str> = req
-        .files
-        .iter()
-        .zip(&paths)
-        .filter(|(f, p)| {
-            let oid = |m: &BTreeMap<String, Entry>| m.get(*p).map(|e| e.oid.clone());
-            oid(&now_index).unwrap_or_default() != f.index
-                || oid(&now_work).unwrap_or_default() != f.work
-        })
-        .map(|(f, _)| f.path.as_str())
-        .collect();
-    if !changed.is_empty() {
-        bail!(
-            "nothing was staged: these files changed since the page was made, make it again: {}",
-            changed.join(", ")
-        );
-    }
-
-    let mut whole = Vec::new();
-    let mut info = Vec::new();
-    let mut partly = 0;
-    for (f, p) in req.files.iter().zip(&paths) {
-        let (old, new): (BTreeSet<u32>, BTreeSet<u32>) = (
-            f.old.iter().copied().collect(),
-            f.new.iter().copied().collect(),
-        );
-        if f.whole {
-            whole.push(p.as_str());
-            continue;
-        }
-        if old.is_empty() && new.is_empty() {
-            continue;
-        }
-        let entry = now_index
-            .get(p)
-            .or(now_work.get(p))
-            .context("no such file")?;
-        if entry.mode == "120000" || entry.mode == "160000" {
-            bail!("{} can only be staged whole", f.path);
-        }
-        let text = |oid: &str| -> Result<String> {
-            if oid.is_empty() {
-                return Ok(String::new());
-            }
-            let blob = git.blobs(&[oid])?.pop().unwrap_or_default();
-            String::from_utf8(blob).with_context(|| format!("{} is not UTF-8 text", f.path))
-        };
-        let after: BTreeMap<u32, u32> = f
-            .new
-            .iter()
-            .zip(&f.after)
-            .filter_map(|(&n, a)| Some((n, (*a)?)))
-            .collect();
-        let staged = partial(&text(&f.index)?, &text(&f.work)?, &old, &new, &after);
-        let oid = git.run(
-            &["hash-object", "-w", "--stdin", "--no-filters"],
-            staged.as_bytes(),
-        )?;
-        let oid = String::from_utf8(oid)?.trim().to_string();
-        info.extend(format!("{} {oid}\t{p}\0", entry.mode).bytes());
-        partly += 1;
-    }
-    if !info.is_empty() {
-        git.run(&["update-index", "-z", "--index-info"], &info)?;
-    }
-    if !whole.is_empty() {
-        let mut args = vec!["update-index", "--add", "--remove", "--"];
-        args.extend(whole.iter().copied());
-        git.run(&args, &[])?;
-    }
-    // Replaces the index in one step, while holding its lock.
-    std::fs::rename(&copy, &index).context("replacing the index")?;
-    let n = |k: usize| format!("{k} file{}", if k == 1 { "" } else { "s" });
-    Ok(match (whole.len(), partly) {
-        (0, 0) => "nothing to stage".into(),
-        (w, 0) => format!("staged {}", n(w)),
-        (0, p) => format!("staged parts of {}", n(p)),
-        (w, p) => format!("staged {} and parts of {}", n(w), n(p)),
-    })
+    Ok(out)
 }
 
 /// Reads a request from a file, or from stdin for `-`.
@@ -652,16 +721,21 @@ mod tests {
     }
 
     fn request(c: &Checkout, files: Vec<model::StageFile>) -> StageRequest {
-        let stage = c.stage.clone().unwrap();
+        request_for(c, &c.stage.clone().unwrap(), files)
+    }
+
+    fn request_for(c: &Checkout, stage: &StageMeta, files: Vec<model::StageFile>) -> StageRequest {
+        let stage = stage.clone();
         StageRequest {
             project: c.project.clone().unwrap(),
             prefix: stage.prefix,
+            unstage: stage.staged,
             files: files
                 .into_iter()
                 .map(|mut f| {
                     let b = &stage.files[&f.path];
-                    f.index = b.index.clone();
-                    f.work = b.work.clone();
+                    f.base = b.base.clone();
+                    f.head = b.head.clone();
                     f
                 })
                 .collect(),
@@ -741,6 +815,49 @@ mod tests {
         );
         apply(dir, &req).unwrap();
         assert_eq!(git(dir, &["show", ":new.txt"]), "keep\n");
+
+        // The staged changes' page: unstage all of them, in part or whole.
+        let c = checkout(dir, true, Trust::Untrusted).unwrap();
+        let staged = c.staged.as_ref().expect("staged changes");
+        let paths: Vec<&str> = staged.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "gone.txt", "new.txt"]);
+        let req = request_for(
+            &c,
+            &staged.stage,
+            vec![
+                model::StageFile {
+                    path: "a.txt".into(),
+                    old: vec![10],
+                    new: vec![10],
+                    after_old: vec![Some(9)],
+                    ..Default::default()
+                },
+                model::StageFile {
+                    path: "gone.txt".into(),
+                    whole: true,
+                    ..Default::default()
+                },
+                model::StageFile {
+                    path: "new.txt".into(),
+                    whole: true,
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(
+            apply(dir, &req).unwrap(),
+            "unstaged 2 files and parts of 1 file"
+        );
+        assert_eq!(
+            git(dir, &["status", "--porcelain"]),
+            " M a.txt\n D gone.txt\n?? new.txt\n"
+        );
+        assert!(
+            checkout(dir, true, Trust::Untrusted)
+                .unwrap()
+                .staged
+                .is_none()
+        );
 
         // Another repository's page.
         let other = tempfile::tempdir().unwrap();

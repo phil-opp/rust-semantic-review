@@ -12,7 +12,7 @@ This builds the dependencies' build scripts and proc macros with `cargo check`, 
 
 `--semver-checks` also runs [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks) on the two versions (it must be installed: `cargo install cargo-semver-checks`) and adds what it finds to the SemVer labels (see [Overview](features.md#overview)). It compares the rustdoc JSON of both versions, so both must build, and building them runs the project's build scripts and procedural macros: like `--trust-project-code`, use it only in a sandbox. It doesn't turn on `--trust-project-code` for rust-analyzer: the two are separate options.
 
-`stage` compares the index with the working tree of a local repository (by default the current directory), and the page's verdicts choose what to stage; see [Staging](features.md#staging). The path may be a subdirectory of the repository, as for `git`. The page's command runs `stage --apply -`, which reads the page's choices from stdin and stages them.
+`stage` compares the index with the working tree of a local repository (by default the current directory), and the page's verdicts choose what to stage; when something is staged already, a second page (with `-staged` added to its name) shows the changes from `HEAD` to the index, and its verdicts choose what to unstage. See [Staging](features.md#staging). The path may be a subdirectory of the repository, as for `git`. The page's command runs `stage --apply -`, which reads the page's choices from stdin and stages (or unstages) them.
 
 For `git`, the path may also be a subdirectory of the repository (then only that subdirectory is analyzed and listed) or a bare repository. For `dirs`, `target/` and `node_modules/` directories are skipped.
 

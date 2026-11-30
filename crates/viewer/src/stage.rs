@@ -85,9 +85,17 @@ fn add(map: &mut BTreeMap<String, Lines>, path: &str, old: &[usize], new: &[usiz
     e.new.extend(new);
 }
 
-/// For the added lines of a diff (`@` lines with "old new"), the old
-/// line each comes after.
-fn diff_anchors(lines: &[model::SourceLine], to: &mut BTreeMap<usize, usize>) {
+/// Where a page shows the changed lines of a file: for each added line,
+/// the base side's line it comes after, and for each removed line, the
+/// head side's line it comes after.
+#[derive(Default)]
+struct Anchors {
+    new: BTreeMap<usize, usize>,
+    old: BTreeMap<usize, usize>,
+}
+
+/// The anchors of the changed lines of a diff (`@` lines with "old new").
+fn diff_anchors(lines: &[model::SourceLine], to: &mut Anchors) {
     let (mut o, mut n) = (1usize, 1usize);
     for l in lines {
         match l.0 {
@@ -97,10 +105,13 @@ fn diff_anchors(lines: &[model::SourceLine], to: &mut BTreeMap<usize, usize>) {
                 n = it.next().unwrap_or(1);
             }
             '+' => {
-                to.entry(n).or_insert(o - 1);
+                to.new.entry(n).or_insert(o - 1);
                 n += 1;
             }
-            '-' => o += 1,
+            '-' => {
+                to.old.entry(o).or_insert(n - 1);
+                o += 1;
+            }
             _ => {
                 o += 1;
                 n += 1;
@@ -109,9 +120,9 @@ fn diff_anchors(lines: &[model::SourceLine], to: &mut BTreeMap<usize, usize>) {
     }
 }
 
-/// For the added lines of a changed item that stays in its file, the
-/// line of the index's version each comes after in the item's diff.
-fn item_anchors(it: &Item, to: &mut BTreeMap<usize, usize>) {
+/// The anchors of the changed lines of a changed item that stays in its
+/// file, as the item's diff shows them.
+fn item_anchors(it: &Item, to: &mut Anchors) {
     if it.status != model::Status::Changed
         || it.old_file.as_ref().is_some_and(|f| *f != it.info.file)
     {
@@ -121,10 +132,13 @@ fn item_anchors(it: &Item, to: &mut BTreeMap<usize, usize>) {
     for l in &it.source {
         match l.0 {
             '+' => {
-                to.insert(n, o - 1);
+                to.new.insert(n, o - 1);
                 n += 1;
             }
-            '-' => o += 1,
+            '-' => {
+                to.old.insert(o, n - 1);
+                o += 1;
+            }
             _ => {
                 o += 1;
                 n += 1;
@@ -203,7 +217,7 @@ pub fn plan(d: &Data) -> Plan {
     let mut whole: BTreeSet<String> = BTreeSet::new();
     // Where the page shows each added line (see `item_anchors`): items
     // first, which can pair lines differently than the file's diff.
-    let mut anchors: BTreeMap<String, BTreeMap<usize, usize>> = BTreeMap::new();
+    let mut anchors: BTreeMap<String, Anchors> = BTreeMap::new();
     for it in d.items() {
         item_anchors(it, anchors.entry(it.info.file.clone()).or_default());
     }
@@ -241,7 +255,18 @@ pub fn plan(d: &Data) -> Plan {
     };
     for unit in review::units() {
         let hunks = review::hunks_of(&unit);
-        let some = review::approved(&unit) || hunks.iter().any(|h| review::approved(&h.id));
+        // Decisions on hunks come first: a unit's verdict that its hunks
+        // add up to (see `review::hunks_verdict`) acts on all of them
+        // otherwise, as "Unstage" would if one hunk is unstaged.
+        let by_hunk = hunks
+            .iter()
+            .any(|h| review::mark(&h.id) == Some(review::Mark::Done));
+        let whole_unit = !by_hunk && review::chosen(&unit);
+        let picked: Vec<&review::Hunk> = hunks
+            .iter()
+            .filter(|h| by_hunk && review::chosen(&h.id))
+            .collect();
+        let some = whole_unit || !picked.is_empty();
         if some {
             plan.staged += 1;
         } else if review::mark(&unit) == Some(review::Mark::Done) {
@@ -254,7 +279,7 @@ pub fn plan(d: &Data) -> Plan {
                 continue;
             };
             if !f.analyzed && whole_only(f) {
-                if review::approved(&unit) {
+                if whole_unit {
                     whole.insert(path.to_string());
                 }
                 continue;
@@ -269,10 +294,10 @@ pub fn plan(d: &Data) -> Plan {
             let (o, n) = to(&mine);
             let (o, n) = not_items(path, &o, &n);
             add(&mut held, path, &o, &n);
-            if review::approved(&unit) {
+            if whole_unit {
                 add(&mut chosen, path, &o, &n);
             } else {
-                for h in hunks.iter().filter(|h| review::approved(&h.id)) {
+                for h in &picked {
                     let (o, n) = not_items(path, &h.old, &h.new);
                     add(&mut chosen, path, &o, &n);
                 }
@@ -284,11 +309,11 @@ pub fn plan(d: &Data) -> Plan {
         let (new_path, new) = item_lines(it, '+');
         add(&mut held, &old_path, &old, &[]);
         add(&mut held, &new_path, &[], &new);
-        if review::approved(&unit) {
+        if whole_unit {
             add(&mut chosen, &old_path, &old, &[]);
             add(&mut chosen, &new_path, &[], &new);
         } else {
-            for h in hunks.iter().filter(|h| review::approved(&h.id)) {
+            for h in &picked {
                 add(&mut chosen, &old_path, &h.old, &[]);
                 add(&mut chosen, &new_path, &[], &h.new);
             }
@@ -306,8 +331,8 @@ pub fn plan(d: &Data) -> Plan {
         };
         let file = |whole: bool, l: &Lines| StageFile {
             path: f.path.clone(),
-            index: blobs.index.clone(),
-            work: blobs.work.clone(),
+            base: blobs.base.clone(),
+            head: blobs.head.clone(),
             whole,
             old: if whole {
                 Vec::new()
@@ -323,7 +348,19 @@ pub fn plan(d: &Data) -> Plan {
                 Vec::new()
             } else {
                 let at = anchors.get(&f.path);
-                l.new.iter().map(|x| Some(*at?.get(x)? as u32)).collect()
+                l.new
+                    .iter()
+                    .map(|x| Some(*at?.new.get(x)? as u32))
+                    .collect()
+            },
+            after_old: if whole || !stage.staged {
+                Vec::new()
+            } else {
+                let at = anchors.get(&f.path);
+                l.old
+                    .iter()
+                    .map(|x| Some(*at?.old.get(x)? as u32))
+                    .collect()
             },
         };
         if whole.contains(&f.path) {
@@ -365,13 +402,14 @@ fn request(d: &Data, plan: &Plan) -> StageRequest {
     StageRequest {
         project: d.out.meta.project.clone().unwrap_or_default(),
         prefix: stage.prefix,
+        unstage: stage.staged,
         files: plan.files.clone(),
     }
 }
 
-/// The command that stages the choices. Like the command that posts a
-/// review (see `post::command`), it pipes the JSON in, quoted so that it
-/// works the same in bash, zsh and fish.
+/// The command that stages (or unstages) the choices. Like the command
+/// that posts a review (see `post::command`), it pipes the JSON in, quoted
+/// so that it works the same in bash, zsh and fish.
 pub fn command(d: &Data) -> String {
     let json = serde_json::to_string(&request(d, &plan(d))).unwrap_or_default();
     format!(
@@ -383,17 +421,24 @@ pub fn command(d: &Data) -> String {
 /// The dialog that sums up the choices and offers the command.
 pub fn dialog_html(d: &Data) -> String {
     let p = plan(d);
+    let unstage = d.out.meta.stage.as_ref().is_some_and(|s| s.staged);
+    // The words for both kinds of page.
+    let (act, acted, rest, other, button) = if unstage {
+        ("unstage", "unstaged", "staged", "approved", "↩ Unstage")
+    } else {
+        ("stage", "staged", "unstaged", "skipped", "✓ Stage")
+    };
     let n = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
     let mut facts = vec![
         format!(
-            "{} to stage",
+            "{} to {act}",
             n(p.staged, "item or file", "items and files")
         ),
-        format!("{} skipped", p.skipped),
+        format!("{} {other}", p.skipped),
     ];
     if p.open > 0 {
         facts.push(format!(
-            "{} not decided yet, which {} unstaged",
+            "{} not decided yet, which {} {rest}",
             p.open,
             if p.open == 1 { "stays" } else { "stay" }
         ));
@@ -403,7 +448,7 @@ pub fn dialog_html(d: &Data) -> String {
         .iter()
         .map(|(path, k)| {
             format!(
-                r#"<p class="note">{} of <code>{}</code> {} to nothing on this page (reformatting inside a change that is only staged in part, for example) and {} unstaged.</p>"#,
+                r#"<p class="note">{} of <code>{}</code> {} to nothing on this page (reformatting inside a change that is only {acted} in part, for example) and {} {rest}.</p>"#,
                 n(*k, "changed line", "changed lines"),
                 esc(path),
                 if *k == 1 { "belongs" } else { "belong" },
@@ -416,7 +461,7 @@ pub fn dialog_html(d: &Data) -> String {
         .iter()
         .map(|f| {
             let what = if f.whole {
-                match (f.index.is_empty(), f.work.is_empty()) {
+                match (f.base.is_empty(), f.head.is_empty()) {
                     (true, _) => "new file".to_string(),
                     (_, true) => "removed".to_string(),
                     _ => "whole file".to_string(),
@@ -432,16 +477,24 @@ pub fn dialog_html(d: &Data) -> String {
             )
         })
         .collect();
+    let after = if unstage {
+        "Afterwards, <code>git diff --cached</code> shows what is still staged, and <code>rust-semantic-review stage</code> makes the pages again."
+    } else {
+        "Afterwards, <code>git diff --cached</code> shows what is staged, and <code>rust-semantic-review stage</code> makes a page of what is left."
+    };
     let action = if p.files.is_empty() {
-        r#"<p class="sub">Nothing is chosen to stage yet: <b>✓ Stage</b> an item, a change or a file first.</p>"#.to_string()
+        format!(
+            r#"<p class="sub">Nothing is chosen to {act} yet: <b>{button}</b> an item, a change or a file first.</p>"#
+        )
     } else {
         format!(
-            r#"<h4>What gets staged</h4><ul class="rv-list">{list}</ul>
-<h4>Stage it</h4>
+            r#"<h4>What gets {acted}</h4><ul class="rv-list">{list}</ul>
+<h4>{} it</h4>
 <p class="sub">This page can't change your repository. Copy the command and run it in a terminal, anywhere in the repository. It works in bash, zsh and fish, with <code>rust-semantic-review</code> on your <code>PATH</code> (else put the path to it there).</p>
 <div class="rv-row"><button data-rv-out="stage" class="primary">Copy command</button></div>
 <textarea id="rv-out" class="hidden" rows="6" readonly></textarea>
-<p class="sub">It stages nothing if the index or one of these files changed since this page was made: then make the page again. Afterwards, <code>git diff --cached</code> shows what is staged, and <code>rust-semantic-review stage</code> makes a page of what is left.</p>"#
+<p class="sub">It changes nothing if one of these files changed since this page was made: then make the page again. {after}</p>"#,
+            if unstage { "Unstage" } else { "Stage" }
         )
     };
     format!(
@@ -504,8 +557,8 @@ mod tests {
             ..Default::default()
         };
         let blobs = |i: &str, w: &str| StageBlobs {
-            index: i.into(),
-            work: w.into(),
+            base: i.into(),
+            head: w.into(),
         };
         let mut out = Output {
             meta: Default::default(),
@@ -527,6 +580,7 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+            ..Default::default()
         });
         Data::new(out)
     }
@@ -548,7 +602,7 @@ mod tests {
         let f = &p.files[0];
         assert_eq!((f.path.as_str(), f.whole), ("src/lib.rs", false));
         assert_eq!((f.old.clone(), f.new.clone()), (vec![4], vec![5]));
-        assert_eq!((f.index.as_str(), f.work.as_str()), ("i1", "w1"));
+        assert_eq!((f.base.as_str(), f.head.as_str()), ("i1", "w1"));
         // `b();` replaces `a();`, the old line 4.
         assert_eq!(f.after, [Some(4)]);
 
@@ -574,5 +628,35 @@ mod tests {
             cmd.ends_with("' | rust-semantic-review stage --apply -"),
             "{cmd}"
         );
+    }
+
+    #[test]
+    fn unstages_what_was_chosen() {
+        use review::Verdict::{Approve, Changes};
+        let mut d = data();
+        if let Some(stage) = d.out.meta.stage.as_mut() {
+            stage.staged = true;
+        }
+        review::set_for_test(&d, &[]);
+        assert!(review::unstaging());
+        // Approving keeps a change staged: nothing to do.
+        review::set_for_test(&d, &[("c::f", Approve)]);
+        let p = plan(&d);
+        assert!(p.files.is_empty());
+        assert_eq!((p.staged, p.skipped, p.open), (0, 1, 2));
+        assert!(dialog_html(&d).contains("Nothing is chosen to unstage"));
+
+        // Unstaging the function: its lines, and where they go back to.
+        review::set_for_test(&d, &[("c::f", Changes)]);
+        let p = plan(&d);
+        assert_eq!(p.files.len(), 1);
+        let f = &p.files[0];
+        assert_eq!((f.path.as_str(), f.whole), ("src/lib.rs", false));
+        assert_eq!((f.old.clone(), f.new.clone()), (vec![4], vec![5]));
+        assert_eq!(f.after_old.len(), f.old.len());
+        let html = dialog_html(&d);
+        assert!(html.contains("1 item or file to unstage"), "{html}");
+        assert!(html.contains("What gets unstaged"), "{html}");
+        assert!(command(&d).contains("\"unstage\":true"));
     }
 }
