@@ -366,6 +366,14 @@ pub struct ImportChange {
     pub items: Vec<String>,
 }
 
+/// Unchanged lines of a file that its diff leaves out, before one of its
+/// hunks: lines `line` and after, in the head version.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    pub line: u32,
+    pub lines: Vec<String>,
+}
+
 /// One line of an item's source: ` `, `+` or `-` and the text.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SourceLine(pub char, pub String);
@@ -1094,6 +1102,10 @@ pub struct ChangedFile {
     /// `hunks` leaves them out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<ImportChange>,
+    /// Unchanged lines between `hunks` that the page can show in place
+    /// (see [`Gap`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<Gap>,
     /// The file was too large to diff line by line.
     #[serde(default)]
     pub too_large: bool,

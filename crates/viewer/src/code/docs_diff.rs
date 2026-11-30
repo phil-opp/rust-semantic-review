@@ -472,10 +472,16 @@ pub fn docs_compare_html(d: &Data, it: &model::Item) -> String {
 /// `//!` or `#`) count as a line break and are marked only if no line of
 /// the other side has the same marker. Only the text is compared, not the
 /// highlighting or links around it, and a change of whitespace alone isn't
-/// marked. `None` if less than half of the shorter side remains, where
-/// marking words wouldn't help, and for blocks too long to compare.
+/// marked.
+///
+/// The block is judged in regions: lines of the two sides that share an
+/// unchanged word belong to one region. A region of which less than half
+/// of the shorter side remains is marked whole, since marking its few
+/// common words (a `(` or `=>`) wouldn't help. So a method chain that was
+/// joined into one line gets its changed words marked even when the lines
+/// around it were rewritten. `None` if no region keeps enough, and for
+/// blocks too long to compare.
 pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>, Vec<String>)> {
-    use similar::{Algorithm, DiffOp, capture_diff_slices};
     let a: Vec<Vec<&str>> = old.iter().map(|l| html_tokens(l)).collect();
     let b: Vec<Vec<&str>> = new.iter().map(|l| html_tokens(l)).collect();
     let (ta, tb) = (Text::of(&a), Text::of(&b));
@@ -494,20 +500,51 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
             changed[l][i] = is_text(toks[l][i]);
         }
     };
-    let mut same = 0;
-    for op in capture_diff_slices(Algorithm::Myers, &ta.keys, &tb.keys) {
-        if let DiffOp::Equal { new_index, len, .. } = op {
-            same += (new_index..new_index + len).filter(|&k| tb.word(k)).count();
-            continue;
-        }
-        for k in op.old_range() {
-            mark(&mut changed_a, &a, &ta, &tb, k);
-        }
-        for k in op.new_range() {
-            mark(&mut changed_b, &b, &tb, &ta, k);
+    let same = common_keys(&ta, &tb);
+    let (mut in_a, mut in_b) = (vec![false; ta.keys.len()], vec![false; tb.keys.len()]);
+    for &(ka, kb) in &same {
+        in_a[ka] = true;
+        in_b[kb] = true;
+    }
+    for k in (0..ta.keys.len()).filter(|&k| !in_a[k]) {
+        mark(&mut changed_a, &a, &ta, &tb, k);
+    }
+    for k in (0..tb.keys.len()).filter(|&k| !in_b[k]) {
+        mark(&mut changed_b, &b, &tb, &ta, k);
+    }
+    // Regions of lines joined by unchanged words, each with the words
+    // that pair them.
+    let mut regions: Vec<Region> = Vec::new();
+    for (ka, kb) in same.into_iter().filter(|&(_, kb)| tb.word(kb)) {
+        let (la, lb) = (ta.pos[ka][0].0, tb.pos[kb][0].0);
+        match regions.last_mut() {
+            Some(r) if la <= r.old.1 || lb <= r.new.1 => {
+                r.old.1 = r.old.1.max(la);
+                r.new.1 = r.new.1.max(lb);
+                r.same.push((ka, kb));
+            }
+            _ => regions.push(Region {
+                old: (la, la),
+                new: (lb, lb),
+                same: vec![(ka, kb)],
+            }),
         }
     }
-    if same * 2 < ta.words().min(tb.words()) {
+    let (words_a, words_b) = (ta.line_words(), tb.line_words());
+    let mut kept = false;
+    for r in &regions {
+        let words =
+            |w: &[usize], (first, last): (usize, usize)| -> usize { w[first..=last].iter().sum() };
+        if r.same.len() * 2 >= words(&words_a, r.old).min(words(&words_b, r.new)) {
+            kept = true;
+            continue;
+        }
+        for &(ka, kb) in &r.same {
+            mark(&mut changed_a, &a, &ta, &tb, ka);
+            mark(&mut changed_b, &b, &tb, &ta, kb);
+        }
+    }
+    if !kept {
         return None;
     }
     let render = |toks: &[Vec<&str>], changed: &[Vec<bool>]| -> Vec<String> {
@@ -519,6 +556,93 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
     Some((render(&a, &changed_a), render(&b, &changed_b)))
 }
 
+/// The keys that `a` and `b` have in common, as pairs of indices in order.
+///
+/// Names and other words are matched first and anchor the rest, which is
+/// matched between them: otherwise a run of punctuation such as `(x, y)`
+/// that moved to another statement can win over the names around it, as
+/// over `match self.tasks` of a method chain that was joined into one
+/// line. A name matched on its own, away from the others, is no anchor if
+/// a whole line lies between it and the next or previous one, as `get` of
+/// a new `self.tasks.get(…)` and of an old `entry.get()` two lines below
+/// `self.tasks`: it only happens to be in both.
+fn common_keys(a: &Text, b: &Text) -> Vec<(usize, usize)> {
+    use similar::{Algorithm, DiffOp, capture_diff_slices};
+    let named = |k: &String| k.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    let wa: Vec<usize> = (0..a.keys.len()).filter(|&k| named(&a.keys[k])).collect();
+    let wb: Vec<usize> = (0..b.keys.len()).filter(|&k| named(&b.keys[k])).collect();
+    let ka: Vec<&String> = wa.iter().map(|&k| &a.keys[k]).collect();
+    let kb: Vec<&String> = wb.iter().map(|&k| &b.keys[k]).collect();
+    // Pairs of indices in `wa` and `wb`.
+    let mut named_pairs = Vec::new();
+    for op in capture_diff_slices(Algorithm::Myers, &ka, &kb) {
+        if let DiffOp::Equal {
+            old_index,
+            new_index,
+            len,
+        } = op
+        {
+            named_pairs.extend((0..len).map(|i| (old_index + i, new_index + i)));
+        }
+    }
+    let (line_a, line_b) = (|i: usize| a.pos[wa[i]][0].0, |i: usize| b.pos[wb[i]][0].0);
+    // Whether a whole line with words lies between two matched names.
+    let (words_a, words_b) = (a.line_words(), b.line_words());
+    let skips = |(pa, pb): (usize, usize), (na, nb): (usize, usize)| {
+        let between = |words: &[usize], from: usize, to: usize| {
+            words[(from + 1).min(to)..to].iter().any(|&w| w > 0)
+        };
+        between(&words_a, line_a(pa), line_a(na)) || between(&words_b, line_b(pb), line_b(nb))
+    };
+    let next_to = |(pa, pb): (usize, usize), (na, nb): (usize, usize)| pa + 1 == na && pb + 1 == nb;
+    let anchors: Vec<(usize, usize)> = (0..named_pairs.len())
+        .filter(|&i| {
+            let prev = i.checked_sub(1).map(|j| named_pairs[j]);
+            let next = named_pairs.get(i + 1).copied();
+            let p = named_pairs[i];
+            let alone =
+                !prev.is_some_and(|q| next_to(q, p)) && !next.is_some_and(|n| next_to(p, n));
+            !alone || !(prev.is_some_and(|q| skips(q, p)) || next.is_some_and(|n| skips(p, n)))
+        })
+        .map(|i| (wa[named_pairs[i].0], wb[named_pairs[i].1]))
+        .collect();
+    // The rest, between each two anchors and after the last. Names left
+    // out of the anchors stay unmatched.
+    let mut out = Vec::new();
+    let (mut sa, mut sb) = (0, 0);
+    let end = (a.keys.len(), b.keys.len());
+    for (ea, eb) in anchors.into_iter().chain([end]) {
+        let ops = capture_diff_slices(Algorithm::Myers, &a.keys[sa..ea], &b.keys[sb..eb]);
+        for op in ops {
+            if let DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } = op
+            {
+                out.extend(
+                    (0..len)
+                        .map(|i| (sa + old_index + i, sb + new_index + i))
+                        .filter(|&(k, _)| !named(&a.keys[k])),
+                );
+            }
+        }
+        if ea < end.0 {
+            out.push((ea, eb));
+        }
+        (sa, sb) = (ea + 1, eb + 1);
+    }
+    out
+}
+
+/// Lines of both sides of `mark_changed_lines` that share unchanged words
+/// (first and last line of each side), and those words' keys.
+struct Region {
+    old: (usize, usize),
+    new: (usize, usize),
+    same: Vec<(usize, usize)>,
+}
+
 /// The most tokens a side of `mark_changed_lines` compares, which keeps the
 /// diff fast (a long paragraph has a few hundred).
 const MAX_COMPARED_TOKENS: usize = 5000;
@@ -527,6 +651,7 @@ const MAX_COMPARED_TOKENS: usize = 5000;
 /// it: the keys it is compared by, and for each key, the tokens it stands
 /// for (by line and position) and whether it is a line break.
 struct Text {
+    lines: usize,
     keys: Vec<String>,
     pos: Vec<Vec<(usize, usize)>>,
     breaks: Vec<bool>,
@@ -535,6 +660,7 @@ struct Text {
 impl Text {
     fn of(lines: &[Vec<&str>]) -> Text {
         let mut t = Text {
+            lines: lines.len(),
             keys: Vec::new(),
             pos: Vec::new(),
             breaks: Vec::new(),
@@ -576,8 +702,13 @@ impl Text {
         !self.breaks[k] && self.keys[k] != " "
     }
 
-    fn words(&self) -> usize {
-        (0..self.keys.len()).filter(|&k| self.word(k)).count()
+    /// How many words each line has.
+    fn line_words(&self) -> Vec<usize> {
+        let mut out = vec![0; self.lines];
+        for k in (0..self.keys.len()).filter(|&k| self.word(k)) {
+            out[self.pos[k][0].0] += 1;
+        }
+        out
     }
 }
 
