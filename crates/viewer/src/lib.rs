@@ -32,6 +32,7 @@ mod review;
 mod route;
 mod settings;
 mod sha256;
+mod side_width;
 mod since;
 mod space;
 mod stage;
@@ -185,6 +186,7 @@ pub fn start() {
     dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
+    side_width::install();
     with_app(nav::start);
 }
 
