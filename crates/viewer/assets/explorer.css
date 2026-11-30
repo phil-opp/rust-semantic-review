@@ -141,6 +141,11 @@ code { font-size: .92em; }
 .view { position: absolute; inset: 0; display: none; }
 .view.active { display: block; }
 .page { overflow: auto; padding: 22px 34px 80px; }
+/* On wide screens, the page's content stays at most 1440px wide, centred:
+   wider, code and diff boxes stretch far past their lines and the review
+   buttons at their right edge end up far from the code. Its own text is
+   narrower still (see .docs). */
+.page { padding-inline: max(34px, calc((100% - 1440px) / 2)); }
 
 /* Sidebar */
 .side-h { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 14px 4px; }
@@ -538,9 +543,30 @@ a.ref:hover { text-decoration: underline; }
 .sig-notes:empty { display: none; }
 .sig-notes li { margin: 1px 0; border-radius: 3px; cursor: default; }
 .sig-notes code { font-size: 12px; color: var(--text); background: var(--bg-code); padding: 0 3px; border-radius: 3px; }
-.sig-notes .note-docs { color: var(--text); font-size: 13px; margin: 2px 0 6px; }
-.sig-notes .note-docs p { margin: 2px 0; }
-.sig-notes .note-more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+/* A member's doc comment, set apart from the tool's note above it: prose, behind a rule. */
+.sig-notes .note-docs { color: var(--text); font-size: 14px; margin: 3px 0 8px; padding-left: 9px; border-left: 3px solid var(--border); }
+.sig-notes .note-docs p { margin: 3px 0; }
+/* Long docs: their start, fading out, until the toggle below them is opened. */
+.sig-notes .note-docs.folded { max-height: 10em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 40%, transparent); margin-bottom: 0; }
+.sig-notes .note-docs.folded:has(+ .note-unfold[open]) { max-height: none; mask-image: none; }
+.sig-notes .note-unfold { margin: 0 0 8px 12px; }
+.sig-notes .note-unfold summary { cursor: pointer; color: var(--link); font-size: 12.5px; list-style: none; }
+.sig-notes .note-unfold summary::-webkit-details-marker { display: none; }
+.sig-notes .note-unfold summary::before { content: "Show all ▾"; }
+.sig-notes .note-unfold[open] summary::before { content: "Show less ▴"; }
+.sig-notes .note-tdiff { white-space: pre-wrap; }
+/* A doc diff has its own change bars. */
+.sig-notes .note-docs.note-docs-diff { border-left: none; padding-left: 0; }
+/* Notes about added, removed or replaced pieces: their sign in place of the bullet. */
+.sig-notes li.nc-added, .sig-notes li.nc-removed, .sig-notes li.nc-replaced { list-style: none; }
+.sig-notes .nc-sign { display: inline-block; width: 14px; margin: 0 4px 0 -18px; text-align: center; font-family: var(--code-font); font-weight: 700; border-radius: 3px; }
+.sig-notes .nc-word { font-weight: 700; }
+.sig-notes .nc-added .nc-sign { color: var(--added); background: var(--added-bg); }
+.sig-notes .nc-added .nc-word { color: var(--added); }
+.sig-notes .nc-removed .nc-sign { color: var(--removed); background: var(--removed-bg); }
+.sig-notes .nc-removed .nc-word { color: var(--removed); }
+.sig-notes .nc-replaced .nc-sign { color: var(--changed); background: var(--changed-bg); }
+.sig-notes .nc-replaced .nc-word { color: var(--changed); }
 .sig-note { font-size: 12px; color: var(--muted); }
 .legend-bars { display: flex; gap: 10px; margin-top: 6px !important; }
 .legend-bars .lb { padding-left: 5px; }
@@ -870,6 +896,13 @@ body:not(.reviewing) .rv-group { display: none; }
 .irow:has(> .iacts .rvc.done), .impl-line:has(.rvc.done) { box-shadow: inset 3px 0 0 var(--reviewed); padding-left: 10px !important; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > :not(.ihead, .iacts) { display: none; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > .ihead, .impl-line:has(.rvc.done:not(.unfold)) > code { opacity: .6; }
+/* Its ▾ Expand sits at its bottom, where the hidden details would
+   appear, rather than among the buttons at its top. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) { position: relative; padding-bottom: 32px; }
+.irow > .iacts .rvc.done:not(.unfold) .rv-fold { position: absolute; left: 10px; right: 0; bottom: 4px; text-align: left; }
+/* A folded row is short: its buttons need not stick, and so place the
+   button against the row. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) > :is(.ihead, .iacts) { position: static; }
 /* A reviewed file keeps only its header row; its parts (YAML keys, Python
    and JavaScript functions) are rows too, but fold with the rest. */
 .ientry.file:has(> .irow:not(.part) .rvc.done:not(.unfold)) > :not(.irow:not(.part)) { display: none; }

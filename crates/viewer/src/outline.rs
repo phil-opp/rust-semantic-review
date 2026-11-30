@@ -81,10 +81,15 @@ fn reviewable(g: &Graph) -> impl Iterator<Item = &str> {
 
 /// "3 left" or ✓ for a graph, in review mode.
 fn left_html(g: &Graph) -> String {
+    left_html_of(reviewable(g))
+}
+
+/// "3 left" or ✓ for some items, in review mode.
+fn left_html_of<'a>(ids: impl Iterator<Item = &'a str>) -> String {
     if !review::is_on() {
         return String::new();
     }
-    let ids: Vec<&str> = reviewable(g).collect();
+    let ids: Vec<&str> = ids.collect();
     match review::open_count(ids.iter().copied()) {
         0 => r#"<span class="rv-all" title="All reviewed">✓</span>"#.to_string(),
         n => format!(
@@ -297,7 +302,7 @@ pub fn overview_html(app: &App) -> String {
         .enumerate()
         .map(|(i, g)| {
             let rows: String = g.rows.iter().map(|r| row(&r.id, r.depth)).collect();
-            let types: String = g.types.iter().map(|t| row(t, 0)).collect();
+            let types: String = g.own_types().map(|t| row(t, 0)).collect();
             let types = if types.is_empty() {
                 String::new()
             } else {
@@ -308,15 +313,36 @@ pub fn overview_html(app: &App) -> String {
                 i + 1,
                 i + 1,
                 graph_name(app, g),
-                match left_html(g) {
+                // Its shared types are counted with the shared group.
+                match left_html_of(
+                    g.rows
+                        .iter()
+                        .map(|r| r.id.as_str())
+                        .chain(g.own_types().map(String::as_str))
+                ) {
                     s if s.is_empty() => g.rows.len().to_string(),
                     s => s,
                 }
             )
         })
         .collect();
+    // The types and constants that several graphs use, once, as on the
+    // page.
+    let shared = if gs.shared.is_empty() {
+        String::new()
+    } else {
+        let rows: String = gs.shared.iter().map(|t| row(t, 0)).collect();
+        let left = left_html_of(gs.shared.iter().map(String::as_str));
+        format!(
+            r#"<div class="ol-og" data-ol-g="shared"><a class="tree-row ol-graph" data-goto-cgi="shared" title="Types and constants that several graphs use: go to their diffs"><span class="ol-num"></span><span class="ol-g-nm">Used by several graphs</span><span class="cnt">{}</span></a><div class="ol-og-tree"><ul class="tree ol">{rows}</ul></div></div>"#,
+            match left {
+                s if s.is_empty() => gs.shared.len().to_string(),
+                s => s,
+            }
+        )
+    };
     format!(
-        r#"<div class="side-h">Call graphs <span class="side-h-n">{n}</span></div><div id="ol-overview">{graphs}</div>"#
+        r#"<div class="side-h">Call graphs <span class="side-h-n">{n}</span></div><div id="ol-overview">{graphs}{shared}</div>"#
     )
 }
 
@@ -342,7 +368,7 @@ pub fn sync_overview() {
     let graph = row
         .and_then(|r| dom::closest(r, ".cgi"))
         .and_then(|s| s.id().strip_prefix("cgitems-").map(str::to_string))
-        .filter(|g| g.parse::<usize>().is_ok());
+        .filter(|g| g == "shared" || g.parse::<usize>().is_ok());
     let changed = IN_VIEW.with(|v| {
         let mut v = v.borrow_mut();
         let new = (id.clone(), graph.clone());
