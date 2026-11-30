@@ -870,6 +870,13 @@ body:not(.reviewing) .rv-group { display: none; }
 .irow:has(> .iacts .rvc.done), .impl-line:has(.rvc.done) { box-shadow: inset 3px 0 0 var(--reviewed); padding-left: 10px !important; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > :not(.ihead, .iacts) { display: none; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > .ihead, .impl-line:has(.rvc.done:not(.unfold)) > code { opacity: .6; }
+/* Its ▾ Expand sits at its bottom, where the hidden details would
+   appear, rather than among the buttons at its top. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) { position: relative; padding-bottom: 32px; }
+.irow > .iacts .rvc.done:not(.unfold) .rv-fold { position: absolute; left: 10px; right: 0; bottom: 4px; text-align: left; }
+/* A folded row is short: its buttons need not stick, and so place the
+   button against the row. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) > :is(.ihead, .iacts) { position: static; }
 /* A reviewed file keeps only its header row; its parts (YAML keys, Python
    and JavaScript functions) are rows too, but fold with the rest. */
 .ientry.file:has(> .irow:not(.part) .rvc.done:not(.unfold)) > :not(.irow:not(.part)) { display: none; }

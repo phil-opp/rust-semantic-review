@@ -96,6 +96,11 @@ fn node(d: &Data, it: &Item) -> bool {
     listed(d, it) && it.status != Status::Removed && it.info.kind.is_callable() && !is_test(it)
 }
 
+/// A changed type or constant that a graph can list.
+fn is_type(d: &Data, it: &Item) -> bool {
+    listed(d, it) && !it.info.kind.is_callable() && !is_test(it) && it.status != Status::Removed
+}
+
 /// The items that call or use `id`, removed ones left out.
 fn callers_of<'a>(d: &'a Data, id: &str) -> Vec<&'a str> {
     let callers = d.callers.get(id).into_iter().flatten();
@@ -274,12 +279,29 @@ pub fn graphs(d: &Data) -> Graphs {
             .iter()
             .flat_map(|it| callees_in_order(d, it))
             .filter_map(|id| d.item(&id))
-            .filter(|t| listed(d, t) && !t.info.kind.is_callable() && !is_test(t))
-            .filter(|t| t.status != Status::Removed)
+            .filter(|t| is_type(d, t))
             .collect();
         types.sort_by(|a, b| d.reading_order(a, b));
         types.dedup_by(|a, b| a.info.id == b.info.id);
-        g.types = types.iter().map(|t| t.info.id.clone()).collect();
+        // Each followed by the changed types it uses in turn (an alias's
+        // target, a field's type), so that `type Task = Shared<Inner>`
+        // brings `Inner` along, right after it.
+        fn add<'a>(d: &'a Data, t: &'a Item, seen: &mut HashSet<&'a str>, out: &mut Vec<String>) {
+            if !seen.insert(t.info.id.as_str()) {
+                return;
+            }
+            out.push(t.info.id.clone());
+            for u in callees_in_order(d, t) {
+                if let Some(u) = d.item(&u).filter(|u| is_type(d, u)) {
+                    add(d, u, seen, out);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        g.types.clear();
+        for t in types {
+            add(d, t, &mut seen, &mut g.types);
+        }
         used.extend(g.types.iter().cloned());
     }
     join_trait_impls(d, &mut graphs);
@@ -1152,6 +1174,39 @@ mod tests {
         assert_eq!(gs.graphs[1].types, vec!["c::Ty"]);
         assert_eq!(gs.graphs[2].types, vec!["c::Ty"]);
         assert_eq!(gs.other, vec!["c::Unused"]);
+    }
+
+    #[test]
+    fn types_bring_the_changed_types_they_use() {
+        use Status::*;
+        let mut d = data(vec![
+            f("c::load", Changed, &[]),
+            item("c::Task", Kind::TypeAlias, false, Changed, &[]),
+            item("c::Early", Kind::Struct, false, Changed, &[]),
+            item("c::Inner", Kind::TypeAlias, false, Added, &[]),
+            item("c::Leaf", Kind::Struct, false, Added, &[]),
+            item("c::Plain", Kind::Struct, false, Unchanged, &[]),
+        ]);
+        let mut uses = |from: &str, to: &[&str]| {
+            let it = d.out.items.get_mut(from).unwrap();
+            for t in to {
+                it.info.uses.insert(model::Use {
+                    to: t.to_string(),
+                    ctx: model::UseCtx::Signature,
+                });
+            }
+        };
+        uses("c::load", &["c::Task", "c::Early"]);
+        // A cycle, and an unchanged type that isn't listed.
+        uses("c::Task", &["c::Inner", "c::Plain"]);
+        uses("c::Inner", &["c::Leaf", "c::Task"]);
+        let d = data(d.out.items.clone().into_iter().collect());
+        let gs = graphs(&d);
+        assert_eq!(
+            gs.graphs[0].types,
+            vec!["c::Early", "c::Task", "c::Inner", "c::Leaf"]
+        );
+        assert!(gs.other.is_empty(), "{:?}", gs.other);
     }
 
     #[test]
