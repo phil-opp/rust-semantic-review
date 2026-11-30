@@ -1632,6 +1632,28 @@ fn notes_on_fields_and_variants_carry_their_docs() {
 }
 
 #[test]
+fn a_replaced_field_carries_both_docs() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Shop {\n    /// The order ids.\n    pub ids: Vec<u32>,\n    pub open: bool,\n}\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Shop {\n    /// The orders.\n    pub orders: Vec<String>,\n    pub open: bool,\n}\n",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let notes = &out.items["t::Shop"].sig_diff.as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let n = &notes[0];
+    assert_eq!(
+        n.text,
+        "field `pub ids: Vec<u32>` replaced by `pub orders: Vec<String>`"
+    );
+    assert_eq!(n.docs.as_deref(), Some("The orders."));
+    assert_eq!(n.old_docs.as_deref(), Some("The order ids."));
+}
+
+#[test]
 fn derives_count_and_their_order_does_not() {
     let base = write_crate(&[(
         "src/lib.rs",
