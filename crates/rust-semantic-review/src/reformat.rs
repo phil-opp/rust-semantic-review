@@ -79,14 +79,23 @@ pub fn find(
         }
     }
 
-    // The block of changed lines of the line diff that each line is in.
+    // The block of changed lines of the line diff that each line is in,
+    // and the lines it keeps (old and new line).
     let mut old_block = vec![None; old.len()];
     let mut new_block = vec![None; new.len()];
+    let mut kept: Vec<(usize, usize)> = Vec::new();
     for (k, op) in capture_diff_slices(Algorithm::Myers, old, new)
         .into_iter()
         .enumerate()
     {
-        if !matches!(op, DiffOp::Equal { .. }) {
+        if let DiffOp::Equal {
+            old_index,
+            new_index,
+            len,
+        } = op
+        {
+            kept.extend((0..len).map(|i| (old_index + i, new_index + i)));
+        } else {
             old_block[op.old_range()].fill(Some(k));
             new_block[op.new_range()].fill(Some(k));
         }
@@ -270,7 +279,19 @@ pub fn find(
             }
             continue;
         }
-        if (changed && oe - os == ne - ns)
+        // A line that the line diff keeps as it is must stay a line that
+        // didn't change: a group can't be shown around it. In a struct
+        // literal whose `a` and `c` fields moved into a new nested one, the
+        // unchanged `b: x,` between them stays, and `c` moved, rather than
+        // `c` being reindented and `b` moving below the new literal.
+        let crosses = |&(a, b): &(usize, usize)| {
+            let before = a < os && b < ns;
+            let after = a > oe && b > ne;
+            let inside = (os..=oe).contains(&a) && (ns..=ne).contains(&b);
+            !(before || after || inside)
+        };
+        if kept.iter().any(crosses)
+            || (changed && oe - os == ne - ns)
             || ((changed || requalified)
                 && old_block[os..=oe]
                     .iter()
@@ -727,6 +748,22 @@ mod tests {
 
     fn span(line: u32, start: u32, end: u32) -> TokenSpan {
         TokenSpan { line, start, end }
+    }
+
+    #[test]
+    fn reindented_lines_around_an_unchanged_one_keep_it() {
+        // `item_id` and `notes` moved into a nested literal; `quantity`
+        // stayed where it was, now after that literal. Only `item_id` is
+        // reindented: `notes` moved past `quantity`.
+        let old = lines(
+            "    let key = Key {\n        item_id,\n        quantity: order.quantity,\n        \
+             notes: order.notes.clone(),\n    };",
+        );
+        let new = lines(
+            "    let key = Key {\n        item: ItemRef {\n            item_id,\n            \
+             notes: order.notes.clone(),\n        },\n        quantity: order.quantity,\n    };",
+        );
+        assert_eq!(find(&old, &new), [group(1, 1, 2, 1)]);
     }
 
     #[test]

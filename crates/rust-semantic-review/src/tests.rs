@@ -1445,6 +1445,58 @@ fn lines_outside_items_leave_out_the_lines_of_items() {
     );
 }
 
+/// On a `stage` page, a blank line that separates a new or removed item
+/// from the next one is that item's, not a change outside every item.
+#[test]
+fn blank_lines_between_items_go_with_them() {
+    let outside = |old: &str, new: &str| {
+        let (base, head) = (
+            write_crate(&[("src/lib.rs", old)]),
+            write_crate(&[("src/lib.rs", new)]),
+        );
+        let checkout =
+            crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+        let mut out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+        let mut lib = out
+            .files
+            .iter()
+            .find(|f| f.path == "src/lib.rs")
+            .unwrap()
+            .clone();
+        // As `stage` makes them.
+        crate::attach_blank_lines(&mut out.items, &lib.path, (old, new));
+        let (o, n) = crate::item_lines(out.items.values(), &lib.path);
+        lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
+        let (count, hunks, _, _) =
+            crate::files::outside_items(&lib, out.items.values(), (old, new), true);
+        (count, hunks, out.items)
+    };
+    // After a new struct (the diff puts the blank line after it).
+    let (count, hunks, items) = outside(
+        "pub struct A;\n\npub fn f() {}\n",
+        "pub struct A;\n\npub struct B {\n    x: u8,\n}\n\npub fn f() {}\n",
+    );
+    assert_eq!(count, 0, "{hunks:#?}");
+    let b = &items["t::B"];
+    assert_eq!(
+        b.source.last(),
+        Some(&model::SourceLine('+', String::new()))
+    );
+    assert_eq!(b.info.line, 3);
+    // Before a new function at the end of the file: its first line.
+    let (count, hunks, items) = outside("pub fn f() {}\n", "pub fn f() {}\n\npub fn g() {}\n");
+    assert_eq!(count, 0, "{hunks:#?}");
+    let g = &items["t::g"];
+    assert_eq!(g.source[0], model::SourceLine('+', String::new()));
+    assert_eq!(g.info.line, 2);
+    // A removed function and the blank line after it.
+    let (count, hunks, _) = outside(
+        "pub fn f() {}\n\npub fn g() {}\n\npub fn h() {}\n",
+        "pub fn f() {}\n\npub fn h() {}\n",
+    );
+    assert_eq!(count, 0, "{hunks:#?}");
+}
+
 #[test]
 fn mutual_glob_imports_stay_fast() {
     let n = 10;
