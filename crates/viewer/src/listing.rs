@@ -122,8 +122,11 @@ fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
         .iter()
         .chain(&g.helpers)
         .filter(|t| d.item(t).is_some_and(changed));
+    // A trait impl's method that the graph lists for its type follows
+    // that type (see `owner`).
     g.rows
         .iter()
+        .filter(|r| r.impl_of.is_none())
         .map(|r| &r.id)
         .chain(&g.types)
         .chain(tests)
