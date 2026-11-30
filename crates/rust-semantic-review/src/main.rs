@@ -246,6 +246,8 @@ fn main() -> Result<()> {
         target_dir,
         save_head,
         since_analysis,
+        #[cfg(feature = "semantic")]
+        loaded: Default::default(),
     };
     let (mut output, mut since) = analyze_all(&checkout, &how);
     if cli.semver_checks {
@@ -371,6 +373,10 @@ struct Settings<'a> {
     save_head: Option<&'a Path>,
     /// A saved analysis to use for the "since" side if it fits.
     since_analysis: Option<&'a Path>,
+    /// rust-analyzer's workspaces, loaded for one tree and reused for the
+    /// next.
+    #[cfg(feature = "semantic")]
+    loaded: std::cell::RefCell<semantic::Cache>,
 }
 
 impl Settings<'_> {
@@ -398,6 +404,8 @@ fn analyze_checkout(
         target_dir: None,
         save_head: None,
         since_analysis: None,
+        #[cfg(feature = "semantic")]
+        loaded: Default::default(),
     };
     analyze_all(checkout, &how).0
 }
@@ -631,14 +639,27 @@ fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis,
             crates.iter().map(|c| c.manifest_dir.clone()).collect()
         };
         dirs.dedup();
-        match semantic::refine(root, &dirs, how.trust, how.target_dir, &mut analysis) {
+        let refined = semantic::refine(
+            root,
+            &dirs,
+            how.trust,
+            how.target_dir,
+            &mut how.loaded.borrow_mut(),
+            &mut analysis,
+        );
+        match refined {
             Ok(stats) => {
                 eprintln!(
                     "{label}: {} functions, {} call sites resolved, {} unresolved, {} external items described",
                     stats.functions, stats.resolved_sites, stats.unresolved_sites, stats.externals
                 );
                 eprintln!(
-                    "{label}: loaded in {:.0} s, calls resolved in {:.0} s ({} thread{}), public API and external items in {:.0} s",
+                    "{label}: {} in {:.0} s, calls resolved in {:.0} s ({} thread{}), public API and external items in {:.0} s",
+                    if stats.updated > 0 {
+                        "updated the previous tree's workspace"
+                    } else {
+                        "loaded"
+                    },
                     stats.load_secs,
                     stats.calls_secs,
                     stats.threads,
