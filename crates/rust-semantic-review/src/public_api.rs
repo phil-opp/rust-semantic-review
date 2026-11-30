@@ -405,6 +405,7 @@ fn apply_crate(ctx: &Ctx, analysis: &mut Analysis, krate: hir::Crate, crate_id: 
                 call_sites: Vec::new(),
                 ext_sites,
                 unsafe_sites: Vec::new(),
+                expanded: None,
             },
         );
     }

@@ -2,6 +2,7 @@
 //! rustdoc-style signatures and call/use edges.
 
 use crate::source::CrateSrc;
+pub use aliases::Expanded;
 use model::{ItemInfo, Kind, Ref, UseCtx};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use syn::{Attribute, Item, Visibility, parse_quote};
 pub use syntax::wrap_fn_sig;
 pub use syntax::{extract_docs, is_extra_target};
 
+mod aliases;
 mod collector;
 mod items;
 mod load;
@@ -89,6 +91,10 @@ pub struct ItemData {
     /// The item's own `unsafe` code (not its members', which are items of
     /// their own).
     pub unsafe_sites: Vec<crate::unsafety::Site>,
+    /// The signature with names written out in full and type aliases
+    /// expanded.
+    #[serde(default)]
+    pub expanded: Option<Expanded>,
 }
 
 /// Serializable, so that a later run can reuse it (see `crate::reuse`).
