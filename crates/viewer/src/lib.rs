@@ -23,6 +23,7 @@ mod js;
 mod keys;
 mod line_notes;
 mod listing;
+mod logos;
 mod map;
 mod nav;
 mod outline;
