@@ -509,7 +509,10 @@ a.ref:hover { text-decoration: underline; }
 .members .mitem { display: flex; align-items: center; gap: 6px; font-family: var(--mono); padding: 1px 0; }
 .members .mitem.private { color: var(--private); }
 .hidden-note { font-size: 12px; color: var(--private); border: 1px dashed var(--border); border-radius: 4px; padding: 3px 8px; }
-.src summary { cursor: pointer; font-size: 12.5px; color: var(--muted); margin: 6px 0 2px; }
+.src summary { cursor: pointer; font-size: 13.5px; margin: 6px 0 2px; }
+.src summary b { font-weight: 600; }
+/* On a `stage` page: the imports an item brings along, after its source. */
+.src-imports { margin-top: 10px; }
 .src pre { margin: 4px 0 0; background: var(--bg-code); border-radius: 4px; overflow-x: auto; padding: 4px 0; }
 .src .ln { display: block; padding: 0 8px 0 4px; white-space: pre; }
 .src .ln::before { content: attr(data-t); display: inline-block; width: 14px; color: var(--muted); }

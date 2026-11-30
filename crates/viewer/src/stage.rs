@@ -632,7 +632,8 @@ mod tests {
         assert!(p.files[0].whole, "{:?}", p.files[0]);
         // Its card shows the import.
         let it = d.item("c::f").unwrap();
-        assert_eq!(d.imports_segs(it).len(), 1);
+        assert_eq!(d.imports_html(it).0, 1);
+        assert!(d.source_html(it, None, false).contains("1 import change"));
     }
 
     #[test]
