@@ -317,6 +317,21 @@ pub struct SigDiff {
     pub notes: Vec<DiffNote>,
 }
 
+/// A change to a file's imports that changed items depend on: it imports
+/// a name that an item starts to use, or drops one that an item stops
+/// using. Staging one of those items without it wouldn't compile.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportChange {
+    /// The changed lines with a little context, starting with an `@` line
+    /// ("old_line new_line").
+    pub lines: Vec<SourceLine>,
+    /// Its removed lines (in the base) and added lines (in the head).
+    pub old: Vec<u32>,
+    pub new: Vec<u32>,
+    /// The items that depend on it, in reading order.
+    pub items: Vec<String>,
+}
+
 /// One line of an item's source: ` `, `+` or `-` and the text.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SourceLine(pub char, pub String);
@@ -1040,6 +1055,11 @@ pub struct ChangedFile {
     pub added_lines: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_lines: Vec<u32>,
+    /// For an analyzed file on a `stage` page: changed imports that
+    /// changed items depend on. They are staged with those items, and
+    /// `hunks` leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<ImportChange>,
     /// The file was too large to diff line by line.
     #[serde(default)]
     pub too_large: bool,
