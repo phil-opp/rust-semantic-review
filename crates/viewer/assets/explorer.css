@@ -141,6 +141,11 @@ code { font-size: .92em; }
 .view { position: absolute; inset: 0; display: none; }
 .view.active { display: block; }
 .page { overflow: auto; padding: 22px 34px 80px; }
+/* On wide screens, the page's content stays at most 1440px wide, centred:
+   wider, code and diff boxes stretch far past their lines and the review
+   buttons at their right edge end up far from the code. Its own text is
+   narrower still (see .docs). */
+.page { padding-inline: max(34px, calc((100% - 1440px) / 2)); }
 
 /* Sidebar */
 .side-h { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 14px 4px; }
