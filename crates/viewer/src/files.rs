@@ -938,7 +938,7 @@ pub fn file_changes(f: &ChangedFile) -> Vec<crate::review::Hunk> {
 
 fn file_card(d: &Data, f: &ChangedFile) -> String {
     format!(
-        r#"<div class="ientry file {}" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span><span class="kind">{}</span>{}{}{}</div><div class="iacts">{}{}</div></div>{}{}</div>"#,
+        r#"<div class="ientry file {}" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span>{}{}{}{}</div><div class="iacts">{}{}</div></div>{}{}</div>"#,
         match f.status {
             Status::Added => "whole whole-added",
             Status::Removed => "whole whole-removed",
@@ -946,7 +946,7 @@ fn file_card(d: &Data, f: &ChangedFile) -> String {
         },
         esc(&f.path),
         esc(&f.path),
-        esc(&f.lang),
+        crate::logos::lang_html(&f.lang),
         badge(f.status),
         f.generated
             .as_deref()
@@ -1093,10 +1093,10 @@ fn file_body(d: &Data, f: &ChangedFile) -> String {
 /// a repository can have many such files, which mostly stay untracked.
 fn loose_row(f: &ChangedFile) -> String {
     format!(
-        r#"<div class="ientry file loose" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span><span class="kind">{}</span></div><div class="iacts">{}<button class="btn" data-loose-show title="Show the file's diff">Diff</button>{}</div></div><details class="loose-body"><summary></summary><div class="lazy-file" data-lazy-file="{}"></div></details></div>"#,
+        r#"<div class="ientry file loose" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span>{}</div><div class="iacts">{}<button class="btn" data-loose-show title="Show the file's diff">Diff</button>{}</div></div><details class="loose-body"><summary></summary><div class="lazy-file" data-lazy-file="{}"></div></details></div>"#,
         esc(&f.path),
         esc(&f.path),
-        esc(&f.lang),
+        crate::logos::lang_html(&f.lang),
         stats(f.added, f.removed),
         crate::review::control_html(&crate::review::file_unit(&f.path)),
         esc(&f.path),
@@ -1638,7 +1638,7 @@ pub fn other_files_html(d: &Data) -> String {
         )
     );
     // Group headings only when there is more than one group and some group
-    // has several files: otherwise each card's kind label says as much.
+    // has several files: otherwise each card's language logo or kind label says as much.
     let groups: BTreeSet<&str> = own.iter().map(|f| file_group(f)).collect();
     let mut last = None;
     for f in &own {
