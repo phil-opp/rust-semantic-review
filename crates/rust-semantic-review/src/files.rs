@@ -468,6 +468,52 @@ pub fn outside_items<'a>(
     (count, out, parts)
 }
 
+/// The longest gap between hunks that a page of a pull request holds, to
+/// show in place. Longer ones link to the file on GitHub.
+const SMALL_GAP: usize = 20;
+
+/// The longest gap a page holds at all: a local page (`stage`, `git`,
+/// `dirs`) has no GitHub to link to, so it holds every gap up to this.
+const LARGE_GAP: usize = 5000;
+
+/// The unchanged lines of `new` (the head version) before each hunk, up to
+/// [`SMALL_GAP`] lines each, or [`LARGE_GAP`] if `all`.
+pub fn gaps(hunks: &[SourceLine], new: &str, all: bool) -> Vec<model::Gap> {
+    let max = if all { LARGE_GAP } else { SMALL_GAP };
+    let lines: Vec<&str> = new
+        .split_inclusive('\n')
+        .map(|l| l.trim_end_matches(['\n', '\r']))
+        .collect();
+    let mut out = Vec::new();
+    // The head line after the previous hunk (1-based).
+    let mut next = 1usize;
+    for l in hunks {
+        match l.0 {
+            '@' => {
+                let start =
+                    l.1.split(' ')
+                        .nth(1)
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .unwrap_or(1);
+                let len = start.saturating_sub(next);
+                if len > 0 && len <= max && start - 1 <= lines.len() {
+                    out.push(model::Gap {
+                        line: next as u32,
+                        lines: lines[next - 1..start - 1]
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect(),
+                    });
+                }
+                next = start;
+            }
+            '-' => {}
+            _ => next += 1,
+        }
+    }
+    out
+}
+
 /// Whether hunk line `i` is within [`CONTEXT`] lines of a change outside
 /// every item, in the same hunk.
 fn near_change(rows: &[(usize, usize, bool)], hunks: &[SourceLine], i: usize) -> bool {
@@ -594,6 +640,24 @@ pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gaps_before_hunks() {
+        let old: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+        let new = old
+            .replace("line 5\n", "five\n")
+            .replace("line 35\n", "35\n");
+        let (h, _, _) = hunks(&old, &new);
+        // Hunks from line 2 to 8 and from 32 to 38.
+        let starts = |g: &[model::Gap]| -> Vec<(u32, usize)> {
+            g.iter().map(|g| (g.line, g.lines.len())).collect()
+        };
+        assert_eq!(starts(&gaps(&h, &new, false)), [(1, 1)]);
+        let all = gaps(&h, &new, true);
+        assert_eq!(starts(&all), [(1, 1), (9, 23)]);
+        assert_eq!(all[1].lines[0], "line 9");
+        assert_eq!(all[1].lines[22], "line 31");
+    }
+
     #[test]
     fn hunks_apart_pairs_lines_as_the_items_do() {
         // A method added to an `impl`, and a function after it.
