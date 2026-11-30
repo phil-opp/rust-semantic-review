@@ -2,6 +2,7 @@
 
 use super::{
     Analyzer, CallSite, LineCol, Ns, Res,
+    aliases::Aliases,
     syntax::{flatten_use, path_segments},
 };
 use model::Ref;
@@ -38,6 +39,12 @@ pub(super) struct Collector<'a> {
     /// Paths outside the analyzed crates, by the position of their last
     /// segment.
     pub(super) ext_sites: BTreeMap<String, LineCol>,
+    /// Write every resolved path out in full and replace local type
+    /// aliases with what they stand for (see [`Aliases`]), instead of
+    /// shortening paths.
+    aliases: Option<&'a Aliases<'a>>,
+    /// An alias was replaced.
+    pub(super) expanded_alias: bool,
 }
 
 impl<'a> Collector<'a> {
@@ -61,7 +68,40 @@ impl<'a> Collector<'a> {
             in_macro: false,
             pos_refs: BTreeMap::new(),
             ext_sites: BTreeMap::new(),
+            aliases: None,
+            expanded_alias: false,
         }
+    }
+
+    /// A collector that writes paths out in full and expands the type
+    /// aliases of `aliases`, for comparing what a signature means rather
+    /// than how it is written.
+    pub(super) fn expanding(
+        an: &'a Analyzer,
+        module: &'a str,
+        self_ty: Option<&'a str>,
+        aliases: &'a Aliases<'a>,
+    ) -> Self {
+        let mut c = Collector::new(an, module, self_ty, false);
+        c.aliases = Some(aliases);
+        c
+    }
+
+    /// What a path in a type stands for if it names one of the expanded
+    /// aliases: the alias's type, with its paths written out in full.
+    fn alias_type(&mut self, path: &syn::Path) -> Option<syn::Type> {
+        let aliases = self.aliases?;
+        if path
+            .segments
+            .iter()
+            .any(|s| !matches!(s.arguments, syn::PathArguments::None))
+        {
+            return None;
+        }
+        let res = self.resolve(&path_segments(path), Some(Ns::Type))?;
+        let ty = aliases.expand(&res.id?)?;
+        self.expanded_alias = true;
+        Some(ty)
     }
 
     pub(super) fn shadow(&mut self, names: impl IntoIterator<Item = String>) {
@@ -122,6 +162,24 @@ impl<'a> Collector<'a> {
             path.leading_colon = None;
             path.segments = path.segments.iter().skip(start).cloned().collect();
         }
+        // Arguments of a segment other than the last would be lost.
+        let inner_args = path
+            .segments
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|s| !s.arguments.is_none());
+        if self.aliases.is_some()
+            && !inner_args
+            && let Ok(mut full) = syn::parse_str::<syn::Path>(&r.path)
+            && let (Some(last), Some(args)) = (
+                full.segments.last_mut(),
+                path.segments.last().map(|s| s.arguments.clone()),
+            )
+        {
+            last.arguments = args;
+            *path = full;
+        }
         let key = segs[start..].join("::");
         match self.refs.get(&key) {
             _ if self.ambiguous.contains(&key) => {}
@@ -168,6 +226,17 @@ impl VisitMut for Collector<'_> {
     fn visit_path_mut(&mut self, path: &mut syn::Path) {
         visit_mut::visit_path_mut(self, path);
         self.handle_path(path, None);
+    }
+
+    fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+        if let syn::Type::Path(tp) = ty
+            && tp.qself.is_none()
+            && let Some(expanded) = self.alias_type(&tp.path)
+        {
+            *ty = expanded;
+            return;
+        }
+        visit_mut::visit_type_mut(self, ty);
     }
 
     fn visit_type_path_mut(&mut self, tp: &mut syn::TypePath) {

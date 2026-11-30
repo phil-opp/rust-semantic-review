@@ -23,21 +23,22 @@ impl Analyzer {
         let pending = std::mem::take(&mut self.pending);
         let reexports = self.reexports();
         let mut items = BTreeMap::new();
-        for p in pending {
+        for p in &pending {
             if items.contains_key(&p.id) {
                 continue;
             }
-            if let Some(item) = self.build_item(&p) {
+            if let Some(item) = self.build_item(p) {
                 items.insert(p.id.clone(), item);
             }
         }
         self.mark_public_api(&mut items, &reexports);
+        self.expand_signatures(&pending, &mut items);
         items
     }
 
     /// Rustdoc-style signature and normalized body of one item. Paths are
     /// resolved (and recorded) by the two collectors along the way.
-    fn render_node(
+    pub(super) fn render_node(
         &self,
         p: &Pending,
         sig_col: &mut Collector,
@@ -606,6 +607,7 @@ impl Analyzer {
             call_sites: body_col.sites,
             ext_sites,
             unsafe_sites: own_unsafe(&p.node),
+            expanded: None,
         })
     }
 }

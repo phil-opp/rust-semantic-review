@@ -487,6 +487,11 @@ pub struct MovedLines {
     /// The block's first line there, as a line number in that version's
     /// file.
     pub other_line: u32,
+    /// The lines are a new type alias for a type that `other`'s signature
+    /// spelled out before and now names through the alias: they were
+    /// extracted from there rather than moved as they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extracted: bool,
 }
 
 /// A name on a line with the same text in both versions that refers to

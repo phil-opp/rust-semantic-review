@@ -91,7 +91,10 @@ pub fn classify(
                 v.compatible(format!("now also public as `{p}`"));
             }
             if b.sig_norm != h.sig_norm {
-                signature(b, h, sig_diff, &mut v);
+                match same_type(b, h) {
+                    Some(reason) => v.compatible(reason),
+                    None => signature(b, h, sig_diff, &mut v),
+                }
             }
         }
         (None, Some(h)) => added(ctx, h, false, &mut v),
@@ -156,6 +159,20 @@ fn trait_item_default(source: &str, kind: Kind) -> Option<bool> {
             .default
             .is_some(),
         _ => return None,
+    })
+}
+
+/// Why a changed signature still means the same, if it does: with every
+/// name written out in full and every type alias replaced by its type, both
+/// versions are the same (see [`crate::analyze::Expanded`]).
+fn same_type(b: &ItemData, h: &ItemData) -> Option<&'static str> {
+    let (Some(old), Some(new)) = (&b.expanded, &h.expanded) else {
+        return None;
+    };
+    (old.sig == new.sig).then_some(if old.via_alias || new.via_alias {
+        "same type, written via a type alias"
+    } else {
+        "same types, only written differently"
     })
 }
 
@@ -636,6 +653,7 @@ mod tests {
             call_sites: Vec::new(),
             ext_sites: Default::default(),
             unsafe_sites: Vec::new(),
+            expanded: None,
         }
     }
 
