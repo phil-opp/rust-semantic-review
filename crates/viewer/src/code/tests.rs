@@ -251,6 +251,44 @@ fn method_links_by_position_only() {
 }
 
 #[test]
+fn undescribed_std_items_link_to_their_docs() {
+    let d = empty();
+    let mut refs = BTreeMap::new();
+    for (name, path) in [("Weak", "alloc::sync::Weak"), ("Op", "c::Op")] {
+        refs.insert(
+            name.to_string(),
+            Ref {
+                id: None,
+                path: path.into(),
+                member: None,
+            },
+        );
+    }
+    let html = code_html(
+        &d,
+        "Weak<Op>",
+        Links::Sig {
+            refs: &refs,
+            at: &[0, 5],
+            base: 0,
+            diff_of: None,
+        },
+    );
+    // The standard library's: a search in its crate's docs.
+    assert!(
+        html.contains(
+            r#"<a class="ref ext " data-path="alloc::sync::Weak" href="https://doc.rust-lang.org/stable/alloc/?search=alloc::sync::Weak" target="_blank" rel="noopener" title="">Weak</a>"#
+        ),
+        "{html}"
+    );
+    // Others: no link.
+    assert!(
+        html.contains(r#"<span class="ref ext " data-path="c::Op" title="">Op</span>"#),
+        "{html}"
+    );
+}
+
+#[test]
 fn signature_links_only_at_recorded_offsets() {
     let d = empty();
     let mut refs = BTreeMap::new();

@@ -48,6 +48,19 @@ const KEYWORDS: &[&str] = &[
     "macro_rules",
 ];
 
+/// For an item of the standard library that the page doesn't describe:
+/// a search for its path in the stable documentation of its crate, which
+/// finds the item without knowing its kind (its page's name).
+pub fn std_docs_url(path: &str) -> Option<String> {
+    let (krate, rest) = path.split_once("::")?;
+    let std = matches!(krate, "std" | "core" | "alloc" | "proc_macro" | "test");
+    let plain = path
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == ':');
+    (std && !rest.is_empty() && plain)
+        .then(|| format!("https://doc.rust-lang.org/stable/{krate}/?search={path}"))
+}
+
 /// A link (or, for names outside the analyzed crates, a hover target).
 ///
 /// Hovering it shows a hover card, so the empty `title` keeps the browser
@@ -69,6 +82,13 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
                 .as_ref()
                 .map_or(String::new(), |m| format!(r#" data-member="{}""#, esc(m))),
             crate::nav::item_href(&item.info.id),
+            esc(text)
+        )
+    } else if let Some(url) = std_docs_url(&r.path) {
+        format!(
+            r#"<a class="ref ext {extra}" data-path="{}" href="{}" target="_blank" rel="noopener" title="">{}</a>"#,
+            esc(&r.path),
+            esc(&url),
             esc(text)
         )
     } else {
