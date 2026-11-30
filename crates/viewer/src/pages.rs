@@ -446,24 +446,30 @@ fn item_with_members(
 /// Everything below an item row's heading: unsafe code, SemVer reasons,
 /// impact, signature, docs and the diff of its source.
 pub fn row_body(d: &Data, it: &Item, scope: &str) -> String {
-    // What changed in the body, expandable to the diff; the whole source
-    // of new and removed items, and of items with review threads.
-    let src = if it.changes.body
-        || it.changes.cosmetic
-        || matches!(it.status, Status::Added | Status::Removed)
-        || !d.item_threads(&it.info.id).is_empty()
-    {
-        d.source_seg(it, None, false, &Default::default())
-    } else {
-        None
-    };
     format!(
         "{}{}{}{}",
         crate::unsafety::lines_html(&it.unsafe_code),
         d.api_reasons_html(it),
         crate::impact::line_html(d, it),
-        d.item_body_html(it, scope, false, src)
+        d.item_body_html(it, scope, false, row_source(d, it))
     )
+}
+
+/// An item row's source section: what changed in the body or the
+/// definition, expandable to the diff; the whole source of new and
+/// removed items, and of items with review threads. A changed type's
+/// signature diff shows its new definition, but only the source has its
+/// lines, with their numbers, comments and attributes, and the hunk
+/// reviews and line comments on them.
+pub fn row_source(d: &Data, it: &Item) -> Option<crate::code::Seg> {
+    let shown = it.changes.body
+        || it.changes.signature
+        || it.changes.cosmetic
+        || matches!(it.status, Status::Added | Status::Removed)
+        || !d.item_threads(&it.info.id).is_empty();
+    shown
+        .then(|| d.source_seg(it, None, false, &Default::default()))
+        .flatten()
 }
 
 /// A trait impl of a listed type, as one line.
