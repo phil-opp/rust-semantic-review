@@ -8,7 +8,7 @@
 //! comments such as `/* private fields */`) is taken from the new
 //! signature as is, using the byte ranges of the parsed nodes.
 
-use model::{DiffNote, DiffSpan, Kind, PieceChange, Ref, SigDiff};
+use model::{DiffNote, DiffSpan, Kind, NoteReplace, PieceChange, Ref, SigDiff};
 use proc_macro2::Span;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -530,6 +530,7 @@ impl Cx<'_> {
             change: None,
             old_member: None,
             old_docs: None,
+            replaced: None,
         });
     }
 
@@ -683,8 +684,10 @@ impl Cx<'_> {
                     }
                     let (spans, groups, change) = self.piece(old, new, op, np);
                     let text = match change {
-                        TypeChange::Wrapped(w) => Some(format!("{what} wrapped in `{w}`")),
-                        TypeChange::Unwrapped(w) => Some(format!("{what} unwrapped from `{w}`")),
+                        TypeChange::Wrapped(w) => Some((format!("{what} wrapped in `{w}`"), None)),
+                        TypeChange::Unwrapped(w) => {
+                            Some((format!("{what} unwrapped from `{w}`"), None))
+                        }
                         TypeChange::Changed | TypeChange::Same => {
                             let (a, b) = match (op.ty, np.ty) {
                                 (Some(ot), Some(nt))
@@ -696,12 +699,23 @@ impl Cx<'_> {
                             };
                             // Equal text: described by the retarget notes.
                             (a != b).then(|| {
-                                format!("{what}: {} → {}", code(a, n.strip), code(b, n.strip))
+                                let replaced = NoteReplace {
+                                    subject: what.clone(),
+                                    old: collapsed(a, n.strip),
+                                    new: collapsed(b, n.strip),
+                                };
+                                (
+                                    format!("{what}: {} → {}", code(a, n.strip), code(b, n.strip)),
+                                    Some(replaced),
+                                )
                             })
                         }
                     };
-                    if let Some(text) = text {
+                    if let Some((text, replaced)) = text {
                         self.note(text, groups.clone());
+                        if let Some(n) = self.notes.last_mut() {
+                            n.replaced = replaced;
+                        }
                     }
                     for r in std::mem::take(&mut self.retargets) {
                         self.note(format!("{what}: {r}"), groups.clone());
@@ -780,15 +794,25 @@ impl Cx<'_> {
                         piece_code(otext, o.strip),
                         piece_code(ntext, n.strip)
                     );
+                    let subject = match &self.variant {
+                        Some(v) => format!("variant `{v}`: {label}"),
+                        None => label.to_string(),
+                    };
                     let text = match &self.variant {
                         Some(v) => format!("variant `{v}`: {text}"),
                         None => text,
+                    };
+                    let replaced = NoteReplace {
+                        subject,
+                        old: collapsed(without_attrs(otext), o.strip),
+                        new: collapsed(without_attrs(ntext), n.strip),
                     };
                     let old_member = self.member.take();
                     let n = &mut self.notes[note];
                     n.text = text;
                     n.groups = vec![g, added_g];
                     n.change = Some(PieceChange::Replaced);
+                    n.replaced = Some(replaced);
                     n.old_member = old_member;
                 }
                 None => {
@@ -1232,15 +1256,21 @@ fn without_attrs(text: &str) -> &str {
     rest
 }
 
-/// Code for a note: whitespace collapsed, trailing comma dropped.
-fn code(text: &str, strip: &str) -> String {
+/// Code for a note in full: whitespace collapsed, trailing comma and
+/// `strip` dropped.
+fn collapsed(text: &str, strip: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let t = collapsed.trim_end_matches(',');
-    let t = t.strip_prefix(strip).unwrap_or(t);
+    t.strip_prefix(strip).unwrap_or(t).to_string()
+}
+
+/// Code for a note: [`collapsed`], shortened, in backticks.
+fn code(text: &str, strip: &str) -> String {
+    let t = collapsed(text, strip);
     let t = if t.chars().count() > 80 {
         format!("{}…", t.chars().take(79).collect::<String>())
     } else {
-        t.to_string()
+        t
     };
     format!("`{t}`")
 }
@@ -1482,6 +1512,14 @@ mod tests {
         assert_eq!(n.change, Some(PieceChange::Replaced));
         assert_eq!(n.member.as_deref(), Some("Cancel.orders"));
         assert_eq!(n.old_member.as_deref(), Some("Cancel.ids"));
+        assert_eq!(
+            n.replaced,
+            Some(NoteReplace {
+                subject: "variant `Cancel`: field".into(),
+                old: "ids: Vec<String>".into(),
+                new: "orders: Vec<Order>".into(),
+            })
+        );
         // It highlights both the removed and the added lines.
         let mut groups: Vec<u32> = d
             .spans

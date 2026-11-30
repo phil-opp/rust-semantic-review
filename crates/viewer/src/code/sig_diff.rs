@@ -253,7 +253,24 @@ pub fn structured_diff_html(
                     r#" class="nc-{}""#,
                     change_name(c)
                 )),
-                change_note_html(&n.text, n.change),
+                match &n.replaced {
+                    // `old` → `new` as one diff: shorter than both in full.
+                    Some(r) => {
+                        let diff = format!(
+                            r#"<code class="sig-diff note-tdiff">{}</code>"#,
+                            sig_diff_html(d, &r.old, &r.new, &BTreeMap::new(), &[], "")
+                        );
+                        match n.change {
+                            Some(PieceChange::Replaced) => format!(
+                                r#"{}{} <span class="nc-word">replaced</span>: {diff}"#,
+                                change_sign_html(PieceChange::Replaced),
+                                note_html(&r.subject),
+                            ),
+                            _ => format!("{}: {diff}", note_html(&r.subject)),
+                        }
+                    }
+                    None => change_note_html(&n.text, n.change),
+                },
             )
         })
         .collect();
@@ -268,6 +285,20 @@ fn change_name(c: PieceChange) -> &'static str {
     }
 }
 
+/// The `+`, `−` or `±` in front of a note about an added, removed or
+/// replaced piece.
+fn change_sign_html(c: PieceChange) -> String {
+    let sign = match c {
+        PieceChange::Added => "+",
+        PieceChange::Removed => "−",
+        PieceChange::Replaced => "±",
+    };
+    format!(
+        r#"<span class="nc-sign" title="{}">{sign}</span>"#,
+        change_name(c)
+    )
+}
+
 /// The text of a note about an added, removed or replaced piece: a `+`,
 /// `−` or `±` in front, as in a diff's gutter, and the word that says what
 /// happened in the same color.
@@ -275,13 +306,12 @@ fn change_note_html(text: &str, change: Option<PieceChange>) -> String {
     let Some(c) = change else {
         return note_html(text);
     };
-    let (sign, word) = match c {
-        PieceChange::Added => ("+", " added"),
-        PieceChange::Removed => ("−", " removed"),
-        PieceChange::Replaced => ("±", " replaced by "),
+    let word = match c {
+        PieceChange::Added => " added",
+        PieceChange::Removed => " removed",
+        PieceChange::Replaced => " replaced by ",
     };
-    let name = change_name(c);
-    let sign = format!(r#"<span class="nc-sign" title="{name}">{sign}</span>"#);
+    let sign = change_sign_html(c);
     match text.rfind(word) {
         Some(i) => format!(
             r#"{sign}{}<span class="nc-word">{}</span>{}"#,
@@ -293,41 +323,21 @@ fn change_note_html(text: &str, change: Option<PieceChange>) -> String {
     }
 }
 
-/// A field's or variant's doc comment under its note: the first paragraph,
-/// and the rest behind an expander.
-fn member_docs_html(d: &Data, docs: &str) -> String {
-    let (first, rest) = split_first_paragraph(docs);
-    let more = if rest.is_empty() {
-        String::new()
-    } else {
-        format!(
-            r#"<details class="note-more"><summary>More</summary>{}</details>"#,
-            crate::code::docs_html(d, rest, &BTreeMap::new())
-        )
-    };
-    format!(
-        r#"<div class="docs note-docs">{}{more}</div>"#,
-        crate::code::docs_html(d, first, &BTreeMap::new())
-    )
-}
+/// Doc comments with more lines than this (or longer than
+/// [`LONG_DOCS_CHARS`]) are shown folded under their note: their start,
+/// fading out, and a toggle that shows the rest.
+const LONG_DOCS_LINES: usize = 15;
+const LONG_DOCS_CHARS: usize = 1000;
 
-/// Markdown split after its first paragraph (at the first blank line
-/// outside a code block): the paragraph, and the rest (possibly empty).
-pub fn split_first_paragraph(md: &str) -> (&str, &str) {
-    let mut fence = false;
-    let mut seen_text = false;
-    let mut at = 0;
-    for line in md.split_inclusive('\n') {
-        let t = line.trim();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = !fence;
-        }
-        if t.is_empty() && !fence && seen_text {
-            let rest = md[at..].trim();
-            return (md[..at].trim_end(), rest);
-        }
-        seen_text |= !t.is_empty();
-        at += line.len();
+/// A field's or variant's doc comment under its note, in full unless it is
+/// long.
+fn member_docs_html(d: &Data, docs: &str) -> String {
+    let html = crate::code::docs_html(d, docs, &BTreeMap::new());
+    if docs.lines().count() > LONG_DOCS_LINES || docs.chars().count() > LONG_DOCS_CHARS {
+        format!(
+            r#"<div class="docs note-docs folded">{html}</div><details class="note-unfold"><summary></summary></details>"#
+        )
+    } else {
+        format!(r#"<div class="docs note-docs">{html}</div>"#)
     }
-    (md.trim_end(), "")
 }

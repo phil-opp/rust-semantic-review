@@ -315,6 +315,19 @@ pub struct DiffNote {
     pub old_member: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_docs: Option<String>,
+    /// For a note "subject: `old` → `new`": the subject and both texts
+    /// (whitespace collapsed, not shortened), so that the viewer can show
+    /// them as one diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<NoteReplace>,
+}
+
+/// See [`DiffNote::replaced`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct NoteReplace {
+    pub subject: String,
+    pub old: String,
+    pub new: String,
 }
 
 /// See [`DiffNote::change`]. A piece that was removed and another one
