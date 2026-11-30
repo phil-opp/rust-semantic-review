@@ -763,8 +763,10 @@ impl Data {
     /// when there is nothing to add to the title.
     pub fn compared_html(&self) -> String {
         let meta = &self.out.meta;
-        if let Some(stage) = &meta.stage {
-            return stage_links(stage);
+        // A `stage` page's title says what it compares, and the header
+        // switches between its two pages (see `stage_switch_html`).
+        if meta.stage.is_some() {
+            return String::new();
         }
         let Some(pr) = &meta.pr else {
             if meta.title.contains(&meta.base) {
@@ -1769,7 +1771,16 @@ impl Data {
             };
             format!(
                 r#"<pre class="sig">{}</pre>{note}"#,
-                code_html(self, new, Links::Sig { refs, at, base: 0 })
+                code_html(
+                    self,
+                    new,
+                    Links::Sig {
+                        refs,
+                        at,
+                        base: 0,
+                        diff_of: None,
+                    }
+                )
             )
         };
         if !it.changes.signature {
@@ -1789,7 +1800,7 @@ impl Data {
                     .iter()
                     .any(|s| !matches!(s, model::DiffSpan::Same { .. })) =>
             {
-                crate::code::structured_diff_html(self, diff, refs, at)
+                crate::code::structured_diff_html(self, diff, refs, at, &it.info.id)
             }
             Some(_) if public_view && has_public => plain(
                 "Only private parts of the definition changed; expand the full definition below.",
@@ -1810,7 +1821,7 @@ impl Data {
                     } else {
                         format!(
                             r#"<div class="sig-block"><pre class="sig sig-diff">{}</pre></div>"#,
-                            sig_diff_html(self, old, new, refs, at)
+                            sig_diff_html(self, old, new, refs, at, &it.info.id)
                         )
                     }
                 }
@@ -1938,20 +1949,35 @@ pub fn changed(it: &Item) -> bool {
     it.status != Status::Unchanged && crate::commit_filter::item_in(&it.info.id)
 }
 
-/// The links between the two pages of `rust-semantic-review stage`: the
-/// unstaged changes and the staged ones, the current one in bold.
-fn stage_links(stage: &model::StageMeta) -> String {
-    let link = |name: &str, here: bool| match (&stage.other, here) {
-        (_, true) => format!("<b>{name}</b>"),
-        (Some(file), false) => format!(r#"<a href="{}">{name}</a>"#, esc(file)),
+/// The switch between the two pages of `rust-semantic-review stage`, in
+/// the header: the unstaged changes and the staged ones, the current one
+/// pressed. It switches the whole page, so it shows in every view. Empty
+/// on other pages.
+pub fn stage_switch_html(d: &Data) -> String {
+    let Some(stage) = &d.out.meta.stage else {
+        return String::new();
+    };
+    let button = |name: &str, here: bool| match (&stage.other, here) {
+        (_, true) => format!(r#"<button class="on" aria-pressed="true">{name}</button>"#),
+        (Some(file), false) => format!(
+            r#"<button data-stage-page="{}" title="Open the page of the {} changes, in the same view">{name}</button>"#,
+            esc(file),
+            name.to_lowercase()
+        ),
+        // Nothing is staged (or left to stage), so there is no such page.
         (None, false) => format!(
-            r#"<span class="dim" title="Nothing is staged, or nothing is left to stage">{name}</span>"#
+            r#"<button disabled title="{}: no page of them. Make the pages again with rust-semantic-review stage once there are.">{name} (none)</button>"#,
+            if stage.staged {
+                "Nothing is left to stage"
+            } else {
+                "Nothing is staged"
+            }
         ),
     };
     format!(
-        r#"<div class="pm-revs"><span class="pm-k">pages</span><span class="pm-v">{} · {}</span></div>"#,
-        link("Unstaged changes", !stage.staged),
-        link("Staged changes", stage.staged)
+        r#"<div class="seg" role="group" aria-label="Changes">{}{}</div>"#,
+        button("Unstaged", !stage.staged),
+        button("Staged", stage.staged)
     )
 }
 
@@ -1960,6 +1986,35 @@ mod tests {
     use super::*;
     use model::PrMeta;
 
+    #[test]
+    fn stage_pages_switch_in_the_header() {
+        let mut out = data(PrMeta::default()).out;
+        out.meta.pr = None;
+        let mut stage = model::StageMeta {
+            other: Some("review-staged.html".into()),
+            ..Default::default()
+        };
+        out.meta.stage = Some(stage.clone());
+        let d = Data::new(out.clone());
+        assert_eq!(d.compared_html(), "");
+        let html = stage_switch_html(&d);
+        assert!(
+            html.contains(r#"<button class="on" aria-pressed="true">Unstaged</button>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"data-stage-page="review-staged.html""#),
+            "{html}"
+        );
+        // Nothing staged: no other page.
+        stage.other = None;
+        out.meta.stage = Some(stage);
+        let html = stage_switch_html(&Data::new(out.clone()));
+        assert!(html.contains("disabled"), "{html}");
+        assert!(html.contains("Staged (none)"), "{html}");
+        out.meta.stage = None;
+        assert_eq!(stage_switch_html(&Data::new(out)), "");
+    }
     fn data(pr: PrMeta) -> Data {
         Data::new(Output {
             meta: model::Meta {

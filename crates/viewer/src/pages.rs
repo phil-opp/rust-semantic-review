@@ -468,6 +468,7 @@ pub fn impl_line(d: &Data, m: &Item, badge: bool) -> String {
             refs: &m.info.sig_refs,
             at: &m.info.sig_links,
             base: 0,
+            diff_of: None,
         },
     );
     format!(
