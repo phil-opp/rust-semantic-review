@@ -49,6 +49,10 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// A link (or, for names outside the analyzed crates, a hover target).
+///
+/// Hovering it shows a hover card, so the empty `title` keeps the browser
+/// from also showing the tooltip of an enclosing element (such as
+/// "signature changed" on a signature) on top of that card.
 pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     let item = match r.id.as_deref() {
         Some(id) => d.item(id),
@@ -57,7 +61,7 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     };
     if let Some(item) = item {
         format!(
-            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}"{}>{}</a>"#,
+            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}" title=""{}>{}</a>"#,
             esc(&item.info.id),
             item.info.kind.css(),
             esc(&r.path),
@@ -66,7 +70,7 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
         )
     } else {
         format!(
-            r#"<span class="ref ext {extra}" data-path="{}">{}</span>"#,
+            r#"<span class="ref ext {extra}" data-path="{}" title="">{}</span>"#,
             esc(&r.path),
             esc(text)
         )

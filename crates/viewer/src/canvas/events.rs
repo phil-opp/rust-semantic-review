@@ -737,6 +737,11 @@ pub fn on_details_toggle(app: &mut App, el: &Element) {
 /// them across re-renders.
 pub fn on_unfold(app: &mut App, button: &Element) {
     let Some(code) = dom::closest(button, ".src-code") else {
+        // A gap of a diff without line comments: only the lines to show.
+        if let Some(fold) = button.next_element_sibling() {
+            let _ = fold.remove_attribute("hidden");
+        }
+        button.remove();
         return;
     };
     let folds = if button.has_attribute("data-unfold-all") {
