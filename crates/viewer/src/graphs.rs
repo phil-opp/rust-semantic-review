@@ -169,6 +169,25 @@ fn callees_in_order(d: &Data, it: &Item) -> Vec<String> {
         .collect()
 }
 
+/// What item `it` names on its added lines, so that a graph lists what
+/// the diff shows first. Nothing for a new item, all of whose lines are
+/// added.
+fn called_on_changed_lines(it: &Item) -> HashSet<&str> {
+    if it.status != Status::Changed {
+        return HashSet::new();
+    }
+    let (_, added) = crate::files::changed_lines(&it.source);
+    let added: HashSet<usize> = added.into_iter().collect();
+    it.info
+        .source_refs
+        .iter()
+        .filter_map(|(pos, r)| {
+            let line: usize = pos.split_once(':')?.0.parse().ok()?;
+            added.contains(&line).then_some(r.id.as_deref()?)
+        })
+        .collect()
+}
+
 /// Groups the PR's changed functions into call graphs.
 pub fn graphs(d: &Data) -> Graphs {
     let nodes: BTreeSet<&str> = d
@@ -485,14 +504,23 @@ fn build(d: &Data, roots: &[&str], kids: &HashMap<&str, BTreeMap<&str, Option<&s
         });
         let Some(next) = kids.get(id) else { return };
         let Some(it) = d.item(id) else { return };
-        // In the order the function calls them (or the item in between).
+        // Those it calls on its changed lines first, as its diff shows
+        // them, then the rest; each in the order the function calls them
+        // (or the item in between).
         let order: HashMap<String, usize> = callees_in_order(d, it)
             .into_iter()
             .enumerate()
             .map(|(i, c)| (c, i))
             .collect();
+        let new = called_on_changed_lines(it);
         let mut next: Vec<(&str, Option<&str>)> = next.iter().map(|(k, v)| (*k, *v)).collect();
-        next.sort_by_key(|(k, via)| order.get(via.unwrap_or(k)).copied().unwrap_or(usize::MAX));
+        next.sort_by_key(|(k, via)| {
+            let c = via.unwrap_or(k);
+            (
+                !new.contains(c),
+                order.get(c).copied().unwrap_or(usize::MAX),
+            )
+        });
         for (k, v) in next {
             visit(d, kids, k, depth + 1, v, seen, rows);
         }
@@ -1114,6 +1142,43 @@ mod tests {
             .iter()
             .map(|g| g.roots.iter().map(String::as_str).collect())
             .collect()
+    }
+
+    #[test]
+    fn calls_on_changed_lines_come_first() {
+        use Status::*;
+        // `run` calls `old` on an unchanged line and `new` on an added one,
+        // below it; `old` calls `deep`.
+        let mut run = f("c::run", Changed, &["c::old", "c::new"]);
+        for (pos, to) in [("11:4", "c::old"), ("13:4", "c::new")] {
+            run.1.info.source_refs.insert(
+                pos.into(),
+                model::Ref {
+                    id: Some(to.into()),
+                    path: to.into(),
+                },
+            );
+        }
+        run.1.source = [
+            ('@', "10 10"),
+            (' ', "fn run() {"),
+            (' ', "    old();"),
+            (' ', "    // keep"),
+            ('+', "    new();"),
+            (' ', "}"),
+        ]
+        .into_iter()
+        .map(|(t, l)| model::SourceLine(t, l.into()))
+        .collect();
+        let d = data(vec![
+            run,
+            f("c::old", Changed, &["c::deep"]),
+            f("c::deep", Changed, &[]),
+            f("c::new", Added, &[]),
+        ]);
+        let gs = graphs(&d);
+        let rows: Vec<&str> = gs.graphs[0].rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(rows, vec!["c::run", "c::new", "c::old", "c::deep"]);
     }
 
     #[test]
