@@ -93,6 +93,7 @@ fn signature_diff() {
         "pub fn calc(input: &str, env: &Env) -> Result<f64>",
         &BTreeMap::new(),
         &[],
+        "c::calc",
     );
     assert!(
         html.contains(r#"<ins class="sd" data-g="2">, env: &amp;Env</ins>"#),
@@ -101,7 +102,14 @@ fn signature_diff() {
     // Unchanged text is not marked.
     assert!(html.starts_with(r#"<span class="kw">pub</span>"#), "{html}");
     // Both halves of a replacement share a group, for linked hover.
-    let replaced = sig_diff_html(&d, "fn f(x: u8)", "fn f(x: u16)", &BTreeMap::new(), &[]);
+    let replaced = sig_diff_html(
+        &d,
+        "fn f(x: u8)",
+        "fn f(x: u16)",
+        &BTreeMap::new(),
+        &[],
+        "c::f",
+    );
     assert!(
         replaced
             .contains(r#"<del class="sd" data-g="2">u8</del><ins class="sd" data-g="2">u16</ins>"#),
@@ -147,7 +155,7 @@ fn structured_signature_diff() {
             docs: None,
         }],
     };
-    let html = structured_diff_html(&d, &diff, &BTreeMap::new(), &[]);
+    let html = structured_diff_html(&d, &diff, &BTreeMap::new(), &[], "c::E");
     assert!(html.contains(r#"<span class="wrap" data-g="2""#), "{html}");
     assert!(
         html.contains(r#"<ins class="edge">Option&lt;</ins>u8<ins class="edge">&gt;</ins>"#),
@@ -207,6 +215,7 @@ fn signature_links_only_at_recorded_offsets() {
             refs: &refs,
             at: &[3],
             base: 0,
+            diff_of: None,
         },
     );
     assert_eq!(
@@ -1297,5 +1306,92 @@ fn long_names_get_line_break_opportunities() {
     assert_eq!(
         esc_name("<Arc<T> as Log>::log"),
         "&lt;Arc&lt;T&gt; as Log&gt;::<wbr>log"
+    );
+}
+
+#[test]
+fn signature_diffs_tag_new_items() {
+    use model::{Item, Kind, Status};
+    let item = |id: &str, kind: Kind, status: Status| Item {
+        status,
+        info: model::ItemInfo {
+            id: id.into(),
+            kind,
+            name: id.rsplit("::").next().unwrap().into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut out = empty().out;
+    out.items.insert(
+        "c::Order".into(),
+        item("c::Order", Kind::Struct, Status::Added),
+    );
+    out.items.insert(
+        "c::Shop".into(),
+        item("c::Shop", Kind::Struct, Status::Changed),
+    );
+    let d = Data::new(out);
+    let mut refs = BTreeMap::new();
+    refs.insert(
+        "Order".to_string(),
+        Ref {
+            id: Some("c::Order".into()),
+            path: "c::Order".into(),
+        },
+    );
+    let new = "pub struct Shop {\n    orders: Vec<Order>,\n}";
+    let at = [new.find("Order").unwrap() as u32];
+    let diff = SigDiff {
+        spans: vec![
+            DiffSpan::Same {
+                text: "pub struct Shop {\n".into(),
+            },
+            DiffSpan::Removed {
+                text: "    ids: Vec<u32>,\n".into(),
+                g: 1,
+            },
+            DiffSpan::Same {
+                text: "    ".into(),
+            },
+            DiffSpan::Added {
+                text: "orders: Vec<Order>,".into(),
+                g: 2,
+            },
+            DiffSpan::Same { text: "\n}".into() },
+        ],
+        notes: Vec::new(),
+    };
+    let html = structured_diff_html(&d, &diff, &refs, &at, "c::Shop");
+    assert!(
+        html.contains(r#"<a class="ref new" data-id="c::Order""#),
+        "{html}"
+    );
+    let html = sig_diff_html(
+        &d,
+        "pub struct Shop {\n    ids: Vec<u32>,\n}",
+        new,
+        &refs,
+        &at,
+        "c::Shop",
+    );
+    assert!(
+        html.contains(r#"<a class="ref new" data-id="c::Order""#),
+        "{html}"
+    );
+    // A plain signature is not tagged.
+    let html = code_html(
+        &d,
+        new,
+        Links::Sig {
+            refs: &refs,
+            at: &at,
+            base: 0,
+            diff_of: None,
+        },
+    );
+    assert!(
+        html.contains(r#"<a class="ref " data-id="c::Order""#),
+        "{html}"
     );
 }

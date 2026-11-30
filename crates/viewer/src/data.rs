@@ -1769,7 +1769,16 @@ impl Data {
             };
             format!(
                 r#"<pre class="sig">{}</pre>{note}"#,
-                code_html(self, new, Links::Sig { refs, at, base: 0 })
+                code_html(
+                    self,
+                    new,
+                    Links::Sig {
+                        refs,
+                        at,
+                        base: 0,
+                        diff_of: None,
+                    }
+                )
             )
         };
         if !it.changes.signature {
@@ -1789,7 +1798,7 @@ impl Data {
                     .iter()
                     .any(|s| !matches!(s, model::DiffSpan::Same { .. })) =>
             {
-                crate::code::structured_diff_html(self, diff, refs, at)
+                crate::code::structured_diff_html(self, diff, refs, at, &it.info.id)
             }
             Some(_) if public_view && has_public => plain(
                 "Only private parts of the definition changed; expand the full definition below.",
@@ -1810,7 +1819,7 @@ impl Data {
                     } else {
                         format!(
                             r#"<div class="sig-block"><pre class="sig sig-diff">{}</pre></div>"#,
-                            sig_diff_html(self, old, new, refs, at)
+                            sig_diff_html(self, old, new, refs, at, &it.info.id)
                         )
                     }
                 }

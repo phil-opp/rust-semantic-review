@@ -358,7 +358,7 @@ fn parts_html(d: &Data, path: &str, list: &[PartChange], lang: &str) -> String {
             let sig = match &c.old_sig {
                 Some(old) if code => format!(
                     r#"<pre class="sig sig-diff">{}</pre>"#,
-                    sig_diff_html(d, old, &c.sig, &no_refs, &[])
+                    sig_diff_html(d, old, &c.sig, &no_refs, &[], "")
                 ),
                 Some(old) => format!(
                     r#"<pre class="sig"><del>{}</del>
