@@ -776,12 +776,30 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             }
         ),
     };
-    let graphs: String = gs
-        .graphs
+    // Graphs of a single function come last (largest first) and are
+    // listed together in one card, as one row each, when there are
+    // several of them.
+    let singles = gs.graphs.iter().filter(|g| g.rows.len() == 1).count();
+    let first_single = if singles >= 2 {
+        gs.graphs.len() - singles
+    } else {
+        gs.graphs.len()
+    };
+    let mut graphs: String = gs.graphs[..first_single]
         .iter()
         .enumerate()
         .map(|(i, g)| graph_html(d, i, g, false))
         .collect();
+    if first_single < gs.graphs.len() {
+        let rows: String = gs.graphs[first_single..]
+            .iter()
+            .enumerate()
+            .map(|(k, g)| graph_html(d, first_single + k, g, false))
+            .collect();
+        graphs.push_str(&format!(
+            r#"<div class="cg-singles"><div class="cg-singles-h"><span class="cg-title">Single functions</span> <span class="dim">{singles} graphs of one changed function each</span></div>{rows}</div>"#
+        ));
+    }
     let extra = |label: &str, ids: &[String], what: &str| {
         if ids.is_empty() {
             return String::new();

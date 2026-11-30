@@ -1232,6 +1232,24 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    labeled on the left (stacked on a phone). */
 .irow.cgraph { padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--border) 55%, transparent); border-radius: 8px; }
 .irow.cgraph + .irow.cgraph { margin-top: 20px; }
+.cg-singles { margin-top: 20px; padding: 12px 14px 2px; border: 1px solid color-mix(in srgb, var(--border) 55%, transparent); border-radius: 8px; }
+.cg-singles + .irow.cgraph { margin-top: 20px; }
+.cg-singles-h { margin-bottom: 4px; }
+.cg-singles-h .cg-title { font: 600 15px var(--sans); }
+/* A graph of one function, as a row of the "Single functions" card: its
+   name, review state and buttons on one line, its parts below. */
+.cg-singles > .irow.cgraph { grid-template-columns: auto 1fr auto; align-items: center; margin: 0; padding: 8px 0;
+  border: none; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); border-radius: 0; }
+.cg-singles > .irow.cgraph + .irow.cgraph { margin-top: 0; }
+.cg-singles > .irow.cgraph > .ihead { grid-column: 1; grid-row: 1; }
+.cg-singles > .irow.cgraph > .cg-sub { grid-column: 2; grid-row: 1; }
+.cg-singles > .irow.cgraph > .iacts { grid-column: 3; grid-row: 1; }
+.cg-singles > .irow.cgraph > .cg-facts { grid-column: 1 / -1; grid-row: 2; margin-top: 0; }
+.cg-singles > .irow.cgraph .cg-roots code { font-size: 14px; }
+@media (max-width: 760px) {
+  .cg-singles > .irow.cgraph { grid-template-columns: 1fr; }
+  .cg-singles > .irow.cgraph > * { grid-column: 1 !important; grid-row: auto !important; }
+}
 .cgraph .cg-roots { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
 /* A graph of one function: its link as the heading, in the text color. */
 .cgraph .cg-roots a.ref { color: inherit; }
