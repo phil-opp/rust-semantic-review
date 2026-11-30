@@ -181,6 +181,7 @@ pub fn start() {
     review::load(&app.d);
     let title = app.d.header_html();
     dom::set_html("pr-title", &title);
+    dom::set_html("stage-switch", &data::stage_switch_html(&app.d));
     dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
@@ -787,6 +788,15 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
             Some(row) => jump_to_row(app, id, &row),
             None => show_on_module_page(app, &id),
         }
+        return;
+    }
+    if let Some(b) = dom::closest(el, "[data-stage-page]") {
+        // The other page of `stage`, in the same view (not at the same
+        // item or file, which it may not have).
+        let file = dom::data(&b, "stage-page").unwrap_or_default();
+        let hash = dom::window().location().hash().unwrap_or_default();
+        let view: String = hash.split('/').take(2).collect::<Vec<_>>().join("/");
+        let _ = dom::window().location().set_href(&format!("{file}{view}"));
         return;
     }
     if let Some(b) = dom::closest(el, "[data-loose-show]") {

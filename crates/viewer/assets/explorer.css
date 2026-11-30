@@ -101,6 +101,10 @@ code { font-size: .92em; }
 .top-row.sub { height: 39px; border-top: 1px solid var(--border); gap: 14px; }
 #settings-btn { white-space: nowrap; }
 .brand { font-weight: 700; white-space: nowrap; }
+#stage-switch { flex: none; }
+#stage-switch:empty { display: none; }
+#stage-switch button.on { cursor: default; }
+#stage-switch button:disabled { color: var(--muted); border-style: dashed; cursor: not-allowed; opacity: 1; }
 #pr-title { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; line-height: 1.25; }
 #pr-title > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #pr-title .hd-main { font-size: 15px; color: var(--muted); }
