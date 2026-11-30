@@ -1222,6 +1222,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi-acts { display: flex; gap: 4px; }
 /* "↳ called by f" on top of a function's card. */
 .cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
+/* Reached from the same public items as the graph's band says. */
+.ientry.reach-above > .irow:not(.member) .impact { display: none; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }
 @media (max-width: 760px) {
   .cgi { --cgi-pad: 6px; }
