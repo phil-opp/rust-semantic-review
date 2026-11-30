@@ -712,15 +712,15 @@ impl Workspace {
                 }
             }
         };
-        let model_changed = changes.iter().any(|(rel, new, existed)| {
-            model_input(rel) || (new.is_some() != *existed && target_file(rel))
-        });
+        let model_changed = changes
+            .iter()
+            .any(|c| model_input(&c.rel) || (c.new.is_some() != c.existed && target_file(&c.rel)));
         if model_changed {
             return Ok(false);
         }
-        for (rel, contents, _) in changes.into_iter().filter(|(rel, ..)| rel.ends_with(".rs")) {
-            let path = vfs_path(&self.vfs_root.join(&rel)).context("a path is not UTF-8")?;
-            self.vfs.set_file_contents(path, contents);
+        for c in changes.into_iter().filter(|c| c.rel.ends_with(".rs")) {
+            let path = vfs_path(&self.vfs_root.join(&c.rel)).context("a path is not UTF-8")?;
+            self.vfs.set_file_contents(path, c.new);
         }
         let mut change = ChangeWithProcMacros::default();
         let mut created_or_deleted = false;
@@ -790,10 +790,19 @@ fn target_file(rel: &str) -> bool {
         || (name(0) == "main.rs" && target_dir(2))
 }
 
-/// The files that differ between two trees, by path relative to them,
-/// with their contents in `new` (`None` if `new` doesn't have them) and
-/// whether `old` has them. `.git` and `target` directories are left out.
-fn tree_changes(old: &Path, new: &Path) -> Result<Vec<(String, Option<Vec<u8>>, bool)>> {
+/// A file that differs between two trees.
+struct FileChange {
+    /// Its path, relative to the trees.
+    rel: String,
+    /// Its contents in the new tree, `None` if it doesn't have it.
+    new: Option<Vec<u8>>,
+    /// Whether the old tree has it.
+    existed: bool,
+}
+
+/// The files that differ between two trees. `.git` and `target`
+/// directories are left out.
+fn tree_changes(old: &Path, new: &Path) -> Result<Vec<FileChange>> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<PathBuf>) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -818,7 +827,11 @@ fn tree_changes(old: &Path, new: &Path) -> Result<Vec<(String, Option<Vec<u8>>, 
         let (before, after) = (read(old), read(new));
         if before != after {
             let rel = rel.to_str().context("a path is not UTF-8")?.to_string();
-            changes.push((rel, after, before.is_some()));
+            changes.push(FileChange {
+                rel,
+                new: after,
+                existed: before.is_some(),
+            });
         }
     }
     Ok(changes)
