@@ -1017,7 +1017,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     format!(
         r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{}{}{}{}"#,
         crate::pages::help_html(
-            "Each graph starts at a changed function that no other changed function calls, and lists the changed functions it reaches, in call order (indented by call depth). Graphs that share a function are merged. Only resolved calls are followed; a trait impl's method that no resolved call reaches is listed with the first graph that uses its type. Functions without a badge changed; new ones are marked. Test helpers are listed with the tests that call them."
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
         ),
         shared_html(d, gs),
         extra("Other changed tests", &gs.tests, "reach no graph"),
