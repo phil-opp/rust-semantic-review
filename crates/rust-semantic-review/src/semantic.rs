@@ -13,21 +13,25 @@
 
 use crate::analyze::{Analysis, LineCol};
 use crate::source::Trust;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use model::{Call, External, Kind, Ref};
+use ra_ap_hir::ChangeWithProcMacros;
 use ra_ap_ide::{
-    AnalysisHost, CallHierarchyConfig, FilePosition, FileRange, GotoDefinitionConfig, HoverConfig,
-    HoverDocFormat, NavigationTarget, SubstTyLen, SymbolKind, TextRange, TextSize,
+    AnalysisHost, CallHierarchyConfig, Crate, FilePosition, FileRange, GotoDefinitionConfig,
+    HoverConfig, HoverDocFormat, NavigationTarget, SubstTyLen, SymbolKind, TextRange, TextSize,
 };
 use ra_ap_ide_db::ra_fixture::RaFixtureConfig;
-use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace_at};
+use ra_ap_load_cargo::{
+    LoadCargoConfig, ProcMacroServerChoice, ProjectFolders, SourceRootConfig, load_workspace,
+};
 use ra_ap_paths::{AbsPathBuf, Utf8PathBuf};
 use ra_ap_project_model::{
-    CargoConfig, CargoFeatures, RustLibSource, Sysroot, TargetDirectoryConfig,
+    CargoConfig, CargoFeatures, ProjectManifest, ProjectWorkspace, RustLibSource, Sysroot,
+    TargetDirectoryConfig,
 };
-use ra_ap_vfs::{Vfs, VfsPath};
+use ra_ap_vfs::{Change as VfsChange, Vfs, VfsPath};
 use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -49,7 +53,13 @@ pub struct Stats {
     pub failed: Vec<String>,
     /// Threads that resolved the calls.
     pub threads: usize,
-    /// Seconds spent loading the workspaces, resolving the calls, and
+    /// Workspaces that were already loaded for another tree and given
+    /// this tree's files, instead of being loaded again.
+    pub updated: usize,
+    /// Functions whose calls were taken from the previous tree, as nothing
+    /// that changed can change them.
+    pub kept: usize,
+    /// Seconds spent loading (or updating) the workspaces, resolving the calls, and
     /// determining the public API and describing external items.
     pub load_secs: f64,
     pub calls_secs: f64,
@@ -72,19 +82,24 @@ enum Target {
 /// are counted as unresolved instead of guessed.
 ///
 /// `manifest_dirs` are the directories whose `Cargo.toml` should be
-/// loaded; each is loaded as a cargo workspace.
-/// `tree` is the checkout that `root` is in (the repository's top when
-/// only a subdirectory is analyzed), whose other crates can be described.
+/// loaded; each is loaded as a cargo workspace. `cache` keeps them loaded
+/// for the next tree of the same run (see [`Cache`]). `tree` is the
+/// checkout that `root` is in (the repository's top when only a
+/// subdirectory is analyzed), whose other crates can be described.
 pub fn refine(
     root: &Path,
     tree: &Path,
     manifest_dirs: &[PathBuf],
     trust: Trust,
     target_dir: Option<&Path>,
+    cache: &mut Cache,
     analysis: &mut Analysis,
 ) -> Result<Stats> {
     let root = std::fs::canonicalize(root)?;
-    let tree = std::fs::canonicalize(tree)?;
+    // How deep `root` is in its checkout.
+    let depth = root
+        .strip_prefix(std::fs::canonicalize(tree)?)
+        .map_or(0, |r| r.components().count());
     let threads = threads();
     let mut stats = Stats {
         threads,
@@ -103,19 +118,42 @@ pub fn refine(
     let mut api_done: BTreeSet<String> = BTreeSet::new();
     for dir in manifest_dirs {
         let dir = std::fs::canonicalize(dir)?;
+        let rel_dir = dir.strip_prefix(&root).unwrap_or(&dir).to_path_buf();
         let started = Instant::now();
-        let (host, vfs) = match load(&dir, trust, target_dir, threads) {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                let rel = dir
-                    .strip_prefix(&root)
-                    .unwrap_or(&dir)
-                    .display()
-                    .to_string();
-                let rel = if rel.is_empty() { ".".to_string() } else { rel };
-                stats.failed.push(format!("{rel}: {e:#}"));
-                continue;
-            }
+        let updated = match cache.0.remove(&rel_dir) {
+            Some(mut ws) => match ws.update(&root, trust) {
+                Ok(true) => Some(ws),
+                // Dropped before the next load, to not hold both at once.
+                _ => None,
+            },
+            None => None,
+        };
+        stats.updated += usize::from(updated.is_some());
+        let ws = match updated {
+            Some(ws) => ws,
+            None => match load(&dir, trust, target_dir, threads) {
+                Ok((host, vfs, folders)) => Workspace {
+                    host,
+                    vfs,
+                    folders,
+                    vfs_root: root.clone(),
+                    current: root.clone(),
+                    affected: None,
+                    resolved: HashMap::new(),
+                },
+                Err(e) => {
+                    let rel = rel_dir.display().to_string();
+                    let rel = if rel.is_empty() { ".".to_string() } else { rel };
+                    stats.failed.push(format!("{rel}: {e:#}"));
+                    continue;
+                }
+            },
+        };
+        let ws = cache.0.entry(rel_dir).insert_entry(ws).into_mut();
+        let (host, vfs) = (&ws.host, &ws.vfs);
+        let paths = Paths {
+            vfs: &ws.vfs_root,
+            disk: &root,
         };
         let loaded = Instant::now();
         let ids: Vec<String> = analysis
@@ -127,16 +165,39 @@ pub fn refine(
             .map(|(id, _)| id.clone())
             .collect();
         let ctx = Resolver {
-            vfs: &vfs,
-            root: &root,
+            vfs,
+            paths,
             by_name_pos: &by_name_pos,
             analysis,
         };
-        let resolved = ctx.resolve_all(&host, &ids, threads);
-        for (id, r) in ids.into_iter().zip(resolved) {
+        // A function of a crate that no changed file can affect calls what
+        // it called in the previous tree.
+        let ra = host.analysis();
+        let mut crates_of: HashMap<&str, bool> = HashMap::new();
+        let mut unaffected = |id: &String| -> bool {
+            let Some(affected) = &ws.affected else {
+                return false;
+            };
+            let file = analysis.items[id].info.file.as_str();
+            *crates_of.entry(file).or_insert_with(|| {
+                paths
+                    .file_id(vfs, file)
+                    .and_then(|f| ra.relevant_crates_for(f).ok())
+                    .is_some_and(|c| !c.is_empty() && c.iter().all(|c| !affected.contains(c)))
+            })
+        };
+        let (kept, to_resolve): (Vec<String>, Vec<String>) = ids
+            .into_iter()
+            .partition(|id| ws.resolved.contains_key(id) && unaffected(id));
+        stats.kept += kept.len();
+        let mut resolved = ctx.resolve_all(host, &to_resolve, threads);
+        resolved.extend(kept.iter().map(|id| ws.resolved.get(id).cloned()));
+        let mut now = HashMap::new();
+        for (id, r) in to_resolve.into_iter().chain(kept).zip(resolved) {
             let Some(r) = r else {
                 continue;
             };
+            now.insert(id.clone(), r.clone());
             done.insert(id.clone());
             stats.functions += 1;
             stats.resolved_sites += r.resolved_sites;
@@ -151,12 +212,13 @@ pub fn refine(
                 .uses
                 .retain(|u| !calls.iter().any(|c| c.to == u.to));
         }
+        ws.resolved = now;
         let called = Instant::now();
         crate::public_api::apply(
             &crate::public_api::Ctx {
                 db: host.raw_database(),
-                vfs: &vfs,
-                root: &root,
+                vfs,
+                paths,
                 by_name_pos: &by_name_pos,
             },
             analysis,
@@ -167,8 +229,8 @@ pub fn refine(
         };
         describe_externals(
             &host.analysis(),
-            &vfs,
-            (&root, &tree),
+            vfs,
+            (paths, depth),
             &mut texts,
             analysis,
             &goto_config,
@@ -214,6 +276,7 @@ fn threads() -> usize {
 }
 
 /// What rust-analyzer says about one function's calls.
+#[derive(Clone)]
 struct Resolved {
     /// The analyzed functions it calls.
     calls: BTreeSet<String>,
@@ -226,7 +289,7 @@ struct Resolved {
 /// Resolves functions' calls in one loaded workspace.
 struct Resolver<'a> {
     vfs: &'a Vfs,
-    root: &'a Path,
+    paths: Paths<'a>,
     by_name_pos: &'a HashMap<(String, LineCol), String>,
     analysis: &'a Analysis,
 }
@@ -285,7 +348,7 @@ impl Resolver<'_> {
     /// found by the syntactic pass is checked, including method calls and
     /// calls inside macro invocations.
     fn resolve(&self, ra: &ra_ap_ide::Analysis, texts: &mut Texts, id: &str) -> Option<Resolved> {
-        let (vfs, root, by_name_pos) = (self.vfs, self.root, self.by_name_pos);
+        let (vfs, paths, by_name_pos) = (self.vfs, self.paths, self.by_name_pos);
         let item = &self.analysis.items[id];
         let call_config = CallHierarchyConfig {
             exclude_tests: true,
@@ -295,8 +358,8 @@ impl Resolver<'_> {
             ra_fixture: RaFixtureConfig::default(),
         };
         let rel = &item.info.file;
-        let file_id = file_id(vfs, &root.join(rel))?;
-        let text = texts.get(root, rel)?.to_string();
+        let file_id = paths.file_id(vfs, rel)?;
+        let text = texts.get(paths.disk, rel)?.to_string();
         let position = |pos: LineCol| FilePosition {
             file_id,
             offset: TextSize::from(to_offset(&text, pos) as u32),
@@ -312,7 +375,7 @@ impl Resolver<'_> {
         let mut ranges: Vec<(LineCol, LineCol, Target)> = Vec::new();
         let mut targets: BTreeSet<String> = BTreeSet::new();
         for call in calls {
-            let target = target_of(vfs, root, texts, by_name_pos, &call.target);
+            let target = target_of(vfs, paths, texts, by_name_pos, &call.target);
             if let Target::Item(t) = &target {
                 targets.insert(t.clone());
             }
@@ -338,7 +401,7 @@ impl Resolver<'_> {
             let found: Vec<Target> = info
                 .info
                 .iter()
-                .map(|nav| target_of(vfs, root, texts, by_name_pos, nav))
+                .map(|nav| target_of(vfs, paths, texts, by_name_pos, nav))
                 .collect();
             // Several definitions (e.g. ambiguous macro code): unknown.
             (found.len() == 1).then(|| found[0].clone())
@@ -376,6 +439,7 @@ impl Resolver<'_> {
                                 Ref {
                                     id: Some(t.clone()),
                                     path: t.clone(),
+                                    member: None,
                                 },
                             );
                         }
@@ -403,7 +467,7 @@ impl Resolver<'_> {
 fn describe_externals(
     ra: &ra_ap_ide::Analysis,
     vfs: &Vfs,
-    (root, tree): (&Path, &Path),
+    (paths, depth): (Paths, usize),
     texts: &mut Texts,
     analysis: &mut Analysis,
     goto_config: &GotoDefinitionConfig,
@@ -430,15 +494,18 @@ fn describe_externals(
                 .or_insert_with(|| (item.info.file.clone(), *pos));
         }
     }
-    let allowed = allowed_sources(tree);
+    // The whole checkout, as the VFS has it and on disk.
+    let tree = |dir: &Path| dir.ancestors().nth(depth).unwrap_or(dir).to_path_buf();
+    let (vfs_tree, disk_tree) = (tree(paths.vfs), tree(paths.disk));
+    let allowed = allowed_sources(&vfs_tree);
     for (path, (rel, pos)) in sites {
         if analysis.externals.contains_key(&path) {
             continue;
         }
-        let Some(file_id) = file_id(vfs, &root.join(&rel)) else {
+        let Some(file_id) = paths.file_id(vfs, &rel) else {
             continue;
         };
-        let Some(text) = texts.get(root, &rel) else {
+        let Some(text) = texts.get(paths.disk, &rel) else {
             continue;
         };
         let offset = TextSize::from(to_offset(text, pos) as u32);
@@ -480,12 +547,14 @@ fn describe_externals(
         // shown where it is defined. rust-analyzer's documentation link for
         // it is a guess at docs.rs, which has an unpublished crate, or this
         // version of it, rarely.
-        let (url, location) = match source.strip_prefix(tree) {
+        let (url, location) = match source.strip_prefix(&vfs_tree) {
             Ok(rel) => {
-                let line = std::fs::read_to_string(&source).ok().map(|text| {
-                    let at = nav.focus_range.unwrap_or(nav.full_range).start();
-                    to_linecol(&text, at.into()).line
-                });
+                let line = std::fs::read_to_string(disk_tree.join(rel))
+                    .ok()
+                    .map(|text| {
+                        let at = nav.focus_range.unwrap_or(nav.full_range).start();
+                        to_linecol(&text, at.into()).line
+                    });
                 let rel = rel.to_string_lossy().replace('\\', "/");
                 (
                     None,
@@ -608,21 +677,16 @@ fn parse_hover(markup: &str) -> Option<(String, String, String)> {
 /// The analyzed item a navigation target points at, by its name position.
 fn target_of(
     vfs: &Vfs,
-    root: &Path,
+    paths: Paths,
     texts: &mut Texts,
     by_name_pos: &HashMap<(String, LineCol), String>,
     nav: &NavigationTarget,
 ) -> Target {
-    let Some(rel) = vfs
-        .file_path(nav.file_id)
-        .as_path()
-        .and_then(|p| Path::new(p.as_str()).strip_prefix(root).ok())
-        .map(|p| p.display().to_string())
-    else {
+    let Some(rel) = paths.rel(vfs, nav.file_id) else {
         return Target::Other;
     };
     let start = nav.focus_range.unwrap_or(nav.full_range).start();
-    let Some(text) = texts.get(root, &rel) else {
+    let Some(text) = texts.get(paths.disk, &rel) else {
         return Target::Other;
     };
     let pos = to_linecol(text, start.into());
@@ -632,12 +696,186 @@ fn target_of(
     }
 }
 
+/// Loaded workspaces, by their directory relative to the analyzed tree,
+/// for the next tree that a run analyzes.
+///
+/// The trees of a run (the base and the head, the index and the working
+/// tree, …) mostly have the same files. Instead of loading the next tree
+/// from scratch, its workspace gets the files that differ, as an editor's
+/// changes: rust-analyzer then only recomputes what depends on them, and
+/// reuses everything else, such as the standard library's and the
+/// dependencies' name resolution and type inference.
+#[derive(Default)]
+pub struct Cache(HashMap<PathBuf, Workspace>);
+
+/// A loaded workspace.
+struct Workspace {
+    host: AnalysisHost,
+    vfs: Vfs,
+    folders: SourceRootConfig,
+    /// The tree it was loaded from, whose paths the VFS has.
+    vfs_root: PathBuf,
+    /// The tree whose files it has now.
+    current: PathBuf,
+    /// The crates that the last update could change the analysis of: those
+    /// with a changed file and their dependents. `None` after a load.
+    affected: Option<HashSet<Crate>>,
+    /// The functions' calls in the previous tree, by item.
+    resolved: HashMap<String, Resolved>,
+}
+
+impl Workspace {
+    /// Gives the workspace the files of the tree `root`. False when that
+    /// takes loading it again: when a file changed that the project model
+    /// comes from (a manifest, the lock file, Cargo's or the toolchain's
+    /// configuration), or with `Trust::Trusted`, any file but Rust source
+    /// files other than build scripts, as build scripts may read them.
+    fn update(&mut self, root: &Path, trust: Trust) -> Result<bool> {
+        let changes = tree_changes(&self.current, root)?;
+        let model_input = |rel: &str| {
+            let path = Path::new(rel);
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let rust = name.ends_with(".rs") && name != "build.rs";
+            match trust {
+                Trust::Trusted => !rust,
+                Trust::Untrusted => {
+                    name.ends_with(".toml")
+                        || matches!(name, "Cargo.lock" | "rust-toolchain" | "build.rs")
+                        || path.components().any(|c| c.as_os_str() == ".cargo")
+                }
+            }
+        };
+        let model_changed = changes
+            .iter()
+            .any(|c| model_input(&c.rel) || (c.new.is_some() != c.existed && target_file(&c.rel)));
+        if model_changed {
+            return Ok(false);
+        }
+        for c in changes.into_iter().filter(|c| c.rel.ends_with(".rs")) {
+            let path = vfs_path(&self.vfs_root.join(&c.rel)).context("a path is not UTF-8")?;
+            self.vfs.set_file_contents(path, c.new);
+        }
+        let mut change = ChangeWithProcMacros::default();
+        let mut created_or_deleted = false;
+        let files = self.vfs.take_changes();
+        // The crates of the changed files, before the change (except for
+        // added files, which have none yet) and after it (except for removed
+        // ones, which have none any more).
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for (&id, file) in &files {
+            if !file.is_created() {
+                before.push(id);
+            }
+            if file.exists() {
+                after.push(id);
+            }
+        }
+        let mut changed_crates = HashSet::new();
+        let mut add_crates = |host: &AnalysisHost, ids: &[ra_ap_vfs::FileId]| -> Result<()> {
+            let ra = host.analysis();
+            for &file in ids {
+                changed_crates.extend(ra.relevant_crates_for(file)?);
+            }
+            Ok(())
+        };
+        add_crates(&self.host, &before).map_err(|_| anyhow::anyhow!("cancelled"))?;
+        for (_, file) in files {
+            created_or_deleted |= file.is_created_or_deleted();
+            let text = match file.change {
+                VfsChange::Create(bytes, _) | VfsChange::Modify(bytes, _) => {
+                    String::from_utf8(bytes).ok()
+                }
+                VfsChange::Delete => None,
+            };
+            change.change_file(file.file_id, text);
+        }
+        if created_or_deleted {
+            change.set_roots(self.folders.partition(&self.vfs));
+        }
+        self.host.apply_change(change);
+        add_crates(&self.host, &after).map_err(|_| anyhow::anyhow!("cancelled"))?;
+        let ra = self.host.analysis();
+        let mut affected = HashSet::new();
+        for krate in changed_crates {
+            affected.extend(
+                ra.transitive_rev_deps(krate)
+                    .map_err(|_| anyhow::anyhow!("cancelled"))?,
+            );
+        }
+        self.affected = Some(affected);
+        self.current = root.to_path_buf();
+        Ok(true)
+    }
+}
+
+/// Whether a file at `rel` may be a target that Cargo finds by its path:
+/// adding or removing one adds or removes a crate. Also true for some
+/// modules (a file in a `tests` module directory, say).
+fn target_file(rel: &str) -> bool {
+    let names: Vec<&str> = rel.rsplit('/').take(4).collect();
+    let name = |i: usize| names.get(i).copied().unwrap_or("");
+    let target_dir = |i: usize| {
+        matches!(name(i), "tests" | "examples" | "benches")
+            || (name(i) == "bin" && name(i + 1) == "src")
+    };
+    (matches!(name(0), "lib.rs" | "main.rs") && name(1) == "src")
+        || target_dir(1)
+        || (name(0) == "main.rs" && target_dir(2))
+}
+
+/// A file that differs between two trees.
+struct FileChange {
+    /// Its path, relative to the trees.
+    rel: String,
+    /// Its contents in the new tree, `None` if it doesn't have it.
+    new: Option<Vec<u8>>,
+    /// Whether the old tree has it.
+    existed: bool,
+}
+
+/// The files that differ between two trees. `.git` and `target`
+/// directories are left out.
+fn tree_changes(old: &Path, new: &Path) -> Result<Vec<FileChange>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<PathBuf>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_dir() {
+                if !matches!(entry.file_name().to_str(), Some(".git" | "target")) {
+                    walk(root, &path, out)?;
+                }
+            } else {
+                out.insert(path.strip_prefix(root)?.to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let (mut a, mut b) = (BTreeSet::new(), BTreeSet::new());
+    walk(old, old, &mut a)?;
+    walk(new, new, &mut b)?;
+    let mut changes = Vec::new();
+    for rel in a.union(&b) {
+        let read = |root: &Path| std::fs::read(root.join(rel)).ok();
+        let (before, after) = (read(old), read(new));
+        if before != after {
+            let rel = rel.to_str().context("a path is not UTF-8")?.to_string();
+            changes.push(FileChange {
+                rel,
+                new: after,
+                existed: before.is_some(),
+            });
+        }
+    }
+    Ok(changes)
+}
+
 fn load(
     dir: &Path,
     trust: Trust,
     target_dir: Option<&Path>,
     threads: usize,
-) -> Result<(AnalysisHost, Vfs)> {
+) -> Result<(AnalysisHost, Vfs, SourceRootConfig)> {
     let target_dir_config = match target_dir.map(|d| Utf8PathBuf::from_path_buf(d.to_path_buf())) {
         Some(Ok(d)) => TargetDirectoryConfig::Directory(d),
         Some(Err(d)) => anyhow::bail!("target directory is not UTF-8: {}", d.display()),
@@ -678,8 +916,22 @@ fn load(
         proc_macro_processes: usize::from(trusted),
     };
     discover_sysroot(dir, &cargo);
-    let (db, vfs, _) = load_workspace_at(dir, &cargo, &load, &|_| {})?;
-    Ok((AnalysisHost::with_database(db), vfs))
+    // As `load_workspace_at` does, keeping the source root configuration
+    // to add files later.
+    let abs = AbsPathBuf::assert_utf8(dir.to_path_buf());
+    let manifest = ProjectManifest::discover_single(&abs)?;
+    let mut workspace = ProjectWorkspace::load(manifest, &cargo, &|_| {})?;
+    if load.load_out_dirs_from_check {
+        let build_scripts = workspace.run_build_scripts(&cargo, &|_| {})?;
+        workspace.set_build_scripts(build_scripts);
+    }
+    let folders = ProjectFolders::new(std::slice::from_ref(&workspace), &[], None);
+    let (db, vfs, _) = load_workspace(workspace, &cargo.extra_env, &load)?;
+    Ok((
+        AnalysisHost::with_database(db),
+        vfs,
+        folders.source_root_config,
+    ))
 }
 
 /// Finds the toolchain's sysroot for `dir`, one load at a time.
@@ -701,9 +953,35 @@ fn discover_sysroot(dir: &Path, cargo: &CargoConfig) {
     Sysroot::discover(&dir, &cargo.extra_env);
 }
 
-fn file_id(vfs: &Vfs, path: &Path) -> Option<ra_ap_vfs::FileId> {
-    let abs = AbsPathBuf::try_from(path.to_str()?).ok()?;
-    vfs.file_id(&VfsPath::from(abs)).map(|(id, _)| id)
+/// Where the analyzed tree is: on disk, and in the loaded workspace's
+/// file system. They differ when the workspace was loaded from another
+/// tree and then given this tree's files (see [`Cache`]).
+#[derive(Clone, Copy)]
+pub struct Paths<'a> {
+    /// The tree whose paths the VFS has.
+    pub vfs: &'a Path,
+    /// The analyzed tree, whose files the analysis reads.
+    pub disk: &'a Path,
+}
+
+impl Paths<'_> {
+    /// The file at `rel`, a path relative to the tree.
+    fn file_id(self, vfs: &Vfs, rel: &str) -> Option<ra_ap_vfs::FileId> {
+        vfs.file_id(&vfs_path(&self.vfs.join(rel))?)
+            .map(|(id, _)| id)
+    }
+
+    /// The tree-relative path of a file, if it is in the tree.
+    pub fn rel(self, vfs: &Vfs, file: ra_ap_vfs::FileId) -> Option<String> {
+        vfs.file_path(file)
+            .as_path()
+            .and_then(|p| Path::new(p.as_str()).strip_prefix(self.vfs).ok())
+            .map(|p| p.display().to_string())
+    }
+}
+
+fn vfs_path(path: &Path) -> Option<VfsPath> {
+    Some(VfsPath::from(AbsPathBuf::try_from(path.to_str()?).ok()?))
 }
 
 /// File contents by path relative to the root, read on demand.
@@ -772,6 +1050,30 @@ mod tests {
         );
         // Without a module path it is not an item.
         assert_eq!(parse_hover("```rust\nlet x: u8\n```"), None);
+    }
+
+    #[test]
+    fn cargo_targets_are_found_by_path() {
+        for rel in [
+            "src/lib.rs",
+            "a/src/main.rs",
+            "src/bin/tool.rs",
+            "src/bin/tool/main.rs",
+            "tests/it.rs",
+            "a/tests/it/main.rs",
+            "examples/demo.rs",
+            "benches/b.rs",
+        ] {
+            assert!(target_file(rel), "{rel}");
+        }
+        for rel in [
+            "src/env.rs",
+            "src/parser/mod.rs",
+            "tests/it/util.rs",
+            "bin/x.rs",
+        ] {
+            assert!(!target_file(rel), "{rel}");
+        }
     }
 
     #[test]

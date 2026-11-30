@@ -31,6 +31,8 @@ use web_sys::{Element, IntersectionObserver, IntersectionObserverEntry};
 pub enum Part {
     /// The `i`th changed call graph.
     Graph(usize),
+    /// Changed types and constants that several graphs use.
+    Shared,
     /// Changed tests and test helpers that reach no graph.
     Tests,
     /// Changed types and constants that no graph uses.
@@ -59,6 +61,9 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
         for id in graph_ids(d, g) {
             head(&mut out, &mut at, Part::Graph(i), id);
         }
+    }
+    for id in &gs.shared {
+        head(&mut out, &mut at, Part::Shared, id);
     }
     // The rest: next to what it belongs to, if that is listed.
     let mut rest: Vec<(Part, &str)> = Vec::new();
@@ -128,7 +133,7 @@ fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
         .iter()
         .filter(|r| r.impl_of.is_none())
         .map(|r| &r.id)
-        .chain(&g.types)
+        .chain(g.own_types())
         .chain(tests)
         .map(String::as_str)
         .collect()
@@ -190,7 +195,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     format!(
         r#"<h2>Diffs by call graph {}</h2>{body}"#,
         crate::pages::help_html(
-            "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants they use and the tests that reach it. An item that several graphs list is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
+            "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
         )
     )
 }
@@ -205,6 +210,19 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     // Each function's caller in the graph, named on top of its card.
     let callers: HashMap<&str, String> = match s.part {
         Part::Graph(i) => callers_html(d, &gs.graphs[i]),
+        Part::Shared => gs
+            .shared
+            .iter()
+            .map(|id| {
+                (
+                    id.as_str(),
+                    format!(
+                        r#"<div class="cg-caller">{}</div>"#,
+                        crate::graphs::used_by_html(gs, id, "cgitems")
+                    ),
+                )
+            })
+            .collect(),
         _ => HashMap::new(),
     };
     // Where the graph is reached from, as its band says: an item's own
@@ -245,6 +263,11 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
         ),
         part => {
             let (key, title, what) = match part {
+                Part::Shared => (
+                    "shared",
+                    "Used by several graphs",
+                    "changed types and constants",
+                ),
                 Part::Tests => ("tests", "Other changed tests", "reach no graph"),
                 Part::Types => (
                     "types",
@@ -592,12 +615,7 @@ mod tests {
             vec![
                 (
                     Part::Graph(0),
-                    vec![
-                        vec!["c::run"],
-                        vec!["c::step"],
-                        vec!["c::Ty"],
-                        vec!["c::tests::t"]
-                    ]
+                    vec![vec!["c::run"], vec!["c::step"], vec!["c::tests::t"]]
                 ),
                 // `fmt` is a graph of its own (nothing calls it), and the
                 // impl goes with it, since its type isn't listed.
@@ -605,8 +623,9 @@ mod tests {
                     Part::Graph(1),
                     vec![vec!["c::impl-Display-Tok::fmt", "c::impl-Display-Tok"]]
                 ),
-                // `Ty` is shown under the first graph only.
                 (Part::Graph(2), vec![vec!["c::other"]]),
+                // `Ty` is used by two graphs: shown once, after them.
+                (Part::Shared, vec![vec!["c::Ty"]]),
                 (Part::Tests, vec![vec!["c::tests::lone"]]),
                 (Part::Removed, vec![vec!["c::gone"]]),
             ]

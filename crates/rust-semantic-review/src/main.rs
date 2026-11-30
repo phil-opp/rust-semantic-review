@@ -246,6 +246,8 @@ fn main() -> Result<()> {
         target_dir,
         save_head,
         since_analysis,
+        #[cfg(feature = "semantic")]
+        loaded: Default::default(),
     };
     let (mut output, mut since) = analyze_all(&checkout, &how);
     if cli.semver_checks {
@@ -371,6 +373,10 @@ struct Settings<'a> {
     save_head: Option<&'a Path>,
     /// A saved analysis to use for the "since" side if it fits.
     since_analysis: Option<&'a Path>,
+    /// rust-analyzer's workspaces, loaded for one tree and reused for the
+    /// next.
+    #[cfg(feature = "semantic")]
+    loaded: std::cell::RefCell<semantic::Cache>,
 }
 
 impl Settings<'_> {
@@ -398,6 +404,8 @@ fn analyze_checkout(
         target_dir: None,
         save_head: None,
         since_analysis: None,
+        #[cfg(feature = "semantic")]
+        loaded: Default::default(),
     };
     analyze_all(checkout, &how).0
 }
@@ -409,8 +417,21 @@ fn analyze_all(
     checkout: &source::Checkout,
     how: &Settings,
 ) -> (model::Output, Option<model::Output>) {
-    let base = analyze_side(&checkout.base_dir, checkout, how, "base");
-    let head = analyze_side(&checkout.head_dir, checkout, how, "head");
+    // `stage`: the staged changes' tree, analyzed below unless there is a
+    // "since" page instead.
+    let staged_dir = checkout
+        .staged
+        .as_ref()
+        .filter(|_| checkout.since.is_none())
+        .map(|st| st.dir.as_path());
+    let mut trees = syntax_all(&[
+        Some(&checkout.base_dir),
+        Some(&checkout.head_dir),
+        staged_dir,
+    ]);
+    let mut tree = |i: usize| trees[i].take().expect("analyzed above");
+    let base = analyze_side(&checkout.base_dir, tree(0), checkout, how, "base");
+    let head = analyze_side(&checkout.head_dir, tree(1), checkout, how, "head");
     if let (Some(path), Some(tree)) = (how.save_head, &checkout.head_tree) {
         let start = std::time::Instant::now();
         match reuse::save(path, &how.key(tree, &checkout.head_dir), &head) {
@@ -487,10 +508,9 @@ fn analyze_all(
                     }
                 }
             });
-            Some(
-                reused
-                    .unwrap_or_else(|| since_compare(analyze_side(&s.dir, checkout, how, "since"))),
-            )
+            Some(reused.unwrap_or_else(|| {
+                since_compare(analyze_side(&s.dir, syntax(&s.dir), checkout, how, "since"))
+            }))
         }
         _ => None,
     };
@@ -498,7 +518,7 @@ fn analyze_all(
     // index.
     let since = since.or_else(|| {
         let st = checkout.staged.as_ref()?;
-        let commit = analyze_side(&st.dir, checkout, how, "HEAD");
+        let commit = analyze_side(&st.dir, tree(2), checkout, how, "HEAD");
         Some(compare(
             (&st.dir, commit),
             (&checkout.base_dir, base.clone()),
@@ -569,7 +589,7 @@ fn compare(
             }
             (f.added_lines, f.removed_lines) = files::changed_lines(&f.hunks);
             // The items show the other changes: keep only these.
-            (f.outside_items, f.hunks, f.parts) =
+            (f.outside_items, f.hunks, f.parts, f.imports) =
                 files::outside_items(f, output.items.values(), (&old, &new), stage);
         }
     }
@@ -626,17 +646,41 @@ fn item_lines<'a>(
     (old, new)
 }
 
-/// Analyzes one source tree. Returns the analysis and a note on how calls
-/// were resolved.
+/// The syntactic analysis of a source tree, and its crates.
+type Syntax = (Vec<source::CrateSrc>, analyze::Analysis);
+
+fn syntax(root: &Path) -> Syntax {
+    let crates = source::find_crates(root);
+    let analysis = analyze::Analyzer::run(root, &crates);
+    (crates, analysis)
+}
+
+/// The syntactic analyses of the trees (`None` for `None`), each on a
+/// thread of its own.
+fn syntax_all(roots: &[Option<&Path>]) -> Vec<Option<Syntax>> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = roots
+            .iter()
+            .map(|root| root.map(|root| s.spawn(move || syntax(root))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+            .collect()
+    })
+}
+
+/// Completes the syntactic analysis of a source tree. Returns the analysis
+/// and a note on how calls were resolved.
 fn analyze_side(
     root: &Path,
+    (crates, analysis): Syntax,
     checkout: &source::Checkout,
     how: &Settings,
     label: &str,
 ) -> (analyze::Analysis, String) {
-    let crates = source::find_crates(root);
     #[allow(unused_mut)]
-    let mut analysis = analyze::Analyzer::run(root, &crates);
+    let mut analysis = analysis;
     if !how.semantic {
         return (analysis, "syntax only".into());
     }
@@ -649,25 +693,36 @@ fn analyze_side(
             crates.iter().map(|c| c.manifest_dir.clone()).collect()
         };
         dirs.dedup();
-        match semantic::refine(
+        let refined = semantic::refine(
             root,
             checkout.tree_of(root),
             &dirs,
             how.trust,
             how.target_dir,
+            &mut how.loaded.borrow_mut(),
             &mut analysis,
-        ) {
+        );
+        match refined {
             Ok(stats) => {
                 eprintln!(
                     "{label}: {} functions, {} call sites resolved, {} unresolved, {} external items described",
                     stats.functions, stats.resolved_sites, stats.unresolved_sites, stats.externals
                 );
                 eprintln!(
-                    "{label}: loaded in {:.0} s, calls resolved in {:.0} s ({} thread{}), public API and external items in {:.0} s",
+                    "{label}: {} in {:.0} s, calls resolved in {:.0} s ({} thread{}{}), public API and external items in {:.0} s",
+                    if stats.updated > 0 {
+                        "updated the previous tree's workspace"
+                    } else {
+                        "loaded"
+                    },
                     stats.load_secs,
                     stats.calls_secs,
                     stats.threads,
                     if stats.threads == 1 { "" } else { "s" },
+                    match stats.kept {
+                        0 => String::new(),
+                        n => format!(", {n} kept from the previous tree"),
+                    },
                     stats.rest_secs,
                 );
                 let mut note = match how.trust {

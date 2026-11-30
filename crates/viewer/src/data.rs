@@ -365,7 +365,40 @@ impl Data {
         segs.extend(self.exports_segs(it));
         segs.extend(self.docs_segs(it, full_docs));
         segs.extend(src);
+        segs.extend(self.imports_segs(it));
         marked_html(segs)
+    }
+
+    /// On a `stage` page: the changes to imports that the item depends on,
+    /// which are staged with it.
+    pub fn imports_segs(&self, it: &Item) -> Vec<Seg> {
+        self.out
+            .files
+            .iter()
+            .flat_map(|f| f.imports.iter().map(move |imp| (f, imp)))
+            .filter(|(_, imp)| imp.items.contains(&it.info.id))
+            .map(|(f, imp)| {
+                let others: Vec<String> = imp
+                    .items
+                    .iter()
+                    .filter(|o| **o != it.info.id)
+                    .map(|o| format!("<code>{}</code>", esc_name(&self.display_name_of(o))))
+                    .collect();
+                let also = if others.is_empty() {
+                    String::new()
+                } else {
+                    format!(", and with {}", others.join(", "))
+                };
+                Seg::new(
+                    "m-chg",
+                    format!(
+                        r#"<div class="export">Import change, staged with it{also} · <span class="dim">{}</span></div>{}"#,
+                        esc(&f.path),
+                        crate::files::diff_html(self, &imp.lines, "rust", &Default::default())
+                    ),
+                )
+            })
+            .collect()
     }
 
     /// What is known about an item outside the analyzed crates.
@@ -1271,10 +1304,10 @@ impl Data {
             let Some(m) = moved(side, i).filter(|m| m.start as usize == i) else {
                 return String::new();
             };
-            let dir = if side == '-' {
-                "moved to"
-            } else {
-                "moved from"
+            let dir = match side {
+                '-' => "moved to",
+                _ if m.extracted => "extracted from",
+                _ => "moved from",
             };
             let target = match self.item(&m.other) {
                 Some(o) if m.other != it.info.id => format!(
@@ -1727,12 +1760,20 @@ impl Data {
                     + usize::from(n.is_some_and(|b| moved('+', b).is_some()))
             })
             .sum::<usize>();
+        // A new type alias's lines are extracted from a signature rather
+        // than moved as they are.
+        let moved_word = if !it.moved_lines.is_empty() && it.moved_lines.iter().all(|m| m.extracted)
+        {
+            "extracted"
+        } else {
+            "moved"
+        };
         // Names that refer to other items with the same text.
         let retargeted = it.retargeted.len();
         let stats = format!(
             r#"<span class="d-add">+{added}</span> <span class="d-del">−{removed}</span>{}{}{}"#,
             if moved_count > 0 {
-                format!(r#" <span class="d-mv">({moved_count} moved)</span>"#)
+                format!(r#" <span class="d-mv">({moved_count} {moved_word})</span>"#)
             } else {
                 String::new()
             },
@@ -1766,7 +1807,7 @@ impl Data {
             }
             Status::Added | Status::Removed => {
                 let moved = if moved_count > 0 {
-                    format!(r#", <span class="d-mv">{moved_count} moved</span>"#)
+                    format!(r#", <span class="d-mv">{moved_count} {moved_word}</span>"#)
                 } else {
                     String::new()
                 };
