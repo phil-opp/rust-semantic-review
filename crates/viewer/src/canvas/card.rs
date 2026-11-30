@@ -224,7 +224,11 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     };
     let external = d.external(id).map(|e| {
         format!(
-            r#"<div class="ext-note">Outside the analyzed crates, as rust-analyzer describes it.{}</div>"#,
+            r#"<div class="ext-note">Outside the analyzed crates, as rust-analyzer describes it.{}{}</div>"#,
+            e.location
+                .as_deref()
+                .map(|l| format!(" {}", crate::data::location_html(d, l)))
+                .unwrap_or_default(),
             e.url
                 .as_deref()
                 // The URL comes from the dependency (`html_root_url`).

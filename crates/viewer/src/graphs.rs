@@ -1156,6 +1156,7 @@ mod tests {
                 model::Ref {
                     id: Some(to.into()),
                     path: to.into(),
+                    member: None,
                 },
             );
         }
