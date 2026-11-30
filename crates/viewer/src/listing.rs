@@ -327,6 +327,8 @@ fn show_only(sec: &Element) {
         crate::dom::toggle_class(&s, "cgi-shown", &s == sec);
     }
     FOCUS.with(|f| *f.borrow_mut() = Some(sec.id()));
+    // The view may not scroll, so the sidebar wouldn't follow by itself.
+    crate::outline::sync_overview();
 }
 
 /// Turns focus mode on or off. It starts with the section in view.
