@@ -767,6 +767,20 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         listing::step(delta);
         return;
     }
+    // A function or type in the sidebar's call graphs: to its diff in
+    // that graph's section, else anywhere on the overview.
+    if let Some(r) = dom::closest(el, "[data-ol-row]") {
+        let id = dom::data(&r, "ol-row").unwrap_or_default();
+        let row = dom::closest(&r, "[data-ol-g]")
+            .and_then(|g| dom::data(&g, "ol-g"))
+            .and_then(|g| dom::by_id(&format!("cgitems-{g}")))
+            .and_then(|sec| item_row_in(&sec, &id))
+            .or_else(|| item_row_in(&dom::by_id("view-overview")?, &id));
+        if let Some(row) = row {
+            jump_to_row(app, id, &row);
+        }
+        return;
+    }
     // The sidebar's call graphs on the overview: to a graph's diffs.
     if let Some(b) = dom::closest(el, "[data-goto-cgi]") {
         let i = dom::data(&b, "goto-cgi").unwrap_or_default();
