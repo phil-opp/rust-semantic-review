@@ -422,30 +422,36 @@ pub fn outside_items<'a>(
     // whether it is a change outside every item.
     let (mut o, mut n) = (0usize, 0usize);
     let mut rows: Vec<(usize, usize, bool)> = Vec::new();
+    // The changed lines that an item shows: never context here, else a
+    // new item's lines next to a change outside it would show twice.
+    let mut in_item: Vec<bool> = Vec::new();
     for l in &file.hunks {
         let (lo, ln) = (o, n);
-        let outside = match l.0 {
+        let (outside, item) = match l.0 {
             '@' => {
                 let mut it = l.1.split(' ').filter_map(|x| x.parse::<usize>().ok());
                 o = it.next().unwrap_or(1);
                 n = it.next().unwrap_or(1);
-                false
+                (false, false)
             }
             '+' => {
                 n += 1;
-                !inside(&new, ln) && !ignorable(&l.1)
+                let item = inside(&new, ln);
+                (!item && !ignorable(&l.1), item)
             }
             '-' => {
                 o += 1;
-                !inside(&old, lo) && !ignorable(&l.1)
+                let item = inside(&old, lo);
+                (!item && !ignorable(&l.1), item)
             }
             _ => {
                 o += 1;
                 n += 1;
-                false
+                (false, false)
             }
         };
         rows.push((lo, ln, outside));
+        in_item.push(item);
     }
     // Lines of the imports, which their items show instead.
     let mut held = vec![false; rows.len()];
@@ -459,7 +465,9 @@ pub fn outside_items<'a>(
     let mut out = Vec::new();
     let mut open = false;
     for (i, l) in file.hunks.iter().enumerate() {
-        let keep = l.0 != '@' && !held[i] && (rows[i].2 || near_change(&rows, &file.hunks, i));
+        let keep = l.0 != '@'
+            && !held[i]
+            && (rows[i].2 || (!in_item[i] && near_change(&rows, &file.hunks, i)));
         if keep {
             if !open {
                 out.push(SourceLine('@', format!("{} {}", rows[i].0, rows[i].1)));

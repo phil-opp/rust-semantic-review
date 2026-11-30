@@ -5,7 +5,7 @@ use super::{
     highlight::{Links, code_html},
 };
 use crate::data::Data;
-use model::{DiffSpan, Ref, SigDiff};
+use model::{DiffSpan, PieceChange, Ref, SigDiff};
 use std::collections::BTreeMap;
 
 /// Splits code into identifiers, whitespace runs and single other
@@ -233,54 +233,111 @@ pub fn structured_diff_html(
                 .map(u32::to_string)
                 .collect::<Vec<_>>()
                 .join(" ");
+            let docs = match (n.change, n.old_docs.as_deref(), n.docs.as_deref()) {
+                // A replaced member: how its docs changed.
+                (Some(PieceChange::Replaced), Some(old), new) if Some(old) != new => {
+                    let html = super::docs_diff::marked_html(super::docs_diff::docs_diff_segs(
+                        d,
+                        old,
+                        new.unwrap_or_default(),
+                        &BTreeMap::new(),
+                    ));
+                    format!(r#"<div class="docs note-docs note-docs-diff">{html}</div>"#)
+                }
+                (_, _, Some(docs)) => member_docs_html(d, docs),
+                _ => String::new(),
+            };
             format!(
-                r#"<li data-gs="{groups}">{}{}</li>"#,
-                note_html(&n.text),
-                n.docs
-                    .as_deref()
-                    .map(|docs| member_docs_html(d, docs))
-                    .unwrap_or_default()
+                r#"<li data-gs="{groups}"{}>{}{docs}</li>"#,
+                n.change.map_or(String::new(), |c| format!(
+                    r#" class="nc-{}""#,
+                    change_name(c)
+                )),
+                match &n.replaced {
+                    // `old` → `new` as one diff: shorter than both in full.
+                    Some(r) => {
+                        let diff = format!(
+                            r#"<code class="sig-diff note-tdiff">{}</code>"#,
+                            sig_diff_html(d, &r.old, &r.new, &BTreeMap::new(), &[], "")
+                        );
+                        match n.change {
+                            Some(PieceChange::Replaced) => format!(
+                                r#"{}{} <span class="nc-word">replaced</span>: {diff}"#,
+                                change_sign_html(PieceChange::Replaced),
+                                note_html(&r.subject),
+                            ),
+                            _ => format!("{}: {diff}", note_html(&r.subject)),
+                        }
+                    }
+                    None => change_note_html(&n.text, n.change),
+                },
             )
         })
         .collect();
     format!(r#"<div class="sig-block">{sig}<ul class="sig-notes">{notes}</ul></div>"#)
 }
 
-/// A field's or variant's doc comment under its note: the first paragraph,
-/// and the rest behind an expander.
-fn member_docs_html(d: &Data, docs: &str) -> String {
-    let (first, rest) = split_first_paragraph(docs);
-    let more = if rest.is_empty() {
-        String::new()
-    } else {
-        format!(
-            r#"<details class="note-more"><summary>More</summary>{}</details>"#,
-            crate::code::docs_html(d, rest, &BTreeMap::new())
-        )
+fn change_name(c: PieceChange) -> &'static str {
+    match c {
+        PieceChange::Added => "added",
+        PieceChange::Removed => "removed",
+        PieceChange::Replaced => "replaced",
+    }
+}
+
+/// The `+`, `−` or `±` in front of a note about an added, removed or
+/// replaced piece.
+fn change_sign_html(c: PieceChange) -> String {
+    let sign = match c {
+        PieceChange::Added => "+",
+        PieceChange::Removed => "−",
+        PieceChange::Replaced => "±",
     };
     format!(
-        r#"<div class="docs note-docs">{}{more}</div>"#,
-        crate::code::docs_html(d, first, &BTreeMap::new())
+        r#"<span class="nc-sign" title="{}">{sign}</span>"#,
+        change_name(c)
     )
 }
 
-/// Markdown split after its first paragraph (at the first blank line
-/// outside a code block): the paragraph, and the rest (possibly empty).
-pub fn split_first_paragraph(md: &str) -> (&str, &str) {
-    let mut fence = false;
-    let mut seen_text = false;
-    let mut at = 0;
-    for line in md.split_inclusive('\n') {
-        let t = line.trim();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = !fence;
-        }
-        if t.is_empty() && !fence && seen_text {
-            let rest = md[at..].trim();
-            return (md[..at].trim_end(), rest);
-        }
-        seen_text |= !t.is_empty();
-        at += line.len();
+/// The text of a note about an added, removed or replaced piece: a `+`,
+/// `−` or `±` in front, as in a diff's gutter, and the word that says what
+/// happened in the same color.
+fn change_note_html(text: &str, change: Option<PieceChange>) -> String {
+    let Some(c) = change else {
+        return note_html(text);
+    };
+    let word = match c {
+        PieceChange::Added => " added",
+        PieceChange::Removed => " removed",
+        PieceChange::Replaced => " replaced by ",
+    };
+    let sign = change_sign_html(c);
+    match text.rfind(word) {
+        Some(i) => format!(
+            r#"{sign}{}<span class="nc-word">{}</span>{}"#,
+            note_html(&text[..i]),
+            esc(word),
+            note_html(&text[i + word.len()..])
+        ),
+        None => format!("{sign}{}", note_html(text)),
     }
-    (md.trim_end(), "")
+}
+
+/// Doc comments with more lines than this (or longer than
+/// [`LONG_DOCS_CHARS`]) are shown folded under their note: their start,
+/// fading out, and a toggle that shows the rest.
+const LONG_DOCS_LINES: usize = 15;
+const LONG_DOCS_CHARS: usize = 1000;
+
+/// A field's or variant's doc comment under its note, in full unless it is
+/// long.
+fn member_docs_html(d: &Data, docs: &str) -> String {
+    let html = crate::code::docs_html(d, docs, &BTreeMap::new());
+    if docs.lines().count() > LONG_DOCS_LINES || docs.chars().count() > LONG_DOCS_CHARS {
+        format!(
+            r#"<div class="docs note-docs folded">{html}</div><details class="note-unfold"><summary></summary></details>"#
+        )
+    } else {
+        format!(r#"<div class="docs note-docs">{html}</div>"#)
+    }
 }
