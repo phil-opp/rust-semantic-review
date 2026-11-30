@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Rows of a graph shown before the rest is folded.
 const SHOWN_ROWS: usize = 12;
+/// Roots named in a graph's heading.
+const SHOWN_ROOTS: usize = 3;
 /// Entry points named on a graph's "Reached from" line.
 const SHOWN_ENTRIES: usize = 4;
 /// Deeper calls are indented like this depth, so that a long chain
@@ -523,9 +525,11 @@ fn changed_links(d: &Data, ids: &[String]) -> Vec<String> {
 /// The graph's public roots, and where its other roots are reached
 /// from: "`start` via `load`".
 fn entries_html(d: &Data, g: &Graph) -> String {
+    // The roots in the heading are marked there.
     let public: Vec<String> = g
         .roots
         .iter()
+        .skip(SHOWN_ROOTS)
         .filter(|r| d.item(r).is_some_and(|it| d.in_public_api(it)))
         .map(|r| plain_link(d, r, "Public item"))
         .collect();
@@ -550,7 +554,11 @@ fn entries_html(d: &Data, g: &Graph) -> String {
             s
         })
         .collect();
-    let reached = if reached.is_empty() && public.is_empty() {
+    let any_public = g
+        .roots
+        .iter()
+        .any(|r| d.item(r).is_some_and(|it| d.in_public_api(it)));
+    let reached = if reached.is_empty() && !any_public {
         r#"<span class="dim">No resolved caller: called through a trait, from a macro, or not at all</span>"#
             .to_string()
     } else {
@@ -559,31 +567,60 @@ fn entries_html(d: &Data, g: &Graph) -> String {
     fact("Public API", &public.join(", ")) + &fact("Reached from", &reached)
 }
 
-/// One graph as an overview entry. Repeated at the start of the graph's
-/// section of changed items (`in_section`), without its heading and
-/// buttons, which the section's heading has.
-pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
+/// One graph as an overview entry. A graph of a single function has
+/// that function as its heading, without the count and the "Calls" list,
+/// which would only repeat it.
+pub fn graph_html(d: &Data, i: usize, g: &Graph) -> String {
+    let single = match (g.rows.as_slice(), g.roots.as_slice()) {
+        ([row], [root]) if row.id == *root => d.item(root),
+        _ => None,
+    };
     let new = g
         .rows
         .iter()
         .filter(|r| d.item(&r.id).is_some_and(|it| it.status == Status::Added))
         .count();
     let count = match (g.rows.len(), new) {
+        _ if single.is_some() => String::new(),
         (1, 1) => "new function".to_string(),
         (1, _) => "1 function changed".to_string(),
         (n, 0) => format!("{n} functions changed"),
         (n, k) if k == n => format!("{n} new functions"),
         (n, k) => format!("{n} functions changed, {k} new"),
     };
-    let head: String = g
-        .roots
-        .iter()
-        .take(3)
-        .map(|r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))))
-        .collect::<Vec<_>>()
-        .join(r#"<span class="dim"> · </span>"#);
+    let public = |r: &str| {
+        if d.item(r).is_some_and(|it| d.in_public_api(it)) {
+            r#" <span class="vis pub" title="Public API: other crates can call it">pub</span>"#
+        } else {
+            ""
+        }
+    };
+    let head = match single {
+        Some(it) => format!(
+            "{}{} {} {}",
+            item_link(d, &it.info.id),
+            public(&it.info.id),
+            badge(it),
+            api_tag(d, it)
+        )
+        .trim_end()
+        .to_string(),
+        None => g
+            .roots
+            .iter()
+            .take(SHOWN_ROOTS)
+            .map(|r| {
+                format!(
+                    "<code>{}</code>{}",
+                    esc_name(&d.display_name_of(r)),
+                    public(r)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(r#"<span class="dim"> · </span>"#),
+    };
     let more_roots = match g.roots.len() {
-        n if n > 3 => format!(r#" <span class="dim">+{} more</span>"#, n - 3),
+        n if n > SHOWN_ROOTS => format!(r#" <span class="dim">+{} more</span>"#, n - SHOWN_ROOTS),
         _ => String::new(),
     };
     let row = |r: &Row| {
@@ -604,15 +641,23 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
             api_tag(d, it),
         )
     };
-    let shown: String = g.rows.iter().take(SHOWN_ROWS).map(row).collect();
-    let folded = if g.rows.len() > SHOWN_ROWS {
-        let rest: String = g.rows.iter().skip(SHOWN_ROWS).map(row).collect();
-        format!(
-            r#"<details class="cg-fold"><summary>{} more</summary><ul class="cg-tree">{rest}</ul></details>"#,
-            g.rows.len() - SHOWN_ROWS
-        )
-    } else {
+    let calls = if single.is_some() {
         String::new()
+    } else {
+        let shown: String = g.rows.iter().take(SHOWN_ROWS).map(row).collect();
+        let folded = if g.rows.len() > SHOWN_ROWS {
+            let rest: String = g.rows.iter().skip(SHOWN_ROWS).map(row).collect();
+            format!(
+                r#"<details class="cg-fold"><summary>{} more</summary><ul class="cg-tree">{rest}</ul></details>"#,
+                g.rows.len() - SHOWN_ROWS
+            )
+        } else {
+            String::new()
+        };
+        fact(
+            "Calls",
+            &format!(r#"<ul class="cg-tree">{shown}</ul>{folded}"#),
+        )
     };
     let ids = g
         .rows
@@ -626,38 +671,31 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
                 .filter(|t| d.item(t).is_some_and(changed))
                 .map(String::as_str),
         );
-    let top = if in_section {
-        String::new()
+    let count = if count.is_empty() {
+        count
     } else {
-        format!(
-            r#" id="cgraph-{i}"><div class="ihead"><span class="cg-roots">{head}{more_roots}</span></div>
-        <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div"#,
-            crate::nav::href(&crate::nav::Route::Canvas(Some(
-                crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
-            ))),
-            if crate::narrow() {
-                "Show the root in the call view"
-            } else {
-                "Open the graph's functions on the canvas"
-            },
-            if crate::narrow() {
-                "Calls ▸"
-            } else {
-                "Canvas ▸"
-            },
-        )
+        format!(r#"<span class="dim">{count}</span>"#)
     };
     format!(
-        r#"<div class="irow cgraph{}"{top}>
-        <div class="cg-sub"><span class="dim">{count}</span><span class="rv-group">{}</span></div>
-        <div class="cg-facts">{}{}{}{}</div></div>"#,
-        if in_section { " cg-again" } else { "" },
+        r#"<div class="irow cgraph" id="cgraph-{i}"><div class="ihead"><span class="cg-roots">{head}{more_roots}</span></div>
+        <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
+        <div class="cg-sub">{count}<span class="rv-group">{}</span></div>
+        <div class="cg-facts">{}{calls}{}{}</div></div>"#,
+        crate::nav::href(&crate::nav::Route::Canvas(Some(
+            crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
+        ))),
+        if crate::narrow() {
+            "Show the root in the call view"
+        } else {
+            "Open the graph's functions on the canvas"
+        },
+        if crate::narrow() {
+            "Calls ▸"
+        } else {
+            "Canvas ▸"
+        },
         crate::review::group_html(ids),
         entries_html(d, g),
-        fact(
-            "Calls",
-            &format!(r#"<ul class="cg-tree">{shown}</ul>{folded}"#)
-        ),
         fact(
             "Types and constants",
             &bullets(changed_links(d, &g.types), usize::MAX, "")
@@ -732,7 +770,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         .graphs
         .iter()
         .enumerate()
-        .map(|(i, g)| graph_html(d, i, g, false))
+        .map(|(i, g)| graph_html(d, i, g))
         .collect();
     let extra = |label: &str, ids: &[String], what: &str| {
         if ids.is_empty() {
