@@ -1043,6 +1043,11 @@ pub struct External {
     /// Its documentation on docs.rs or doc.rust-lang.org.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// For an item of the checkout outside the analyzed directory (another
+    /// crate of the repository): its file, relative to the repository's
+    /// top, and line, e.g. `crates/util/src/lib.rs:12`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// A file the PR adds, removes or changes.

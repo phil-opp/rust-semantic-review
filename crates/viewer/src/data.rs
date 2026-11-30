@@ -35,6 +35,29 @@ pub fn within(m: &str, s: &str) -> bool {
     m == s || (m.len() > s.len() + 2 && m.starts_with(s) && m[s.len()..].starts_with("::"))
 }
 
+/// Where an item outside the analyzed crates is defined in the
+/// repository (`path:line`): a link to it on GitHub on a pull request's
+/// page, else the path.
+pub fn location_html(d: &Data, location: &str) -> String {
+    let (path, line) = match location.rsplit_once(':') {
+        Some((p, l)) => (p, l.parse::<usize>().ok()),
+        None => (location, None),
+    };
+    match &d.out.meta.pr {
+        Some(pr) => format!(
+            r#"<a href="{}" target="_blank" rel="noopener">Defined in <code>{}</code> ↗</a>"#,
+            esc(&crate::post::blob_url(
+                pr,
+                path,
+                "RIGHT",
+                line.map(|l| (l, l))
+            )),
+            esc(location)
+        ),
+        None => format!("Defined in <code>{}</code>.", esc(location)),
+    }
+}
+
 impl Data {
     pub fn new(out: Output) -> Data {
         let mut callers: HashMap<String, Vec<String>> = HashMap::new();

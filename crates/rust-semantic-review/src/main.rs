@@ -409,8 +409,8 @@ fn analyze_all(
     checkout: &source::Checkout,
     how: &Settings,
 ) -> (model::Output, Option<model::Output>) {
-    let base = analyze_side(&checkout.base_dir, how, "base");
-    let head = analyze_side(&checkout.head_dir, how, "head");
+    let base = analyze_side(&checkout.base_dir, checkout, how, "base");
+    let head = analyze_side(&checkout.head_dir, checkout, how, "head");
     if let (Some(path), Some(tree)) = (how.save_head, &checkout.head_tree) {
         let start = std::time::Instant::now();
         match reuse::save(path, &how.key(tree, &checkout.head_dir), &head) {
@@ -487,7 +487,10 @@ fn analyze_all(
                     }
                 }
             });
-            Some(reused.unwrap_or_else(|| since_compare(analyze_side(&s.dir, how, "since"))))
+            Some(
+                reused
+                    .unwrap_or_else(|| since_compare(analyze_side(&s.dir, checkout, how, "since"))),
+            )
         }
         _ => None,
     };
@@ -495,7 +498,7 @@ fn analyze_all(
     // index.
     let since = since.or_else(|| {
         let st = checkout.staged.as_ref()?;
-        let commit = analyze_side(&st.dir, how, "HEAD");
+        let commit = analyze_side(&st.dir, checkout, how, "HEAD");
         Some(compare(
             (&st.dir, commit),
             (&checkout.base_dir, base.clone()),
@@ -625,7 +628,12 @@ fn item_lines<'a>(
 
 /// Analyzes one source tree. Returns the analysis and a note on how calls
 /// were resolved.
-fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis, String) {
+fn analyze_side(
+    root: &Path,
+    checkout: &source::Checkout,
+    how: &Settings,
+    label: &str,
+) -> (analyze::Analysis, String) {
     let crates = source::find_crates(root);
     #[allow(unused_mut)]
     let mut analysis = analyze::Analyzer::run(root, &crates);
@@ -641,7 +649,14 @@ fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis,
             crates.iter().map(|c| c.manifest_dir.clone()).collect()
         };
         dirs.dedup();
-        match semantic::refine(root, &dirs, how.trust, how.target_dir, &mut analysis) {
+        match semantic::refine(
+            root,
+            checkout.tree_of(root),
+            &dirs,
+            how.trust,
+            how.target_dir,
+            &mut analysis,
+        ) {
             Ok(stats) => {
                 eprintln!(
                     "{label}: {} functions, {} call sites resolved, {} unresolved, {} external items described",
@@ -689,7 +704,7 @@ fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis,
     }
     #[cfg(not(feature = "semantic"))]
     {
-        let _ = (label, how);
+        let _ = (label, how, checkout);
         (analysis, "syntax only (built without rust-analyzer)".into())
     }
 }
