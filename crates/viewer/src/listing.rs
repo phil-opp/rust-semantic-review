@@ -185,7 +185,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     }
     let body: String = secs.iter().map(|s| section_html(d, gs, s)).collect();
     format!(
-        r#"<h2>Changed items {}</h2>{body}"#,
+        r#"<h2>Diffs by call graph {}</h2>{body}"#,
         crate::pages::help_html(
             "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants they use and the tests that reach it. An item that several graphs list is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
         )
@@ -193,7 +193,19 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
-    let mut groups: String = s.groups.iter().map(|g| group_html(d, g)).collect();
+    // Each function's caller in the graph, named on top of its card.
+    let callers: HashMap<&str, String> = match s.part {
+        Part::Graph(i) => callers_html(d, &gs.graphs[i]),
+        _ => HashMap::new(),
+    };
+    let mut groups: String = s
+        .groups
+        .iter()
+        .map(|g| {
+            let caller = g.first().and_then(|id| callers.get(id.as_str()));
+            group_html(d, g, caller.map_or("", String::as_str))
+        })
+        .collect();
     // The graph's structure, under the heading, so that the section can be
     // read without going back to the summaries.
     if let Part::Graph(i) = s.part {
@@ -260,14 +272,44 @@ fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
 }
 
 /// An item and what belongs to it, as one card.
-fn group_html(d: &Data, ids: &[String]) -> String {
+/// "↳ called by `f`" for each function of graph `g` but its roots: the
+/// function above it in the graph's call order, one level less deep.
+fn callers_html<'a>(d: &Data, g: &'a Graph) -> HashMap<&'a str, String> {
+    let link = |id: &str| {
+        format!(
+            r#"<a class="ref" data-id="{}"{}><code>{}</code></a>"#,
+            esc(id),
+            crate::nav::item_href(id),
+            esc_name(&d.display_name_of(id))
+        )
+    };
+    let mut out = HashMap::new();
+    for (k, r) in g.rows.iter().enumerate() {
+        let Some(parent) = g.rows[..k].iter().rev().find(|p| p.depth + 1 == r.depth) else {
+            continue;
+        };
+        let via = r.via.as_deref().map_or(String::new(), |v| {
+            format!(r#" <span class="dim">via</span> {}"#, link(v))
+        });
+        out.insert(
+            r.id.as_str(),
+            format!(
+                r#"<div class="cg-caller">↳ called by {}{via}</div>"#,
+                link(&parent.id)
+            ),
+        );
+    }
+    out
+}
+
+fn group_html(d: &Data, ids: &[String], caller: &str) -> String {
     let rows: String = ids
         .iter()
         .enumerate()
         .filter_map(|(k, id)| Some((k, d.item(id)?)))
         .map(|(k, it)| row_html(d, it, k > 0))
         .collect();
-    format!(r#"<div class="ientry">{rows}</div>"#)
+    format!(r#"<div class="ientry">{caller}{rows}</div>"#)
 }
 
 thread_local! {

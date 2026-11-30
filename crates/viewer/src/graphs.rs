@@ -1,4 +1,4 @@
-//! "Changed call graphs": the overview's summary of a PR as the call
+//! "Summary by call graph": the overview's summary of a PR as the call
 //! graphs it adds or changes, instead of the files it touches.
 //!
 //! A graph starts at a changed function that no other changed function
@@ -793,7 +793,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         )
     };
     format!(
-        r#"<h2>Changed call graphs <span class="h-note">{note}</span> {}</h2>{graphs}{}{}{}"#,
+        r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{}{}{}"#,
         crate::pages::help_html(
             "Each graph starts at a changed function that no other changed function calls, and lists the changed functions it reaches, in call order (indented by call depth). Graphs that share a function are merged. Only resolved calls are followed. Functions without a badge changed; new ones are marked. Test helpers are listed with the tests that call them."
         ),

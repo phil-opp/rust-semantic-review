@@ -1202,28 +1202,30 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   .irow > .iacts .rv-scope, .cg-focus .card-rv .rv-scope { display: none; }
 }
 
-/* Changed items (overview): a section per call graph, its heading kept
-   in view while its items scroll past (at the top of the page's padding,
-   which sticky positioning leaves out). */
-/* Sections are spaced well apart, so that where one graph's items end is
-   clear without reading the headings. */
-.cgi { margin: 0 0 44px; }
+/* Changed items (overview): a card per call graph, its items nested in
+   it, its heading kept in view while its items scroll past (at the top
+   of the page's padding, which sticky positioning leaves out). The card
+   stays inside the page's column, below the section's h2. */
+.cgi { --cgi-pad: 12px; margin: 0 0 32px; padding: 0 var(--cgi-pad) 2px; border: 1px solid var(--border); border-radius: 10px;
+  background: color-mix(in srgb, var(--border) 14%, var(--bg)); }
 /* A row body that is rendered once it comes near the view. */
 .irow > .lazy-body { grid-column: 1 / -1; min-height: 48px; }
 .cgi-h { position: sticky; top: -22px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
-  margin: 0 -34px; padding: 8px 34px; background: color-mix(in srgb, var(--border) 35%, var(--bg));
-  border-block: 1px solid var(--border); }
-/* The graph's structure, as part of the band, but scrolling away. */
+  margin: 0 calc(-1 * var(--cgi-pad)); padding: 8px var(--cgi-pad); border-radius: 9px 9px 0 0;
+  background: color-mix(in srgb, var(--border) 40%, var(--bg)); border-bottom: 1px solid var(--border); }
+/* The graph's structure, as part of the heading, but scrolling away. */
 .cgi-h:has(+ .cgi-sum) { border-bottom-color: transparent; }
-.irow.cgraph.cgi-sum { margin: 0 -34px 12px; padding: 0 34px 10px; border: none; border-bottom: 1px solid var(--border); border-radius: 0;
-  background: color-mix(in srgb, var(--border) 35%, var(--bg)); }
+.irow.cgraph.cgi-sum { margin: 0 calc(-1 * var(--cgi-pad)) 12px; padding: 0 var(--cgi-pad) 10px; border: none; border-bottom: 1px solid var(--border); border-radius: 0;
+  background: color-mix(in srgb, var(--border) 40%, var(--bg)); }
 .cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .cgi-title code { font: 600 15px var(--mono); }
 .cgi-acts { display: flex; gap: 4px; }
+/* "↳ called by f" on top of a function's card. */
+.cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }
 @media (max-width: 760px) {
-  .cgi-h { top: -14px; margin: 0 -12px; padding: 8px 12px; }
-  .irow.cgraph.cgi-sum { margin: 0 -12px 12px; padding: 0 12px 10px; }
+  .cgi { --cgi-pad: 6px; }
+  .cgi-h { top: -14px; }
 }
 
 /* Changed call graphs (overview): one card per graph, its parts
