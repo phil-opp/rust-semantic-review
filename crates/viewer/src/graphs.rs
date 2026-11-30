@@ -437,6 +437,51 @@ fn item_link(d: &Data, id: &str) -> String {
     )
 }
 
+/// " in `m`", to follow the name of an item of module `m`. Nothing for
+/// the crate root, which every path starts from.
+pub fn in_module(d: &Data, m: &str) -> String {
+    if m.is_empty() || d.item(m).is_some_and(|it| d.is_root(it)) {
+        return String::new();
+    }
+    format!(
+        r#" <span class="cgi-mod"><span class="dim">in</span> <code>{}</code></span>"#,
+        esc_name(d.short_path(m))
+    )
+}
+
+/// The first roots of graph `g`, each written by `name` and followed by
+/// its `tags`, with their modules: once after all of them when they share
+/// it ("`a` · `b` in `m`"), else after each name ("`a` in `m` pub").
+pub fn roots_html(
+    d: &Data,
+    g: &Graph,
+    name: impl Fn(&str) -> String,
+    tags: impl Fn(&str) -> String,
+) -> String {
+    let shown = &g.roots[..g.roots.len().min(SHOWN_ROOTS)];
+    let module = |r: &str| d.item(r).map_or("", |it| it.info.module.as_str());
+    let sep = r#"<span class="dim"> · </span>"#;
+    let shared = shown
+        .first()
+        .map(|r| module(r))
+        .filter(|m| shown.len() > 1 && shown.iter().all(|r| module(r) == *m));
+    match shared {
+        Some(m) => {
+            shown
+                .iter()
+                .map(|r| name(r) + &tags(r))
+                .collect::<Vec<_>>()
+                .join(sep)
+                + &in_module(d, m)
+        }
+        None => shown
+            .iter()
+            .map(|r| name(r) + &in_module(d, module(r)) + &tags(r))
+            .collect::<Vec<_>>()
+            .join(sep),
+    }
+}
+
 /// A link to an item that is context, not a change.
 fn plain_link(d: &Data, id: &str, title: &str) -> String {
     let kind = d.item(id).map_or("fn", |it| it.info.kind.css());
@@ -598,27 +643,21 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
     };
     let head = match single {
         Some(it) => format!(
-            "{}{} {} {}",
+            "{}{}{} {} {}",
             item_link(d, &it.info.id),
+            in_module(d, &it.info.module),
             public(&it.info.id),
             badge(it),
             api_tag(d, it)
         )
         .trim_end()
         .to_string(),
-        None => g
-            .roots
-            .iter()
-            .take(SHOWN_ROOTS)
-            .map(|r| {
-                format!(
-                    "<code>{}</code>{}",
-                    esc_name(&d.display_name_of(r)),
-                    public(r)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(r#"<span class="dim"> · </span>"#),
+        None => roots_html(
+            d,
+            g,
+            |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
+            |r| public(r).to_string(),
+        ),
     };
     let more_roots = match g.roots.len() {
         n if n > SHOWN_ROOTS => format!(r#" <span class="dim">+{} more</span>"#, n - SHOWN_ROOTS),

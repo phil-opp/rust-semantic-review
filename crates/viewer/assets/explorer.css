@@ -1220,7 +1220,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .cgi-title code { font: 600 15px var(--mono); }
 .cgi-acts { display: flex; gap: 4px; }
-.cgi-title .cgi-mod code { font: 400 14px var(--mono); color: var(--muted); }
+.cgi-title .cgi-mod code, .cgraph .cg-roots .cgi-mod code { font: 400 14px var(--mono); color: var(--muted); }
 /* "↳ called by f" on top of a function's card. */
 .cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }
