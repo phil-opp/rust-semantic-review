@@ -560,7 +560,30 @@ impl Data {
         }
     }
 
+    /// An item's name as the views show it: `Parser::parse`, or for an
+    /// item of a trait impl its self type, name and trait, `Token::fmt
+    /// (Display)`, which reads like the call `Token::fmt` and still tells
+    /// the impls of one type apart. [`Self::qualified_name`] gives the
+    /// Rust form, `<Token as Display>::fmt`.
     pub fn display_name(&self, it: &Item) -> String {
+        match self.impl_member_name(it) {
+            Some((name, Some(tr))) => format!("{name} ({tr})"),
+            Some((name, None)) => name,
+            None => self.plain_name(it),
+        }
+    }
+
+    /// A trait impl item's name as a qualified path: `<Token as
+    /// Display>::fmt`. None for other items.
+    pub fn qualified_name(&self, it: &Item) -> Option<String> {
+        let (_, Some(tr)) = self.impl_member_name(it)? else {
+            return None;
+        };
+        let self_name = self.impl_self_name(it)?;
+        Some(format!("<{self_name} as {tr}>::{}", it.info.name))
+    }
+
+    fn plain_name(&self, it: &Item) -> String {
         let i = &it.info;
         if i.kind == Kind::Mod && self.is_root(it) {
             return root_name(&i.id);
@@ -569,26 +592,35 @@ impl Data {
             return i.name.clone();
         }
         if let Some(parent) = i.parent.as_deref().and_then(|p| self.item(p)) {
-            if parent.info.kind == Kind::Impl {
-                // The self type as written in the impl header, so that
-                // `impl<T> Log for Arc<T>` gives `<Arc<T> as Log>::log`.
-                let (trait_text, self_text) = impl_parts(&parent.info.sig);
-                let self_name = self_text.unwrap_or_else(|| {
-                    parent
-                        .info
-                        .self_ty
-                        .as_deref()
-                        .and_then(|t| self.item(t))
-                        .map_or("Self".to_string(), |t| t.info.name.clone())
-                });
-                return match trait_text {
-                    Some(tr) => format!("<{self_name} as {tr}>::{}", i.name),
-                    None => format!("{self_name}::{}", i.name),
-                };
-            }
             return format!("{}::{}", parent.info.name, i.name);
         }
         i.name.clone()
+    }
+
+    /// The self type of the impl that item `it` is a member of, as written
+    /// in the impl header, so that `impl<T> Log for Arc<T>` gives `Arc<T>`.
+    fn impl_self_name(&self, it: &Item) -> Option<String> {
+        let parent = self.item(it.info.parent.as_deref()?)?;
+        if parent.info.kind != Kind::Impl || matches!(it.info.kind, Kind::Mod | Kind::Impl) {
+            return None;
+        }
+        let (_, self_text) = impl_parts(&parent.info.sig);
+        Some(self_text.unwrap_or_else(|| {
+            parent
+                .info
+                .self_ty
+                .as_deref()
+                .and_then(|t| self.item(t))
+                .map_or("Self".to_string(), |t| t.info.name.clone())
+        }))
+    }
+
+    /// For a member of an impl: `Type::name` and the trait, if any.
+    fn impl_member_name(&self, it: &Item) -> Option<(String, Option<String>)> {
+        let self_name = self.impl_self_name(it)?;
+        let parent = self.item(it.info.parent.as_deref()?)?;
+        let (trait_text, _) = impl_parts(&parent.info.sig);
+        Some((format!("{self_name}::{}", it.info.name), trait_text))
     }
 
     pub fn display_name_of(&self, id: &str) -> String {
@@ -633,10 +665,20 @@ impl Data {
         } else {
             String::new()
         };
+        // The trait of a trait impl's item, dimmed after its name, with
+        // the qualified path as the tooltip.
+        let (name, tr, title) = match (self.impl_member_name(it), self.qualified_name(it)) {
+            (Some((name, Some(tr))), Some(q)) => (
+                name,
+                format!(r#" <span class="dim">({})</span>"#, esc_name(&tr)),
+                format!(r#" title="{}""#, esc(&q)),
+            ),
+            _ => (self.display_name(it), String::new(), String::new()),
+        };
         format!(
-            r#"<span class="title-name">{prefix}<span class="k-{}">{}</span></span>"#,
+            r#"<span class="title-name"{title}>{prefix}<span class="k-{}">{}</span>{tr}</span>"#,
             it.info.kind.css(),
-            esc_name(&self.display_name(it))
+            esc_name(&name)
         )
     }
 
@@ -2084,6 +2126,76 @@ mod tests {
             "{}",
             d.compared_html()
         );
+    }
+
+    #[test]
+    fn trait_impl_items_are_named_by_type_then_trait() {
+        let item = |id: &str, kind, name: &str, parent: Option<&str>, sig: &str| {
+            let info = ItemInfo {
+                id: id.to_string(),
+                kind,
+                name: name.to_string(),
+                parent: parent.map(str::to_string),
+                sig: sig.to_string(),
+                ..Default::default()
+            };
+            (
+                id.to_string(),
+                Item {
+                    info,
+                    ..Default::default()
+                },
+            )
+        };
+        let d = Data::new(Output {
+            meta: Default::default(),
+            crates: vec!["c".into()],
+            items: [
+                item("c::Key", Kind::Struct, "Key", None, "pub struct Key;"),
+                item(
+                    "c::Key::<impl From<Raw>>",
+                    Kind::Impl,
+                    "impl From<Raw> for Key",
+                    None,
+                    "impl From<Raw> for Key",
+                ),
+                item(
+                    "c::Key::<impl From<Raw>>::from",
+                    Kind::Method,
+                    "from",
+                    Some("c::Key::<impl From<Raw>>"),
+                    "fn from(raw: Raw) -> Self",
+                ),
+                item("c::Key::<impl>", Kind::Impl, "impl Key", None, "impl Key"),
+                item(
+                    "c::Key::<impl>::new",
+                    Kind::Method,
+                    "new",
+                    Some("c::Key::<impl>"),
+                    "fn new() -> Self",
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            files: Vec::new(),
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let from = d.item("c::Key::<impl From<Raw>>::from").unwrap();
+        assert_eq!(d.display_name(from), "Key::from (From<Raw>)");
+        assert_eq!(
+            d.qualified_name(from).as_deref(),
+            Some("<Key as From<Raw>>::from")
+        );
+        let html = d.title_html(from, false);
+        assert!(
+            html.contains(r#"title="&lt;Key as From&lt;Raw&gt;&gt;::from""#),
+            "{html}"
+        );
+        let new = d.item("c::Key::<impl>::new").unwrap();
+        assert_eq!(d.display_name(new), "Key::new");
+        assert_eq!(d.qualified_name(new), None);
     }
 
     #[test]

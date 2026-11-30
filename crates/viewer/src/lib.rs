@@ -1825,7 +1825,10 @@ fn render_search(app: &mut App) {
     let mut results: Vec<&model::Item> = d
         .items()
         .filter(|it| {
-            it.info.id.to_lowercase().contains(&q) || d.display_name(it).to_lowercase().contains(&q)
+            it.info.id.to_lowercase().contains(&q)
+                || d.display_name(it).to_lowercase().contains(&q)
+                || d.qualified_name(it)
+                    .is_some_and(|n| n.to_lowercase().contains(&q))
         })
         .collect();
     results.sort_by(|a, b| {
