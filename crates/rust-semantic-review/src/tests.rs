@@ -694,6 +694,7 @@ fn semantic_calls() {
     );
     let stats = crate::semantic::refine(
         root,
+        root,
         std::slice::from_ref(root),
         Trust::Untrusted,
         None,
@@ -767,6 +768,7 @@ fn semantic_calls_through_a_body_import_in_macros() {
     let root = dir.path();
     let mut analysis = Analyzer::run(root, &crate::source::find_crates(root));
     crate::semantic::refine(
+        root,
         root,
         std::slice::from_ref(&root.to_path_buf()),
         Trust::Untrusted,
@@ -1476,6 +1478,7 @@ fn analyze_semantic(dir: &Path) -> crate::analyze::Analysis {
     let mut analysis = Analyzer::run(dir, &crate::source::find_crates(dir));
     crate::semantic::refine(
         dir,
+        dir,
         &[dir.to_path_buf()],
         Trust::Untrusted,
         None,
@@ -1484,6 +1487,71 @@ fn analyze_semantic(dir: &Path) -> crate::analyze::Analysis {
     )
     .unwrap();
     analysis
+}
+
+/// Analyzing one crate of a workspace from its directory, the types of the
+/// workspace's other crates are described too, with where they are defined
+/// instead of a guessed docs.rs link.
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_externals_of_other_workspace_crates() {
+    let ws = tempfile::tempdir().unwrap();
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/app\", \"crates/shared\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "crates/shared/Cargo.toml",
+            "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/shared/src/lib.rs",
+            "/// A handle.\npub struct Handle;\n",
+        ),
+        (
+            "crates/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nshared = { path = \"../shared\" }\n",
+        ),
+        (
+            "crates/app/src/lib.rs",
+            "pub fn get() -> shared::Handle {\n    shared::Handle\n}\n",
+        ),
+    ];
+    for (path, text) in files {
+        let p = ws.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let app = ws.path().join("crates/app");
+    let mut analysis = Analyzer::run(&app, &crate::source::find_crates(&app));
+    crate::semantic::refine(
+        &app,
+        ws.path(),
+        std::slice::from_ref(&app),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    let ext = &analysis.externals["shared::Handle"];
+    assert_eq!(ext.docs, "A handle.");
+    assert_eq!(ext.location.as_deref(), Some("crates/shared/src/lib.rs:2"));
+    assert_eq!(ext.url, None);
+    // Only the analyzed directory: outside it, nothing is described.
+    let mut analysis = Analyzer::run(&app, &crate::source::find_crates(&app));
+    crate::semantic::refine(
+        &app,
+        &app,
+        std::slice::from_ref(&app),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    assert!(!analysis.externals.contains_key("shared::Handle"));
 }
 
 /// Calls inside `#[test]` functions resolve like any others, in unit tests
@@ -1994,6 +2062,7 @@ fn analyze_semantic_after(from: &Path, to: &Path) -> (crate::analyze::Analysis, 
     let mut refine = |dir: &Path| {
         let mut analysis = Analyzer::run(dir, &crate::source::find_crates(dir));
         let stats = crate::semantic::refine(
+            dir,
             dir,
             &[dir.to_path_buf()],
             Trust::Untrusted,
