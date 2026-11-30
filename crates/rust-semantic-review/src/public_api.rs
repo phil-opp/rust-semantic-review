@@ -28,7 +28,6 @@ use ra_ap_syntax::{AstNode, Edition};
 use ra_ap_vfs::Vfs;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 
 /// Paths longer than this only arise from re-export cycles.
 const MAX_SEGMENTS: usize = 12;
@@ -93,22 +92,18 @@ struct Foreign {
 pub struct Ctx<'a> {
     pub db: &'a RootDatabase,
     pub vfs: &'a Vfs,
-    pub root: &'a Path,
+    pub paths: crate::semantic::Paths<'a>,
     pub by_name_pos: &'a HashMap<(String, LineCol), String>,
 }
 
 impl Ctx<'_> {
     /// The checkout-relative path of a file.
     fn rel(&self, file: ra_ap_vfs::FileId) -> Option<String> {
-        self.vfs
-            .file_path(file)
-            .as_path()
-            .and_then(|p| Path::new(p.as_str()).strip_prefix(self.root).ok())
-            .map(|p| p.display().to_string())
+        self.paths.rel(self.vfs, file)
     }
 
     fn file_text(&self, rel: &str) -> Option<String> {
-        std::fs::read_to_string(self.root.join(rel)).ok()
+        std::fs::read_to_string(self.paths.disk.join(rel)).ok()
     }
 }
 
