@@ -1,7 +1,7 @@
 //! Views of the module structure:
 //!
-//! - the *module map*: the module tree as nested boxes (parent above its
-//!   children), each listing its changed items, exposed ones first, with
+//! - the *module map*: the module tree as nested boxes (submodules below
+//!   their parent, shifted right and wrapped to the view's width), each listing its changed items, exposed ones first, with
 //!   one arrow per pair of modules whose items call each other;
 //! - the *matrix*: modules against modules, each cell counting the calls
 //!   from one module into another that involve a change.
@@ -214,6 +214,14 @@ pub fn render_map(app: &App) {
     });
 }
 
+/// Where a tree line leaves a module box's bottom and enters a submodule's
+/// top, from the box's left edge. Less than the shift of `.mm-kids`, so
+/// that the line runs left of the submodules.
+const TREE_INSET: f64 = 20.0;
+/// The gap above a row of submodules, as in `.mm-kids`; its tree lines
+/// cross it halfway.
+const TREE_GAP: f64 = 40.0;
+
 /// Arrows between module boxes, one per pair of modules, with the number
 /// of calls; and thin lines from each module to its submodules.
 pub fn draw_map_edges(app: &App) {
@@ -245,9 +253,11 @@ pub fn draw_map_edges(app: &App) {
             continue;
         }
         if let (Some(p), Some(c)) = (rect(&it.info.module), rect(&it.info.id)) {
-            let (x1, y1) = (p.0 + p.2 / 2.0, p.1 + p.3);
-            let (x2, y2) = (c.0 + c.2 / 2.0, c.1);
-            let my = (y1 + y2) / 2.0;
+            // Down the left of the submodules (which are shifted right by
+            // `.mm-kids`), then across the gap above the submodule's row.
+            let (x1, y1) = (p.0 + TREE_INSET, p.1 + p.3);
+            let (x2, y2) = (c.0 + TREE_INSET, c.1);
+            let my = y2 - TREE_GAP / 2.0;
             tree_lines.push(vec![(x1, y1), (x1, my), (x2, my), (x2, y2)]);
             svg.push_str(&format!(
                 r#"<path class="mm-tree-line" d="M{x1:.1},{y1:.1} V{my:.1} H{x2:.1} V{y2:.1}"/>"#
