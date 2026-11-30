@@ -569,8 +569,9 @@ fn entries_html(d: &Data, g: &Graph) -> String {
 
 /// One graph as an overview entry. A graph of a single function has
 /// that function as its heading, without the count and the "Calls" list,
-/// which would only repeat it.
-pub fn graph_html(d: &Data, i: usize, g: &Graph) -> String {
+/// which would only repeat it. Repeated at the start of the graph's
+/// section of changed items (`in_section`), as its structure only.
+pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
     let single = match (g.rows.as_slice(), g.roots.as_slice()) {
         ([row], [root]) if row.id == *root => d.item(root),
         _ => None,
@@ -676,6 +677,15 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph) -> String {
     } else {
         format!(r#"<span class="dim">{count}</span>"#)
     };
+    if in_section {
+        // Under the section's heading, which names the graph: only its
+        // structure, since its types and tests follow as cards.
+        return format!(
+            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}<span class="rv-group">{}</span></div><div class="cg-facts">{}{calls}</div></div>"#,
+            crate::review::group_html(ids),
+            entries_html(d, g),
+        );
+    }
     format!(
         r#"<div class="irow cgraph" id="cgraph-{i}"><div class="ihead"><span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
@@ -770,7 +780,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         .graphs
         .iter()
         .enumerate()
-        .map(|(i, g)| graph_html(d, i, g))
+        .map(|(i, g)| graph_html(d, i, g, false))
         .collect();
     let extra = |label: &str, ids: &[String], what: &str| {
         if ids.is_empty() {

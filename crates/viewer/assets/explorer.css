@@ -1213,12 +1213,17 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi-h { position: sticky; top: -22px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
   margin: 0 -34px; padding: 8px 34px; background: color-mix(in srgb, var(--border) 35%, var(--bg));
   border-block: 1px solid var(--border); }
+/* The graph's structure, as part of the band, but scrolling away. */
+.cgi-h:has(+ .cgi-sum) { border-bottom-color: transparent; }
+.irow.cgraph.cgi-sum { margin: 0 -34px 12px; padding: 0 34px 10px; border: none; border-bottom: 1px solid var(--border); border-radius: 0;
+  background: color-mix(in srgb, var(--border) 35%, var(--bg)); }
 .cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .cgi-title code { font: 600 15px var(--mono); }
 .cgi-acts { display: flex; gap: 4px; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }
 @media (max-width: 760px) {
   .cgi-h { top: -14px; margin: 0 -12px; padding: 8px 12px; }
+  .irow.cgraph.cgi-sum { margin: 0 -12px 12px; padding: 0 12px 10px; }
 }
 
 /* Changed call graphs (overview): one card per graph, its parts

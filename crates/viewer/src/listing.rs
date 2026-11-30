@@ -193,7 +193,12 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
-    let groups: String = s.groups.iter().map(|g| group_html(d, g)).collect();
+    let mut groups: String = s.groups.iter().map(|g| group_html(d, g)).collect();
+    // The graph's structure, under the heading, so that the section can be
+    // read without going back to the summaries.
+    if let Part::Graph(i) = s.part {
+        groups = crate::graphs::graph_html(d, i, &gs.graphs[i], true) + &groups;
+    }
     let (id, head) = match s.part {
         Part::Graph(i) => (format!("cgitems-{i}"), graph_head(d, i, &gs.graphs[i])),
         part => {
