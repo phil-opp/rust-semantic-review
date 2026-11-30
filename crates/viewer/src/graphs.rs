@@ -12,7 +12,12 @@
 //! they are listed under the graphs they reach.
 //!
 //! Only resolved calls are followed, so a function called only through a
-//! trait or from inside a macro starts a graph of its own.
+//! trait or from inside a macro starts a graph of its own. A trait impl's
+//! method that nothing calls by a resolved call (`fmt` of a `Display`
+//! impl, called by `format!`) is the exception: its graph joins the first
+//! graph that uses its type, after that graph's own functions, so that it
+//! is listed with the type rather than alone. That says only where the
+//! type is used, not that the graph calls the method.
 
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
@@ -55,6 +60,10 @@ pub struct Row {
     pub depth: usize,
     /// The unchanged item through which its caller in the graph calls it.
     pub via: Option<String>,
+    /// The type of the trait impl whose method this row is, for a row
+    /// that the graph lists because it uses that type, not because one of
+    /// its functions calls the method (see the module docs).
+    pub impl_of: Option<String>,
 }
 
 /// The changed call graphs of the PR, and the changes they don't cover.
@@ -254,6 +263,7 @@ pub fn graphs(d: &Data) -> Graphs {
         g.types = types.iter().map(|t| t.info.id.clone()).collect();
         used.extend(g.types.iter().cloned());
     }
+    join_trait_impls(d, &mut graphs);
 
     // Tests, under every graph they reach.
     let mut tests: Vec<&Item> = d.items().filter(|it| it.info.test).collect();
@@ -327,6 +337,68 @@ pub fn graphs(d: &Data) -> Graphs {
     out
 }
 
+/// The type of trait impl method `id` that no resolved call reaches,
+/// apart from tests: `fmt` of `impl Display for Token` gives `Token`.
+fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
+    let it = d.item(id)?;
+    it.info.trait_ref.as_ref()?;
+    let ty = d.item(it.info.self_ty.as_deref()?)?;
+    let called = callers_of(d, id)
+        .iter()
+        .any(|c| d.item(c).is_some_and(|c| !is_test(c)));
+    (!called).then_some(ty.info.id.as_str())
+}
+
+/// Moves each graph whose roots are all uncalled trait impl methods (see
+/// the module docs) into the first other graph that uses the type of its
+/// first root.
+fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
+    let impl_of: Vec<Option<String>> = graphs
+        .iter()
+        .map(|g| {
+            let tys: Vec<&str> = g
+                .roots
+                .iter()
+                .map_while(|r| uncalled_impl_of(d, r))
+                .collect();
+            (tys.len() == g.roots.len())
+                .then(|| tys.first().map(|t| t.to_string()))
+                .flatten()
+        })
+        .collect();
+    let mut joined = vec![false; graphs.len()];
+    for i in 0..graphs.len() {
+        let Some(ty) = &impl_of[i] else { continue };
+        // Into a graph of other functions, not into one that is moved
+        // itself.
+        let Some(to) =
+            (0..graphs.len()).find(|&j| impl_of[j].is_none() && graphs[j].types.contains(ty))
+        else {
+            continue;
+        };
+        let from = std::mem::take(&mut graphs[i]);
+        joined[i] = true;
+        let roots: HashSet<&String> = from.roots.iter().collect();
+        let g = &mut graphs[to];
+        for mut row in from.rows {
+            if roots.contains(&row.id) {
+                row.impl_of = d.item(&row.id).and_then(|it| it.info.self_ty.clone());
+            }
+            g.rows.push(row);
+        }
+        for t in from.types {
+            if !g.types.contains(&t) {
+                g.types.push(t);
+            }
+        }
+    }
+    let mut i = 0;
+    graphs.retain(|_| {
+        i += 1;
+        !joined[i - 1]
+    });
+}
+
 /// A graph's rows: depth first from each root, in call order, each
 /// function once.
 fn build(d: &Data, roots: &[&str], kids: &HashMap<&str, BTreeMap<&str, Option<&str>>>) -> Graph {
@@ -346,6 +418,7 @@ fn build(d: &Data, roots: &[&str], kids: &HashMap<&str, BTreeMap<&str, Option<&s
             id: id.to_string(),
             depth,
             via: via.map(str::to_string),
+            impl_of: None,
         });
         let Some(next) = kids.get(id) else { return };
         let Some(it) = d.item(id) else { return };
@@ -634,6 +707,13 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
                 plain_link(d, v, "Unchanged item in between")
             )
         });
+        let via = match &r.impl_of {
+            Some(ty) => format!(
+                r#" <span class="dim" title="Listed here because the graph uses {}, not because the graph calls it">· no resolved caller</span>"#,
+                esc(&d.display_name_of(ty))
+            ),
+            None => via,
+        };
         format!(
             r#"<li style="--depth:{}">{}{via} {} {}</li>"#,
             r.depth.min(MAX_INDENT),
@@ -795,7 +875,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     format!(
         r#"<h2>Changed call graphs <span class="h-note">{note}</span> {}</h2>{graphs}{}{}{}"#,
         crate::pages::help_html(
-            "Each graph starts at a changed function that no other changed function calls, and lists the changed functions it reaches, in call order (indented by call depth). Graphs that share a function are merged. Only resolved calls are followed. Functions without a badge changed; new ones are marked. Test helpers are listed with the tests that call them."
+            "Each graph starts at a changed function that no other changed function calls, and lists the changed functions it reaches, in call order (indented by call depth). Graphs that share a function are merged. Only resolved calls are followed; a trait impl's method that no resolved call reaches is listed with the first graph that uses its type. Functions without a badge changed; new ones are marked. Test helpers are listed with the tests that call them."
         ),
         extra("Other changed tests", &gs.tests, "reach no graph"),
         extra(
@@ -976,6 +1056,73 @@ mod tests {
         assert_eq!(gs.graphs[0].tests, vec!["c::tests::t"]);
         assert_eq!(gs.graphs[0].helpers, vec!["c::tests::decode"]);
         assert_eq!(gs.tests, vec!["c::tests::lone_helper"]);
+    }
+
+    #[test]
+    fn uncalled_trait_impl_methods_join_the_first_graph_that_uses_their_type() {
+        use Status::*;
+        let method = |id: &str, ty: &str, calls: &[&str]| {
+            let (id, mut it) = item(id, Kind::Method, false, Changed, calls);
+            it.info.trait_ref = Some(model::Ref {
+                id: None,
+                path: "core::fmt::Display".into(),
+            });
+            it.info.self_ty = Some(ty.into());
+            (id, it)
+        };
+        let mut d = data(vec![
+            f("c::a", Changed, &["c::a2"]),
+            f("c::a2", Changed, &[]),
+            f("c::b", Changed, &[]),
+            item("c::Ty", Kind::Struct, false, Changed, &[]),
+            method("c::Ty::<impl Display>::fmt", "c::Ty", &["c::render"]),
+            f("c::render", Changed, &[]),
+            // Called by a resolved call: a graph of its own as before.
+            method("c::Ty::<impl From<u8>>::from", "c::Ty", &[]),
+            f("c::make", Changed, &["c::Ty::<impl From<u8>>::from"]),
+            // Its type is used by no other graph.
+            item("c::Lone", Kind::Struct, false, Added, &[]),
+            method("c::Lone::<impl Display>::fmt", "c::Lone", &[]),
+        ]);
+        for id in ["c::a2", "c::b", "c::Ty::<impl Display>::fmt"] {
+            let it = d.out.items.get_mut(id).unwrap();
+            it.info.uses.insert(model::Use {
+                to: "c::Ty".into(),
+                ctx: model::UseCtx::Body,
+            });
+        }
+        let it = d.out.items.get_mut("c::Lone::<impl Display>::fmt").unwrap();
+        it.info.uses.insert(model::Use {
+            to: "c::Lone".into(),
+            ctx: model::UseCtx::Body,
+        });
+        let d = data(d.out.items.clone().into_iter().collect());
+        let gs = graphs(&d);
+        assert_eq!(
+            roots(&gs),
+            vec![
+                vec!["c::a"],
+                vec!["c::make"],
+                vec!["c::Lone::<impl Display>::fmt"],
+                vec!["c::b"],
+            ]
+        );
+        let rows: Vec<(&str, usize, Option<&str>)> = gs.graphs[0]
+            .rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.depth, r.impl_of.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("c::a", 0, None),
+                ("c::a2", 1, None),
+                ("c::Ty::<impl Display>::fmt", 0, Some("c::Ty")),
+                ("c::render", 1, None),
+            ]
+        );
+        assert_eq!(gs.graphs[0].types, vec!["c::Ty"]);
+        assert_eq!(gs.graphs[2].types, vec!["c::Lone"]);
     }
 
     #[test]
