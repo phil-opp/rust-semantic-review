@@ -1220,6 +1220,14 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .cgi-title code { font: 600 15px var(--mono); }
 .cgi-acts { display: flex; gap: 4px; }
+/* In review mode, a card whose items are all reviewed starts folded. */
+.cgi-toggle { display: none; }
+.reviewing .cgi-done .cgi-toggle { display: inline-block; }
+.cgi-toggle .cgi-hide, .cgi-open .cgi-toggle .cgi-show { display: none; }
+.cgi-open .cgi-toggle .cgi-hide { display: inline; }
+.reviewing .cgi-done:not(.cgi-open) > :not(.cgi-h) { display: none; }
+.reviewing .cgi-done:not(.cgi-open) { padding-bottom: 0; }
+.reviewing .cgi-done:not(.cgi-open) > .cgi-h { border-bottom: none; border-radius: 9px; }
 /* "↳ called by f" on top of a function's card. */
 .cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }

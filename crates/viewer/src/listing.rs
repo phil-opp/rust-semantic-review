@@ -209,10 +209,13 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     // The graph's structure, under the heading, so that the section can be
     // read without going back to the summaries.
     if let Part::Graph(i) = s.part {
-        groups = crate::graphs::graph_html(d, i, &gs.graphs[i], true) + &groups;
+        groups = crate::graphs::graph_html(d, i, gs.graphs.len(), &gs.graphs[i], true) + &groups;
     }
     let (id, head) = match s.part {
-        Part::Graph(i) => (format!("cgitems-{i}"), graph_head(d, i, &gs.graphs[i])),
+        Part::Graph(i) => (
+            format!("cgitems-{i}"),
+            graph_head(d, i, gs.graphs.len(), &gs.graphs[i]),
+        ),
         part => {
             let (key, title, what) = match part {
                 Part::Tests => ("tests", "Other changed tests", "reach no graph"),
@@ -232,12 +235,29 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
             )
         }
     };
-    format!(r#"<section class="cgi" id="{id}"><div class="cgi-h">{head}</div>{groups}</section>"#)
+    // A section whose items are all reviewed starts folded to its heading
+    // in review mode. Only when the overview is rendered, so that the
+    // last mark doesn't fold the items away under the pointer.
+    let units = s.groups.iter().flatten().map(String::as_str);
+    let reviewed = units.clone().any(|id| crate::review::mark(id).is_some())
+        && crate::review::open_count(units) == 0;
+    let (class, toggle) = if reviewed {
+        (
+            "cgi cgi-done",
+            r#"<a class="btn cgi-toggle" data-cgi-toggle title="All reviewed: show or hide the items"><span class="cgi-show">✓ Show items ▾</span><span class="cgi-hide">Hide items ▴</span></a>"#,
+        )
+    } else {
+        ("cgi", "")
+    };
+    format!(
+        r#"<section class="{class}" id="{id}"><div class="cgi-h">{head}{toggle}</div>{groups}</section>"#
+    )
 }
 
 /// A graph section's heading: its roots, with links to the graph on the
 /// canvas and in the call view, and back to its summary.
-fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
+fn graph_head(d: &Data, i: usize, n: usize, g: &Graph) -> String {
+    let number = i + 1;
     let roots: String = g
         .roots
         .iter()
@@ -267,11 +287,10 @@ fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
         )
     });
     format!(
-        r#"<span class="cgi-title"><span class="dim">Call graph</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
+        r#"<span class="cgi-title"><span class="dim">Graph {number} of {n}</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
     )
 }
 
-/// An item and what belongs to it, as one card.
 /// "↳ called by `f`" for each function of graph `g` but its roots: the
 /// function above it in the graph's call order, one level less deep.
 fn callers_html<'a>(d: &Data, g: &'a Graph) -> HashMap<&'a str, String> {
@@ -302,6 +321,7 @@ fn callers_html<'a>(d: &Data, g: &'a Graph) -> HashMap<&'a str, String> {
     out
 }
 
+/// An item and what belongs to it, as one card.
 fn group_html(d: &Data, ids: &[String], caller: &str) -> String {
     let rows: String = ids
         .iter()

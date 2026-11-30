@@ -571,7 +571,7 @@ fn entries_html(d: &Data, g: &Graph) -> String {
 /// that function as its heading, without the count and the "Calls" list,
 /// which would only repeat it. Repeated at the start of the graph's
 /// section of changed items (`in_section`), as its structure only.
-pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
+pub fn graph_html(d: &Data, i: usize, n: usize, g: &Graph, in_section: bool) -> String {
     let single = match (g.rows.as_slice(), g.roots.as_slice()) {
         ([row], [root]) if row.id == *root => d.item(root),
         _ => None,
@@ -672,10 +672,18 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
                 .filter(|t| d.item(t).is_some_and(changed))
                 .map(String::as_str),
         );
-    let count = if count.is_empty() {
-        count
+    // "Graph 2 of 5", so that a graph's summary and its card of diffs
+    // can be matched up. The card's heading says it already.
+    let number = if in_section {
+        String::new()
     } else {
-        format!(r#"<span class="dim">{count}</span>"#)
+        format!("Graph {} of {n}", i + 1)
+    };
+    let count = match (number.is_empty(), count.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!(r#"<span class="dim">{number}</span>"#),
+        (true, false) => format!(r#"<span class="dim">{count}</span>"#),
+        (false, false) => format!(r#"<span class="dim">{number} · {count}</span>"#),
     };
     if in_section {
         // Under the section's heading, which names the graph: only its
@@ -780,7 +788,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         .graphs
         .iter()
         .enumerate()
-        .map(|(i, g)| graph_html(d, i, g, false))
+        .map(|(i, g)| graph_html(d, i, gs.graphs.len(), g, false))
         .collect();
     let extra = |label: &str, ids: &[String], what: &str| {
         if ids.is_empty() {
