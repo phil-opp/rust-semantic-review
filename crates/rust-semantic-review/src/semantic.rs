@@ -712,28 +712,40 @@ impl Workspace {
                 }
             }
         };
-        if changes.iter().any(|(rel, _)| model_input(rel)) {
+        let model_changed = changes.iter().any(|(rel, new, existed)| {
+            model_input(rel) || (new.is_some() != *existed && target_file(rel))
+        });
+        if model_changed {
             return Ok(false);
         }
-        for (rel, contents) in changes.into_iter().filter(|(rel, _)| rel.ends_with(".rs")) {
+        for (rel, contents, _) in changes.into_iter().filter(|(rel, ..)| rel.ends_with(".rs")) {
             let path = vfs_path(&self.vfs_root.join(&rel)).context("a path is not UTF-8")?;
             self.vfs.set_file_contents(path, contents);
         }
         let mut change = ChangeWithProcMacros::default();
         let mut created_or_deleted = false;
         let files = self.vfs.take_changes();
-        let file_ids: Vec<ra_ap_vfs::FileId> = files.keys().copied().collect();
-        // The crates of the changed files, before and after the change (a
-        // file may be removed, or added).
+        // The crates of the changed files, before the change (except for
+        // added files, which have none yet) and after it (except for removed
+        // ones, which have none any more).
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for (&id, file) in &files {
+            if !file.is_created() {
+                before.push(id);
+            }
+            if file.exists() {
+                after.push(id);
+            }
+        }
         let mut changed_crates = HashSet::new();
-        let mut add_crates = |host: &AnalysisHost| -> Result<()> {
+        let mut add_crates = |host: &AnalysisHost, ids: &[ra_ap_vfs::FileId]| -> Result<()> {
             let ra = host.analysis();
-            for &file in &file_ids {
+            for &file in ids {
                 changed_crates.extend(ra.relevant_crates_for(file)?);
             }
             Ok(())
         };
-        add_crates(&self.host).map_err(|_| anyhow::anyhow!("cancelled"))?;
+        add_crates(&self.host, &before).map_err(|_| anyhow::anyhow!("cancelled"))?;
         for (_, file) in files {
             created_or_deleted |= file.is_created_or_deleted();
             let text = match file.change {
@@ -748,7 +760,7 @@ impl Workspace {
             change.set_roots(self.folders.partition(&self.vfs));
         }
         self.host.apply_change(change);
-        add_crates(&self.host).map_err(|_| anyhow::anyhow!("cancelled"))?;
+        add_crates(&self.host, &after).map_err(|_| anyhow::anyhow!("cancelled"))?;
         let ra = self.host.analysis();
         let mut affected = HashSet::new();
         for krate in changed_crates {
@@ -763,10 +775,25 @@ impl Workspace {
     }
 }
 
+/// Whether a file at `rel` may be a target that Cargo finds by its path:
+/// adding or removing one adds or removes a crate. Also true for some
+/// modules (a file in a `tests` module directory, say).
+fn target_file(rel: &str) -> bool {
+    let names: Vec<&str> = rel.rsplit('/').take(4).collect();
+    let name = |i: usize| names.get(i).copied().unwrap_or("");
+    let target_dir = |i: usize| {
+        matches!(name(i), "tests" | "examples" | "benches")
+            || (name(i) == "bin" && name(i + 1) == "src")
+    };
+    (matches!(name(0), "lib.rs" | "main.rs") && name(1) == "src")
+        || target_dir(1)
+        || (name(0) == "main.rs" && target_dir(2))
+}
+
 /// The files that differ between two trees, by path relative to them,
-/// with their contents in `new` (`None` if `new` doesn't have them).
-/// `.git` and `target` directories are left out.
-fn tree_changes(old: &Path, new: &Path) -> Result<Vec<(String, Option<Vec<u8>>)>> {
+/// with their contents in `new` (`None` if `new` doesn't have them) and
+/// whether `old` has them. `.git` and `target` directories are left out.
+fn tree_changes(old: &Path, new: &Path) -> Result<Vec<(String, Option<Vec<u8>>, bool)>> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<PathBuf>) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -791,7 +818,7 @@ fn tree_changes(old: &Path, new: &Path) -> Result<Vec<(String, Option<Vec<u8>>)>
         let (before, after) = (read(old), read(new));
         if before != after {
             let rel = rel.to_str().context("a path is not UTF-8")?.to_string();
-            changes.push((rel, after));
+            changes.push((rel, after, before.is_some()));
         }
     }
     Ok(changes)
@@ -977,6 +1004,30 @@ mod tests {
         );
         // Without a module path it is not an item.
         assert_eq!(parse_hover("```rust\nlet x: u8\n```"), None);
+    }
+
+    #[test]
+    fn cargo_targets_are_found_by_path() {
+        for rel in [
+            "src/lib.rs",
+            "a/src/main.rs",
+            "src/bin/tool.rs",
+            "src/bin/tool/main.rs",
+            "tests/it.rs",
+            "a/tests/it/main.rs",
+            "examples/demo.rs",
+            "benches/b.rs",
+        ] {
+            assert!(target_file(rel), "{rel}");
+        }
+        for rel in [
+            "src/env.rs",
+            "src/parser/mod.rs",
+            "tests/it/util.rs",
+            "bin/x.rs",
+        ] {
+            assert!(!target_file(rel), "{rel}");
+        }
     }
 
     #[test]

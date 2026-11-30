@@ -695,6 +695,7 @@ fn semantic_calls() {
         std::slice::from_ref(root),
         Trust::Untrusted,
         None,
+        &mut Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -768,6 +769,7 @@ fn semantic_calls_through_a_body_import_in_macros() {
         std::slice::from_ref(&root.to_path_buf()),
         Trust::Untrusted,
         None,
+        &mut Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -1440,6 +1442,7 @@ fn analyze_semantic(dir: &Path) -> crate::analyze::Analysis {
         &[dir.to_path_buf()],
         Trust::Untrusted,
         None,
+        &mut Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -1921,4 +1924,61 @@ fn crate_lines_changed(it: &model::Item) -> Vec<String> {
         }
     }
     out
+}
+
+/// The analysis of `to` with the workspace loaded for `from` and then
+/// given `to`'s files, and how many workspaces were updated instead of
+/// loaded.
+#[cfg(feature = "semantic")]
+fn analyze_semantic_after(from: &Path, to: &Path) -> (crate::analyze::Analysis, usize) {
+    let mut cache = Default::default();
+    let mut refine = |dir: &Path| {
+        let mut analysis = Analyzer::run(dir, &crate::source::find_crates(dir));
+        let stats = crate::semantic::refine(
+            dir,
+            &[dir.to_path_buf()],
+            Trust::Untrusted,
+            None,
+            &mut cache,
+            &mut analysis,
+        )
+        .unwrap();
+        (analysis, stats.updated)
+    };
+    refine(from);
+    refine(to)
+}
+
+/// A workspace loaded for one tree and given the files of the next one
+/// analyzes it as a fresh load does, with files added (the demo's
+/// `env.rs`) and removed.
+#[cfg(feature = "semantic")]
+#[test]
+fn updated_workspace_matches_a_fresh_load() {
+    let json = |a: &crate::analyze::Analysis| serde_json::to_value(a).unwrap();
+    for (from, to) in [("base", "head"), ("head", "base")] {
+        let (from, to) = (fixture(from), fixture(to));
+        let (updated, n) = analyze_semantic_after(&from, &to);
+        assert_eq!(n, 1, "the workspace is updated, not loaded again");
+        assert_eq!(json(&updated), json(&analyze_semantic(&to)));
+    }
+}
+
+/// An added integration test is a crate of its own: the workspace is
+/// loaded again, as only a load finds the new crate.
+#[cfg(feature = "semantic")]
+#[test]
+fn added_target_loads_the_workspace_again() {
+    let lib = ("src/lib.rs", "pub fn f() {}\n");
+    let base = write_crate(&[lib]);
+    let head = write_crate(&[lib, ("tests/it.rs", "#[test]\nfn t() {\n    t::f();\n}\n")]);
+    let (updated, n) = analyze_semantic_after(base.path(), head.path());
+    assert_eq!(n, 0);
+    assert!(
+        updated.items["test:it::t"]
+            .info
+            .calls
+            .iter()
+            .any(|c| c.to == "t::f")
+    );
 }
