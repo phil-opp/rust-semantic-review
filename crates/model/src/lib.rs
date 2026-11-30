@@ -306,6 +306,27 @@ pub struct DiffNote {
     /// the old one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs: Option<String>,
+    /// Whether the note is about a piece (parameter, field, variant…) that
+    /// was added, removed, or replaced by another one in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<PieceChange>,
+    /// For a replaced member: the member it replaced, and its doc comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_docs: Option<String>,
+}
+
+/// See [`DiffNote::change`]. A piece that was removed and another one
+/// added in its place (same position, nothing else added or removed
+/// there) is `Replaced`: whether it was renamed can't be told apart from
+/// a new piece that took the old one's place.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PieceChange {
+    Added,
+    Removed,
+    Replaced,
 }
 
 /// A signature diff aligned on syntax: parameters, generic parameters,

@@ -5,7 +5,7 @@ use super::{
     highlight::{Links, code_html},
 };
 use crate::data::Data;
-use model::{DiffSpan, Ref, SigDiff};
+use model::{DiffSpan, PieceChange, Ref, SigDiff};
 use std::collections::BTreeMap;
 
 /// Splits code into identifiers, whitespace runs and single other
@@ -228,17 +228,64 @@ pub fn structured_diff_html(
                 .map(u32::to_string)
                 .collect::<Vec<_>>()
                 .join(" ");
+            let docs = match (n.change, n.old_docs.as_deref(), n.docs.as_deref()) {
+                // A replaced member: how its docs changed.
+                (Some(PieceChange::Replaced), Some(old), new) if Some(old) != new => {
+                    let html = super::docs_diff::marked_html(super::docs_diff::docs_diff_segs(
+                        d,
+                        old,
+                        new.unwrap_or_default(),
+                        &BTreeMap::new(),
+                    ));
+                    format!(r#"<div class="docs note-docs note-docs-diff">{html}</div>"#)
+                }
+                (_, _, Some(docs)) => member_docs_html(d, docs),
+                _ => String::new(),
+            };
             format!(
-                r#"<li data-gs="{groups}">{}{}</li>"#,
-                note_html(&n.text),
-                n.docs
-                    .as_deref()
-                    .map(|docs| member_docs_html(d, docs))
-                    .unwrap_or_default()
+                r#"<li data-gs="{groups}"{}>{}{docs}</li>"#,
+                n.change.map_or(String::new(), |c| format!(
+                    r#" class="nc-{}""#,
+                    change_name(c)
+                )),
+                change_note_html(&n.text, n.change),
             )
         })
         .collect();
     format!(r#"<div class="sig-block">{sig}<ul class="sig-notes">{notes}</ul></div>"#)
+}
+
+fn change_name(c: PieceChange) -> &'static str {
+    match c {
+        PieceChange::Added => "added",
+        PieceChange::Removed => "removed",
+        PieceChange::Replaced => "replaced",
+    }
+}
+
+/// The text of a note about an added, removed or replaced piece: a `+`,
+/// `−` or `±` in front, as in a diff's gutter, and the word that says what
+/// happened in the same color.
+fn change_note_html(text: &str, change: Option<PieceChange>) -> String {
+    let Some(c) = change else {
+        return note_html(text);
+    };
+    let (sign, word) = match c {
+        PieceChange::Added => ("+", " added"),
+        PieceChange::Removed => ("−", " removed"),
+        PieceChange::Replaced => ("±", " replaced by "),
+    };
+    let name = change_name(c);
+    let sign = format!(r#"<span class="nc-sign" title="{name}">{sign}</span>"#);
+    match text.rfind(word) {
+        Some(i) => format!(
+            r#"{sign}{}<span class="nc-word">{}</span>{}"#,
+            note_html(&text[..i]),
+            esc(word),
+            note_html(&text[i + word.len()..])
+        ),
+        None => format!("{sign}{}", note_html(text)),
+    }
 }
 
 /// A field's or variant's doc comment under its note: the first paragraph,

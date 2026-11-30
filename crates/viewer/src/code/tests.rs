@@ -140,12 +140,35 @@ fn structured_signature_diff() {
             },
             DiffSpan::Same { text: "}".into() },
         ],
-        notes: vec![model::DiffNote {
-            text: "variant `B` removed".into(),
-            groups: vec![1],
-            member: Some("B".into()),
-            docs: None,
-        }],
+        notes: vec![
+            model::DiffNote {
+                text: "variant `B` removed".into(),
+                groups: vec![1],
+                member: Some("B".into()),
+                docs: None,
+                change: None,
+                old_member: None,
+                old_docs: None,
+            },
+            model::DiffNote {
+                text: "variant `D` added".into(),
+                groups: vec![3],
+                member: Some("D".into()),
+                docs: Some("The new one.".into()),
+                change: Some(model::PieceChange::Added),
+                old_member: None,
+                old_docs: None,
+            },
+            model::DiffNote {
+                text: "field `a: u8` replaced by `b: u16`".into(),
+                groups: vec![4, 5],
+                member: Some("b".into()),
+                docs: Some("The wide one.".into()),
+                change: Some(model::PieceChange::Replaced),
+                old_member: Some("a".into()),
+                old_docs: Some("The narrow one.".into()),
+            },
+        ],
     };
     let html = structured_diff_html(&d, &diff, &BTreeMap::new(), &[]);
     assert!(html.contains(r#"<span class="wrap" data-g="2""#), "{html}");
@@ -158,6 +181,23 @@ fn structured_signature_diff() {
         "{html}"
     );
     assert!(!html.contains("sig-gutter"), "{html}");
+    // Added, removed and replaced pieces get a sign and a colored word.
+    assert!(
+        html.contains(
+            r#"<li data-gs="3" class="nc-added"><span class="nc-sign" title="added">+</span>variant <code>D</code><span class="nc-word"> added</span>"#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<span class="nc-sign" title="replaced">±</span>field <code>a: u8</code><span class="nc-word"> replaced by </span><code>b: u16</code>"#
+        ),
+        "{html}"
+    );
+    // A replaced piece's docs as a diff of the old ones.
+    assert!(html.contains("note-docs-diff"), "{html}");
+    assert!(html.contains("narrow"), "{html}");
+    assert!(html.contains("wide"), "{html}");
     // A removed line's indentation and line break are not marked.
     assert!(
         html.contains("\n    <del class=\"sd\" data-g=\"1\">B,</del>\n    C("),

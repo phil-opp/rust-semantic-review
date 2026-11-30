@@ -534,6 +534,16 @@ a.ref:hover { text-decoration: underline; }
 .sig-notes code { font-size: 12px; color: var(--text); background: var(--bg-code); padding: 0 3px; border-radius: 3px; }
 .sig-notes .note-docs { color: var(--text); font-size: 13px; margin: 2px 0 6px; }
 .sig-notes .note-docs p { margin: 2px 0; }
+/* Notes about added, removed or replaced pieces: their sign in place of the bullet. */
+.sig-notes li.nc-added, .sig-notes li.nc-removed, .sig-notes li.nc-replaced { list-style: none; }
+.sig-notes .nc-sign { display: inline-block; width: 14px; margin: 0 4px 0 -18px; text-align: center; font-family: var(--code-font); font-weight: 700; border-radius: 3px; }
+.sig-notes .nc-word { font-weight: 700; }
+.sig-notes .nc-added .nc-sign { color: var(--added); background: var(--added-bg); }
+.sig-notes .nc-added .nc-word { color: var(--added); }
+.sig-notes .nc-removed .nc-sign { color: var(--removed); background: var(--removed-bg); }
+.sig-notes .nc-removed .nc-word { color: var(--removed); }
+.sig-notes .nc-replaced .nc-sign { color: var(--changed); background: var(--changed-bg); }
+.sig-notes .nc-replaced .nc-word { color: var(--changed); }
 .sig-notes .note-more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .sig-note { font-size: 12px; color: var(--muted); }
 .legend-bars { display: flex; gap: 10px; margin-top: 6px !important; }
