@@ -131,6 +131,7 @@ pub fn mark(items: &mut BTreeMap<String, Item>) {
             len: len as u32,
             other: other.id.clone(),
             other_line: (other.first_line + other_start) as u32,
+            extracted: false,
         };
         if let Some(it) = items.get_mut(&add.id) {
             it.moved_lines.push(block('+', i, rem, j));

@@ -237,6 +237,7 @@ fn weight(x: u32) -> u32 {
             len: 1,
             other: "t::weight".into(),
             other_line: 10,
+            extracted: false,
         }]
     );
     assert_eq!(
@@ -247,6 +248,7 @@ fn weight(x: u32) -> u32 {
             len: 1,
             other: "t::run".into(),
             other_line: 4,
+            extracted: false,
         }]
     );
 }
@@ -1921,4 +1923,114 @@ fn crate_lines_changed(it: &model::Item) -> Vec<String> {
         }
     }
     out
+}
+
+#[test]
+fn signatures_that_only_start_using_an_alias_keep_their_type() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "use std::sync::Arc;
+
+pub type Batch = Vec<Arc<Option<String>>>;
+
+pub fn shelf() -> Vec<Arc<Option<String>>> {
+    Vec::new()
+}
+
+pub fn count() -> u32 {
+    0
+}
+
+pub fn first() -> Result<u8, std::fmt::Error> {
+    Ok(0)
+}
+
+pub struct Crate {
+    pub items: Vec<u8>,
+}
+
+impl Crate {
+    pub fn empty() -> Crate {
+        Crate { items: Vec::new() }
+    }
+}
+",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "use std::sync::Arc;
+
+pub type Batch = Vec<Entry>;
+
+/// One entry.
+pub type Entry = Arc<Option<String>>;
+
+pub fn shelf() -> Batch {
+    Vec::new()
+}
+
+pub type Num = u64;
+
+pub fn count() -> Num {
+    0
+}
+
+pub type Res<T> = Result<T, std::fmt::Error>;
+
+pub fn first() -> Res<u8> {
+    Ok(0)
+}
+
+type Bytes = Vec<u8>;
+
+pub struct Crate {
+    pub items: Bytes,
+}
+
+impl Crate {
+    pub fn empty() -> Self {
+        Crate { items: Vec::new() }
+    }
+}
+",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let api = |id: &str| {
+        let a = out.items[id].api.as_ref().unwrap();
+        (a.level, a.reasons.join("; "))
+    };
+    let same = (
+        model::ApiLevel::Compatible,
+        "same type, written via a type alias".to_string(),
+    );
+    assert_eq!(api("t::Batch"), same);
+    assert_eq!(api("t::shelf"), same);
+    assert_eq!(api("t::Crate"), same);
+    assert_eq!(
+        api("t::Crate::empty"),
+        (
+            model::ApiLevel::Compatible,
+            "same types, only written differently".to_string()
+        )
+    );
+    // A different type stays a change, and so (for now) does a generic
+    // alias.
+    assert_eq!(api("t::count").0, model::ApiLevel::Breaking);
+    assert_eq!(api("t::first").0, model::ApiLevel::Breaking);
+
+    // `Entry` names what `Batch` spelled out; `Num` names a new type.
+    let entry = &out.items["t::Entry"];
+    assert_eq!(entry.status, Status::Added);
+    assert_eq!(
+        entry.moved_lines,
+        [model::MovedLines {
+            side: '+',
+            start: 1,
+            len: 1,
+            other: "t::Batch".into(),
+            other_line: 3,
+            extracted: true,
+        }]
+    );
+    assert!(out.items["t::Num"].moved_lines.is_empty());
 }

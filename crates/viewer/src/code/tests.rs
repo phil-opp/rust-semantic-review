@@ -1235,6 +1235,7 @@ fn moved_lines_are_marked_with_where_they_went() {
         len: 1,
         other: "c::g".into(),
         other_line: 7,
+        extracted: false,
     }];
     let html = d.source_html(&it, Some(true), false);
     assert!(html.contains(r#"class="ln del mv""#), "{html}");
