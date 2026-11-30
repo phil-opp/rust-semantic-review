@@ -290,8 +290,19 @@ pub fn render_sidebar(app: &App) {
 
 /// An item's row in the overview's list of changed items, with its
 /// module, since the list isn't by module.
-pub fn overview_row(d: &Data, it: &Item, member: bool) -> String {
-    item_row_in(d, it, &it.info.module, false, member, true, true)
+/// Without the module (`with_module` false) when the section around it
+/// names it.
+pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool) -> String {
+    item_row_in(
+        d,
+        it,
+        &it.info.module,
+        false,
+        member,
+        true,
+        true,
+        with_module,
+    )
 }
 
 /// One item in a listing: kind, name, status, signature and first docs paragraph.
@@ -305,9 +316,10 @@ fn item_row(
     // already does.
     badge: bool,
 ) -> String {
-    item_row_in(d, it, scope, context, member, badge, false)
+    item_row_in(d, it, scope, context, member, badge, false, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn item_row_in(
     d: &Data,
     it: &Item,
@@ -315,11 +327,13 @@ fn item_row_in(
     context: bool,
     member: bool,
     badge: bool,
-    // On the overview: with the item's module, and the body rendered once
-    // it comes near the view (see `listing::observe`).
+    // On the overview: the body rendered once it comes near the view (see
+    // `listing::observe`).
     overview: bool,
+    // With the item's module in its title.
+    with_module: bool,
 ) -> String {
-    let title = d.title_html(it, overview);
+    let title = d.title_html(it, with_module);
     let body = if overview && !crate::listing::was_filled(&it.info.id) {
         format!(
             r#"<div class="lazy-body" data-lazy="{}"></div>"#,
