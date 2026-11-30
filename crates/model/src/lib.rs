@@ -249,7 +249,11 @@ pub struct Changes {
 }
 
 /// A piece of a signature diff. Rendering the spans in order gives the new
-/// signature, with removed parts shown where they used to be.
+/// signature, with removed parts shown where they used to be. The text of
+/// the spans other than `Removed` (and the removed side of an unwrap) is
+/// exactly the new signature, so that the viewer can link names in it by
+/// their offset; whitespace that only lays out removed text belongs to
+/// its `Removed` span.
 ///
 /// `g` groups the spans of one change (e.g. a replaced type's removed and
 /// added text), so that the viewer can highlight them together.
@@ -277,6 +281,15 @@ pub enum DiffSpan {
         unwrap: bool,
         g: u32,
     },
+}
+
+/// A text split into its leading whitespace, the rest up to its trailing
+/// whitespace, and that trailing whitespace.
+pub fn split_whitespace(text: &str) -> (&str, &str, &str) {
+    let core = text.trim_start();
+    let lead = &text[..text.len() - core.len()];
+    let core_trimmed = core.trim_end();
+    (lead, core_trimmed, &core[core_trimmed.len()..])
 }
 
 /// One line of a signature diff's summary, e.g. "parameter `env` added".

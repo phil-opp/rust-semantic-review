@@ -196,8 +196,8 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
-    // The module of all of a graph's items, named once in its heading
-    // instead of on each card.
+    // The module of all of a graph's items: its heading names it with the
+    // roots, so the cards leave it out.
     let module = match s.part {
         Part::Graph(_) => shared_module(d, s),
         _ => None,
@@ -241,7 +241,7 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     let (id, head) = match s.part {
         Part::Graph(i) => (
             format!("cgitems-{i}"),
-            graph_head(d, i, gs.graphs.len(), &gs.graphs[i], module),
+            graph_head(d, i, gs.graphs.len(), &gs.graphs[i]),
         ),
         part => {
             let (key, title, what) = match part {
@@ -283,21 +283,14 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
 
 /// A graph section's heading: its roots, with links to the graph on the
 /// canvas and in the call view, and back to its summary.
-fn graph_head(d: &Data, i: usize, n: usize, g: &Graph, module: Option<&str>) -> String {
+fn graph_head(d: &Data, i: usize, n: usize, g: &Graph) -> String {
     let number = i + 1;
-    let module = module.map_or(String::new(), |m| {
-        format!(
-            r#" <span class="cgi-mod"><span class="dim">in</span> <code>{}</code></span>"#,
-            esc_name(d.short_path(m))
-        )
-    });
-    let roots: String = g
-        .roots
-        .iter()
-        .take(3)
-        .map(|r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))))
-        .collect::<Vec<_>>()
-        .join(r#"<span class="dim"> · </span>"#);
+    let roots = crate::graphs::roots_html(
+        d,
+        g,
+        |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
+        |_| String::new(),
+    );
     let more = match g.roots.len() {
         n if n > 3 => format!(r#" <span class="dim">+{} more</span>"#, n - 3),
         _ => String::new(),
@@ -320,7 +313,7 @@ fn graph_head(d: &Data, i: usize, n: usize, g: &Graph, module: Option<&str>) -> 
         )
     });
     format!(
-        r#"<span class="cgi-title"><span class="dim">Graph {number} of {n}</span> {roots}{more}{module}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
+        r#"<span class="cgi-title"><span class="dim">Graph {number} of {n}</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
     )
 }
 
