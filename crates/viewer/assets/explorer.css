@@ -1217,6 +1217,9 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi-h:has(+ .cgi-sum) { border-bottom-color: transparent; }
 .irow.cgraph.cgi-sum { margin: 0 calc(-1 * var(--cgi-pad)) 12px; padding: 0 var(--cgi-pad) 10px; border: none; border-bottom: 1px solid var(--border); border-radius: 0;
   background: color-mix(in srgb, var(--border) 40%, var(--bg)); }
+/* Links on the heading's gray: the light theme's link color falls below
+   the WCAG AA contrast ratio there ("3 more" of a long call tree). */
+.cgi-h, .irow.cgraph.cgi-sum { --link: light-dark(#225380, #6fb3f2); }
 .cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .cgi-title code { font: 600 15px var(--mono); }
 .cgi-acts { display: flex; gap: 4px; }
