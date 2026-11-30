@@ -1938,6 +1938,23 @@ pub fn changed(it: &Item) -> bool {
     it.status != Status::Unchanged && crate::commit_filter::item_in(&it.info.id)
 }
 
+/// The links between the two pages of `rust-semantic-review stage`: the
+/// unstaged changes and the staged ones, the current one in bold.
+fn stage_links(stage: &model::StageMeta) -> String {
+    let link = |name: &str, here: bool| match (&stage.other, here) {
+        (_, true) => format!("<b>{name}</b>"),
+        (Some(file), false) => format!(r#"<a href="{}">{name}</a>"#, esc(file)),
+        (None, false) => format!(
+            r#"<span class="dim" title="Nothing is staged, or nothing is left to stage">{name}</span>"#
+        ),
+    };
+    format!(
+        r#"<div class="pm-revs"><span class="pm-k">pages</span><span class="pm-v">{} · {}</span></div>"#,
+        link("Unstaged changes", !stage.staged),
+        link("Staged changes", stage.staged)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2067,21 +2084,4 @@ mod tests {
             ]
         );
     }
-}
-
-/// The links between the two pages of `rust-semantic-review stage`: the
-/// unstaged changes and the staged ones, the current one in bold.
-fn stage_links(stage: &model::StageMeta) -> String {
-    let link = |name: &str, here: bool| match (&stage.other, here) {
-        (_, true) => format!("<b>{name}</b>"),
-        (Some(file), false) => format!(r#"<a href="{}">{name}</a>"#, esc(file)),
-        (None, false) => format!(
-            r#"<span class="dim" title="Nothing is staged, or nothing is left to stage">{name}</span>"#
-        ),
-    };
-    format!(
-        r#"<div class="pm-revs"><span class="pm-k">pages</span><span class="pm-v">{} · {}</span></div>"#,
-        link("Unstaged changes", !stage.staged),
-        link("Staged changes", stage.staged)
-    )
 }
