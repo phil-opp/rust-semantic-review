@@ -417,8 +417,21 @@ fn analyze_all(
     checkout: &source::Checkout,
     how: &Settings,
 ) -> (model::Output, Option<model::Output>) {
-    let base = analyze_side(&checkout.base_dir, how, "base");
-    let head = analyze_side(&checkout.head_dir, how, "head");
+    // `stage`: the staged changes' tree, analyzed below unless there is a
+    // "since" page instead.
+    let staged_dir = checkout
+        .staged
+        .as_ref()
+        .filter(|_| checkout.since.is_none())
+        .map(|st| st.dir.as_path());
+    let mut trees = syntax_all(&[
+        Some(&checkout.base_dir),
+        Some(&checkout.head_dir),
+        staged_dir,
+    ]);
+    let mut tree = |i: usize| trees[i].take().expect("analyzed above");
+    let base = analyze_side(&checkout.base_dir, tree(0), how, "base");
+    let head = analyze_side(&checkout.head_dir, tree(1), how, "head");
     if let (Some(path), Some(tree)) = (how.save_head, &checkout.head_tree) {
         let start = std::time::Instant::now();
         match reuse::save(path, &how.key(tree, &checkout.head_dir), &head) {
@@ -495,7 +508,9 @@ fn analyze_all(
                     }
                 }
             });
-            Some(reused.unwrap_or_else(|| since_compare(analyze_side(&s.dir, how, "since"))))
+            Some(reused.unwrap_or_else(|| {
+                since_compare(analyze_side(&s.dir, syntax(&s.dir), how, "since"))
+            }))
         }
         _ => None,
     };
@@ -503,7 +518,7 @@ fn analyze_all(
     // index.
     let since = since.or_else(|| {
         let st = checkout.staged.as_ref()?;
-        let commit = analyze_side(&st.dir, how, "HEAD");
+        let commit = analyze_side(&st.dir, tree(2), how, "HEAD");
         Some(compare(
             (&st.dir, commit),
             (&checkout.base_dir, base.clone()),
@@ -621,12 +636,40 @@ fn item_lines<'a>(
     (old, new)
 }
 
-/// Analyzes one source tree. Returns the analysis and a note on how calls
-/// were resolved.
-fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis, String) {
+/// The syntactic analysis of a source tree, and its crates.
+type Syntax = (Vec<source::CrateSrc>, analyze::Analysis);
+
+fn syntax(root: &Path) -> Syntax {
     let crates = source::find_crates(root);
+    let analysis = analyze::Analyzer::run(root, &crates);
+    (crates, analysis)
+}
+
+/// The syntactic analyses of the trees (`None` for `None`), each on a
+/// thread of its own.
+fn syntax_all(roots: &[Option<&Path>]) -> Vec<Option<Syntax>> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = roots
+            .iter()
+            .map(|root| root.map(|root| s.spawn(move || syntax(root))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+            .collect()
+    })
+}
+
+/// Completes the syntactic analysis of a source tree. Returns the analysis
+/// and a note on how calls were resolved.
+fn analyze_side(
+    root: &Path,
+    (crates, analysis): Syntax,
+    how: &Settings,
+    label: &str,
+) -> (analyze::Analysis, String) {
     #[allow(unused_mut)]
-    let mut analysis = analyze::Analyzer::run(root, &crates);
+    let mut analysis = analysis;
     if !how.semantic {
         return (analysis, "syntax only".into());
     }
