@@ -1429,7 +1429,8 @@ fn lines_outside_items_leave_out_the_lines_of_items() {
     // As `stage` makes them.
     let (o, n) = crate::item_lines(out.items.values(), &lib.path);
     lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
-    let (count, hunks, _) = crate::files::outside_items(&lib, out.items.values(), (old, new), true);
+    let (count, hunks, _, _) =
+        crate::files::outside_items(&lib, out.items.values(), (old, new), true);
     // Only the blank line 12 is outside; `B` (lines 7 to 11) shows its own
     // lines, so they are not context here.
     assert_eq!(count, 1, "{hunks:#?}");

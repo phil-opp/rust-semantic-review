@@ -566,7 +566,7 @@ fn compare(
             }
             (f.added_lines, f.removed_lines) = files::changed_lines(&f.hunks);
             // The items show the other changes: keep only these.
-            (f.outside_items, f.hunks, f.parts) =
+            (f.outside_items, f.hunks, f.parts, f.imports) =
                 files::outside_items(f, output.items.values(), (&old, &new), stage);
         }
     }

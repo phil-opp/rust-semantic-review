@@ -3,7 +3,9 @@
 //! YAML, CSS, Markdown).
 
 use crate::parts::{Def, Span, compare_defs, rust_outline};
-use model::{ChangedFile, ManifestChange, ManifestKeyChange, PartChange, SourceLine, Status};
+use model::{
+    ChangedFile, ImportChange, ManifestChange, ManifestKeyChange, PartChange, SourceLine, Status,
+};
 use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -352,20 +354,22 @@ pub fn changed_files(base: &Path, head: &Path, skip: &[&str]) -> Vec<ChangedFile
 /// module declarations (their effect is on the items), blank lines and
 /// comments don't count, unless `all` is set: a `stage` page needs every
 /// changed line to be part of something that can be staged. Returns the
-/// number of those lines, the hunks reduced to them (with context), and
-/// the changed parts.
+/// number of those lines, the hunks reduced to them (with context), the
+/// changed parts, and with `all`, the changed imports that changed items
+/// depend on (see [`import_changes`]), which the hunks leave out.
 pub fn outside_items<'a>(
     file: &ChangedFile,
     items: impl Iterator<Item = &'a model::Item>,
     texts: (&str, &str),
     all: bool,
-) -> (u32, Vec<SourceLine>, Vec<PartChange>) {
+) -> (u32, Vec<SourceLine>, Vec<PartChange>, Vec<ImportChange>) {
+    let items: Vec<&model::Item> = items.collect();
     // Line spans (1-based, inclusive) of the items on each side.
     let (old_parts, old_decls) = rust_outline(texts.0);
     let (new_parts, new_decls) = rust_outline(texts.1);
     let mut old: Vec<Span> = Vec::new();
     let mut new: Vec<Span> = Vec::new();
-    for it in items.filter(|i| i.info.kind != model::Kind::Mod) {
+    for it in items.iter().filter(|i| i.info.kind != model::Kind::Mod) {
         let count = |tags: &[char]| it.source.iter().filter(|l| tags.contains(&l.0)).count();
         let old_file = it.old_file.as_deref().unwrap_or(&it.info.file);
         if it.status != Status::Removed && it.info.file == file.path {
@@ -449,12 +453,21 @@ pub fn outside_items<'a>(
         rows.push((lo, ln, outside));
         in_item.push(item);
     }
+    // Lines of the imports, which their items show instead.
+    let mut held = vec![false; rows.len()];
+    let imports = if all {
+        import_changes(file, &items, texts, &mut rows, &mut held)
+    } else {
+        Vec::new()
+    };
     let count = rows.iter().filter(|r| r.2).count() as u32;
     // Only those changes, with context, in hunks of their own.
     let mut out = Vec::new();
     let mut open = false;
     for (i, l) in file.hunks.iter().enumerate() {
-        let keep = l.0 != '@' && (rows[i].2 || (!in_item[i] && near_change(&rows, &file.hunks, i)));
+        let keep = l.0 != '@'
+            && !held[i]
+            && (rows[i].2 || (!in_item[i] && near_change(&rows, &file.hunks, i)));
         if keep {
             if !open {
                 out.push(SourceLine('@', format!("{} {}", rows[i].0, rows[i].1)));
@@ -465,7 +478,181 @@ pub fn outside_items<'a>(
             open = false;
         }
     }
-    (count, out, parts)
+    (count, out, parts, imports)
+}
+
+/// The changed imports of a file that changed items depend on, for a
+/// `stage` page: each run of changed lines that lies within `use`
+/// declarations, with the items that start using a name it adds (by the
+/// names in their signature and body) or stop using one it drops (in
+/// their removed lines). Staging such an item without its imports
+/// wouldn't compile. The rows of those lines (see [`outside_items`]) are
+/// no longer counted as outside items, and `held` marks them.
+fn import_changes(
+    file: &ChangedFile,
+    items: &[&model::Item],
+    texts: (&str, &str),
+    rows: &mut [(usize, usize, bool)],
+    held: &mut [bool],
+) -> Vec<ImportChange> {
+    let (old_uses, new_uses) = (use_decls(texts.0), use_decls(texts.1));
+    // The names that the `use` declarations at a line import.
+    let names_at = |uses: &[(Span, BTreeSet<String>)], line: usize| -> Option<BTreeSet<String>> {
+        uses.iter()
+            .find(|((a, b), _)| *a <= line && line <= *b)
+            .map(|(_, n)| n.clone())
+    };
+    let words = |text: &str| -> BTreeSet<String> {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let hunks = &file.hunks;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < hunks.len() {
+        if !matches!(hunks[i].0, '-' | '+') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < hunks.len() && matches!(hunks[i].0, '-' | '+') {
+            i += 1;
+        }
+        let run = start..i;
+        // Which names the run's lines import on each side.
+        let (mut old_names, mut new_names) = (BTreeSet::new(), BTreeSet::new());
+        let (mut old_words, mut new_words) = (BTreeSet::new(), BTreeSet::new());
+        let mut in_uses = true;
+        for k in run.clone() {
+            let (lo, ln, outside) = rows[k];
+            let (line, uses, names, ws) = match hunks[k].0 {
+                '-' => (lo, &old_uses, &mut old_names, &mut old_words),
+                _ => (ln, &new_uses, &mut new_names, &mut new_words),
+            };
+            match names_at(uses, line) {
+                Some(n) if outside => {
+                    names.extend(n);
+                    ws.extend(words(&hunks[k].1));
+                }
+                _ => in_uses = false,
+            }
+        }
+        if !in_uses {
+            continue;
+        }
+        // Imported on the line now and not before, or the other way.
+        let added: BTreeSet<&String> = new_words
+            .difference(&old_words)
+            .filter(|w| new_names.contains(*w))
+            .collect();
+        let dropped: BTreeSet<&String> = old_words
+            .difference(&new_words)
+            .filter(|w| old_names.contains(*w))
+            .collect();
+        let first = |path: &str| path.split("::").next().unwrap_or(path).to_string();
+        let mut users: Vec<&model::Item> = items
+            .iter()
+            .copied()
+            .filter(|it| it.info.kind != model::Kind::Mod && it.status != Status::Unchanged)
+            .filter(|it| {
+                let starts = it.status != Status::Removed
+                    && it.info.file == file.path
+                    && it
+                        .info
+                        .sig_refs
+                        .keys()
+                        .chain(it.info.body_refs.keys())
+                        .any(|r| added.contains(&first(r)));
+                let stops = it.status != Status::Added
+                    && it.old_file.as_deref().unwrap_or(&it.info.file) == file.path
+                    && it
+                        .source
+                        .iter()
+                        .filter(|l| l.0 == '-')
+                        .any(|l| words(&l.1).iter().any(|w| dropped.contains(w)));
+                starts || stops
+            })
+            .collect();
+        if users.is_empty() {
+            continue;
+        }
+        users.sort_by_key(|it| (it.info.line, it.info.id.clone()));
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for k in run.clone() {
+            rows[k].2 = false;
+            held[k] = true;
+            match hunks[k].0 {
+                '-' => old.push(rows[k].0 as u32),
+                _ => new.push(rows[k].1 as u32),
+            }
+        }
+        // With up to two lines of context in the same hunk.
+        let ctx = |k: usize| hunks[k].0 == ' ';
+        let mut from = run.start;
+        while from > 0 && run.start - from < 2 && ctx(from - 1) {
+            from -= 1;
+        }
+        let mut to = run.end;
+        while to < hunks.len() && to - run.end < 2 && ctx(to) {
+            to += 1;
+        }
+        let mut lines = vec![SourceLine(
+            '@',
+            format!("{} {}", rows[from].0, rows[from].1),
+        )];
+        lines.extend(hunks[from..to].iter().cloned());
+        out.push(ImportChange {
+            lines,
+            old,
+            new,
+            items: users.iter().map(|it| it.info.id.clone()).collect(),
+        });
+    }
+    out
+}
+
+/// The `use` declarations of a Rust file, also in inline modules: their
+/// line spans (1-based, inclusive) and the names they import (renames by
+/// their new name; globs import none by name).
+fn use_decls(text: &str) -> Vec<(Span, BTreeSet<String>)> {
+    fn tree(t: &syn::UseTree, out: &mut BTreeSet<String>) {
+        match t {
+            syn::UseTree::Path(p) => tree(&p.tree, out),
+            syn::UseTree::Name(n) => {
+                out.insert(n.ident.to_string());
+            }
+            syn::UseTree::Rename(r) => {
+                out.insert(r.rename.to_string());
+            }
+            syn::UseTree::Glob(_) => {}
+            syn::UseTree::Group(g) => g.items.iter().for_each(|t| tree(t, out)),
+        }
+    }
+    fn walk(items: &[syn::Item], out: &mut Vec<(Span, BTreeSet<String>)>) {
+        use syn::spanned::Spanned;
+        for item in items {
+            match item {
+                syn::Item::Use(u) => {
+                    let mut names = BTreeSet::new();
+                    tree(&u.tree, &mut names);
+                    out.push(((u.span().start().line, u.span().end().line), names));
+                }
+                syn::Item::Mod(m) => {
+                    if let Some((_, inner)) = &m.content {
+                        walk(inner, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(file) = syn::parse_file(text) {
+        walk(&file.items, &mut out);
+    }
+    out
 }
 
 /// The longest gap between hunks that a page of a pull request holds, to
@@ -673,6 +860,61 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn stage_imports_go_with_the_items_that_use_them() {
+        let old = "use std::sync::{\n    mpsc::{Receiver, Sender},\n    Arc,\n};\nuse std::fmt;\n\npub struct Desk {\n    rx: Receiver<u32>,\n}\n";
+        let new = "use std::sync::{\n    mpsc::{Receiver, Sender, TryRecvError},\n    Arc,\n};\nuse std::fmt::{self, Write};\n\npub struct Desk {\n    rx: Receiver<u32>,\n    last: Option<TryRecvError>,\n}\n";
+        let (hunks, added, removed) = hunks(old, new);
+        let file = ChangedFile {
+            path: "src/lib.rs".into(),
+            analyzed: true,
+            hunks,
+            added,
+            removed,
+            ..Default::default()
+        };
+        // `Desk` starts to use `TryRecvError` (in a field). Nothing uses
+        // the new `Write`.
+        let mut desk = model::Item {
+            status: Status::Changed,
+            source: vec![
+                SourceLine(' ', "pub struct Desk {".into()),
+                SourceLine(' ', "    rx: Receiver<u32>,".into()),
+                SourceLine('+', "    last: Option<TryRecvError>,".into()),
+                SourceLine(' ', "}".into()),
+            ],
+            ..Default::default()
+        };
+        desk.info.id = "c::Desk".into();
+        desk.info.kind = model::Kind::Struct;
+        desk.info.file = "src/lib.rs".into();
+        desk.info.line = 7;
+        desk.old_line = Some(7);
+        for r in ["Receiver", "Option", "TryRecvError"] {
+            let path = format!("x::{r}");
+            desk.info
+                .sig_refs
+                .insert(r.into(), model::Ref { id: None, path });
+        }
+        let (count, rest, _, imports) = outside_items(&file, [&desk].into_iter(), (old, new), true);
+        let found: Vec<(Vec<u32>, Vec<u32>, Vec<String>)> = imports
+            .iter()
+            .map(|i| (i.old.clone(), i.new.clone(), i.items.clone()))
+            .collect();
+        assert_eq!(found, [(vec![2], vec![2], vec!["c::Desk".to_string()])]);
+        assert_eq!(imports[0].lines[0], SourceLine('@', "1 1".into()));
+        // The `fmt` import stays outside items, and so does nothing else.
+        assert_eq!(count, 2, "{rest:#?}");
+        assert!(rest.iter().any(|l| l.1.contains("Write")), "{rest:#?}");
+        assert!(
+            !rest.iter().any(|l| l.1.contains("TryRecvError")),
+            "{rest:#?}"
+        );
+        // Without `all` (a review), imports aren't counted at all.
+        let (count, _, _, imports) = outside_items(&file, [&desk].into_iter(), (old, new), false);
+        assert_eq!((count, imports.len()), (0, 0));
+    }
 
     #[test]
     fn manifest_entries() {
