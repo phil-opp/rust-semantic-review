@@ -194,11 +194,9 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     let mut groups: String = s.groups.iter().map(|g| group_html(d, g)).collect();
-    // With several graphs, the summaries are far above: the section starts
-    // with its graph's summary again.
-    if let Part::Graph(i) = s.part
-        && gs.graphs.len() > 1
-    {
+    // The graph's structure, under the heading, so that the section can be
+    // read without going back to the summaries.
+    if let Part::Graph(i) = s.part {
         groups = crate::graphs::graph_html(d, i, &gs.graphs[i], true) + &groups;
     }
     let (id, head) = match s.part {
