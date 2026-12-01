@@ -372,10 +372,15 @@ a.ref:hover { text-decoration: underline; }
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
   background-size: 22px 22px; }
 #viewport.panning { cursor: grabbing; }
-/* Code in a card: a press on its text selects, a press next to it (after
-   the end of a line, on the line numbers) moves the view. */
+/* A card's content: a press on its text selects, a press next to it
+   (next to a paragraph, after the end of a line of code, on the line
+   numbers) moves the view. The viewer marks what is under the pointer
+   (`hover_spot`). No specificity, so that what is clickable keeps its
+   own cursor. */
 #cards pre, #cards .sig, #cards .sbs { cursor: text; }
-#cards .pan-spot, #cards .pan-spot .ln, #cards .pan-spot .no { cursor: grab; }
+:where(#cards .text-spot) { cursor: text; }
+:where(#cards .pan-spot) { cursor: grab; }
+#cards .pan-spot .ln, #cards .pan-spot .no, #cards pre.pan-spot, #cards .sig.pan-spot, #cards .sbs.pan-spot { cursor: grab; }
 #viewport.panning .pan-spot, #viewport.panning .pan-spot * { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 /* A double click on a card's header glides to it. */
