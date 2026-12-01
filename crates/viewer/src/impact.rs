@@ -18,9 +18,11 @@ pub struct Impact {
 
 /// Whether the impact of an item is worth computing: a changed item
 /// outside the public API that code can call or use. A removed item has
-/// no callers left, and modules and impls are not called.
+/// no callers left, modules and impls are not called, and a binary, test
+/// or example has no public API that could reach its items.
 pub fn applies(d: &Data, it: &Item) -> bool {
     matches!(it.status, Status::Added | Status::Changed)
+        && d.in_library(&it.info.id)
         && !d.in_public_api(it)
         && !matches!(it.info.kind, Kind::Mod | Kind::Impl)
         && d.external(&it.info.id).is_none()
@@ -256,6 +258,18 @@ mod tests {
             warnings: Vec::new(),
             semver_checks: None,
         })
+    }
+
+    #[test]
+    fn items_of_a_binary_get_no_impact() {
+        let d = data(vec![
+            item("c::apply", false, Status::Changed, &[]),
+            item("bin:tool::run", false, Status::Changed, &[]),
+        ]);
+        assert!(applies(&d, d.item("c::apply").unwrap()));
+        let run = d.item("bin:tool::run").unwrap();
+        assert!(!applies(&d, run));
+        assert!(matches!(card_impact(&d, run), CardImpact::None));
     }
 
     #[test]

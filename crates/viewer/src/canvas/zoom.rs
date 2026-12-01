@@ -12,6 +12,8 @@ const STEPS: [f64; 3] = [16.0, 20.0, 25.0];
 /// The zoom range of the canvas, as for the wheel and a pinch.
 const MIN_K: f64 = 0.2;
 const MAX_K: f64 = 2.0;
+/// How much one click on the toolbar's + or − zooms.
+pub const BUTTON_STEP: f64 = 1.25;
 /// The longest press that still counts as a click, and the longest pause
 /// between the two clicks of a double click, in milliseconds.
 const CLICK_MS: f64 = 450.0;
@@ -115,23 +117,53 @@ fn next_zoom(steps: &[f64], k: f64, again: bool) -> (f64, bool) {
     (next, next == steps[steps.len() - 1])
 }
 
+/// Where the view starts along one axis to show a card that starts at
+/// `pos` and is `size` long (in canvas coordinates) at zoom `k`, in a view
+/// `view` long: centered, but with its start in the view where it doesn't
+/// fit, since that's where its name and code start.
+pub(super) fn show_along(pos: f64, size: f64, k: f64, view: f64) -> f64 {
+    if size * k <= view - 2.0 * MARGIN {
+        (view - size * k) / 2.0 - pos * k
+    } else {
+        MARGIN - pos * k
+    }
+}
+
 /// The view that shows a card at `x`, `y` (`w` by `h`, in canvas
-/// coordinates) at zoom `k` in a view `vw` by `vh`: centered, but with its
-/// left edge or top in the view where it doesn't fit, since that's where
-/// its name and code start.
+/// coordinates) at zoom `k` in a view `vw` by `vh`, see [`show_along`].
 fn view_of(x: f64, y: f64, w: f64, h: f64, k: f64, vw: f64, vh: f64) -> Pan {
-    let place = |pos: f64, size: f64, view: f64| {
-        if size * k <= view - 2.0 * MARGIN {
-            (view - size * k) / 2.0 - pos * k
-        } else {
-            MARGIN - pos * k
-        }
-    };
     Pan {
-        x: place(x, w, vw),
-        y: place(y, h, vh),
+        x: show_along(x, w, k, vw),
+        y: show_along(y, h, k, vh),
         k,
     }
+}
+
+/// `pan` zoomed by `factor`, within the zoom range, with the point `x`, `y`
+/// of the view staying where it is.
+pub fn zoomed(pan: Pan, factor: f64, x: f64, y: f64) -> Pan {
+    let k = (pan.k * factor).clamp(MIN_K, MAX_K);
+    Pan {
+        x: x - (x - pan.x) * k / pan.k,
+        y: y - (y - pan.y) * k / pan.k,
+        k,
+    }
+}
+
+/// Zooms by `factor` around the middle of the view, as the toolbar's
+/// buttons do. A zoom within a hundredth of 100% becomes 100%, so that
+/// stepping in and out returns to it.
+pub fn zoom_by(app: &mut App, factor: f64) {
+    let Some(vp) = dom::by_id("viewport") else {
+        return;
+    };
+    let r = vp.get_bounding_client_rect();
+    let c = &mut app.s.canvas;
+    let near_one = (c.pan.k * factor - 1.0).abs() < 0.01;
+    let factor = if near_one { 1.0 / c.pan.k } else { factor };
+    c.pan = zoomed(c.pan, factor, r.width() / 2.0, r.height() / 2.0);
+    apply_pan(c);
+    draw_edges(app);
 }
 
 /// Centers the card `gid` and zooms to the next step.
@@ -189,9 +221,35 @@ mod tests {
     }
 
     #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let pan = Pan {
+            x: 40.0,
+            y: -20.0,
+            k: 0.5,
+        };
+        let z = zoomed(pan, 2.0, 300.0, 200.0);
+        assert_eq!(z.k, 1.0);
+        // The canvas point under (300, 200) is the same before and after.
+        let at = |p: Pan| ((300.0 - p.x) / p.k, (200.0 - p.y) / p.k);
+        assert_eq!(at(pan), at(z));
+        // The zoom stays in its range.
+        assert_eq!(zoomed(pan, 100.0, 0.0, 0.0).k, MAX_K);
+        assert_eq!(zoomed(pan, 0.001, 0.0, 0.0).k, MIN_K);
+    }
+
+    #[test]
     fn a_card_that_fits_is_centered() {
         let p = view_of(100.0, 50.0, 200.0, 100.0, 2.0, 1000.0, 600.0);
         assert_eq!((p.x, p.y), (300.0 - 200.0, 200.0 - 100.0));
+    }
+
+    #[test]
+    fn a_card_wider_than_a_phone_starts_at_its_left_edge() {
+        // 580 wide in a 390 wide view: not centered, which would cut off
+        // its name and line numbers on the left.
+        assert_eq!(show_along(100.0, 580.0, 1.0, 390.0), MARGIN - 100.0);
+        // It fits in a wide view, and is centered there.
+        assert_eq!(show_along(100.0, 580.0, 1.0, 1140.0), 280.0 - 100.0);
     }
 
     #[test]

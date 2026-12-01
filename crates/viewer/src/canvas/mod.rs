@@ -487,7 +487,8 @@ pub fn render(app: &mut App) {
         <span class="sep"></span>
         <button id="cv-arrange" title="Lay cards out inside their modules">Arrange by module</button>
         <button id="cv-frames" class="{}" title="Draw module boundaries">Module frames</button>
-        <button id="cv-fit">Fit</button>
+        <span class="cv-zoom"><button id="cv-zoom-out" title="Zoom out (Ctrl+wheel, or pinch)" aria-label="Zoom out">−</button><button id="cv-zoom-reset" title="The zoom of the canvas. Click for 100%"></button><button id="cv-zoom-in" title="Zoom in (Ctrl+wheel, or pinch)" aria-label="Zoom in">+</button></span>
+        <button id="cv-fit" title="Zoom out until every card is in view">Fit</button>
         <button id="cv-clear">Clear</button>"#,
         privacy_picker(&d, c),
         if hidden > 0 {
@@ -545,6 +546,10 @@ pub fn apply_pan(c: &Canvas) {
             "transform",
             &format!("translate({}px, {}px) scale({})", c.pan.x, c.pan.y, c.pan.k),
         );
+    }
+    // The toolbar shows the zoom, whatever changed it.
+    if let Some(b) = dom::by_id("cv-zoom-reset") {
+        b.set_text_content(Some(&format!("{}%", (c.pan.k * 100.0).round())));
     }
 }
 

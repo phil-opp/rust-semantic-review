@@ -371,14 +371,14 @@ fn start_html(d: &Data, s: &Calls, module: Option<&str>) -> String {
                     esc(&m.info.id),
                     crate::nav::module_href(&m.info.id)
                 ),
-                "Changed functions nothing else here calls",
+                "Changed functions that no other one here calls",
                 ids(&others),
             )
         }
         None => (
             "Calls".to_string(),
             "The call graph one item at a time: what calls it above, what it calls below. Tap an item to focus it.".to_string(),
-            "Changed functions nothing changed calls",
+            "Changed functions that no other changed function calls",
             Vec::new(),
         ),
     };

@@ -306,7 +306,7 @@ fn follow_call(app: &mut App) {
 
 /// The list that `?` shows.
 pub fn cheat_sheet_html() -> String {
-    let groups: [(&str, &[(&str, &str)]); 3] = [
+    let groups: [(&str, &[(&str, &str)]); 4] = [
         (
             "Move",
             &[
@@ -334,6 +334,24 @@ pub fn cheat_sheet_html() -> String {
             ],
         ),
         (
+            "Canvas",
+            &[
+                ("Wheel", "Move the view (Shift: sideways)"),
+                (
+                    "Ctrl+Wheel",
+                    "Zoom, as do − and + in the toolbar and a pinch on a touch screen",
+                ),
+                (
+                    "Double-click",
+                    "On a card's header: zoom to the card at reading size, again for closer",
+                ),
+                (
+                    "Drag",
+                    "The background moves the view, a card's header the card, its right edge resizes it",
+                ),
+            ],
+        ),
+        (
             "Other",
             &[
                 ("Ctrl+Z", "On the canvas: undo the last change to the cards"),
@@ -357,6 +375,6 @@ pub fn cheat_sheet_html() -> String {
         })
         .collect();
     format!(
-        r#"<p class="dim">In review mode, unless you are typing. The keys act on the outlined item: the one that Next ▸ or a key last went to, else the first unreviewed one in view.</p><table class="keys">{rows}</table>"#
+        r#"<p class="dim">The Move and Review keys work in review mode, unless you are typing. They act on the outlined item: the one that Next ▸ or a key last went to, else the first unreviewed one in view.</p><table class="keys">{rows}</table>"#
     )
 }

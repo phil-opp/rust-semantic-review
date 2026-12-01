@@ -5,7 +5,8 @@ use model::{ApiLevel, External, Item, ItemInfo, Kind, Output, Status, UseCtx};
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// Body diffs with up to this many changed lines start open.
+/// New items other than functions start open with up to this many lines.
+/// Their definition is already shown above the source.
 pub const SMALL_BODY: usize = 20;
 
 pub struct Data {
@@ -200,6 +201,12 @@ impl Data {
     /// Whether the item is part of the public API on either side.
     pub fn in_public_api(&self, it: &Item) -> bool {
         it.info.public || !it.changes.exports_removed.is_empty()
+    }
+
+    /// Whether `id` is in a library crate. Binaries, tests, examples and
+    /// benches (`bin:tool::main`) have no public API.
+    pub fn in_library(&self, id: &str) -> bool {
+        !id.split("::").next().is_some_and(|root| root.contains(':'))
     }
 
     /// The path the item is listed under in the public API: where rustdoc
@@ -433,6 +440,22 @@ impl Data {
     /// The first crate, or `""` when the PR has no Rust crate.
     pub fn main_root(&self) -> &str {
         self.out.crates.first().map_or("", String::as_str)
+    }
+
+    /// The crate that the module pages start with: the first one with a
+    /// change, since most crates of a large workspace have none, else the
+    /// first.
+    pub fn start_root(&self) -> &str {
+        let roots = &self.out.crates;
+        let changed_in = |root: &str| {
+            self.items()
+                .any(|it| it.info.kind != Kind::Mod && changed(it) && within(self.mod_of(it), root))
+        };
+        roots
+            .iter()
+            .find(|r| changed_in(r))
+            .or(roots.first())
+            .map_or("", String::as_str)
     }
 
     pub fn children_of_mod(&self, m: &str) -> &[String] {
@@ -1754,16 +1777,22 @@ impl Data {
                 String::new()
             }
         );
-        // A small change to the body or definition starts open, the rest
-        // behind the summary. So does a small new item, except an impl,
-        // whose members follow it with their own source, and one with an
-        // open review thread.
-        let small = match it.status {
-            Status::Changed => it.changes.body && (1..=SMALL_BODY).contains(&(added + removed)),
-            Status::Added => it.info.kind != Kind::Impl && it.source.len() <= SMALL_BODY,
+        // A change to the body or definition starts open, whatever its
+        // size: the largest changes need the most attention, and their
+        // unchanged lines are folded. So does a new function, and a small
+        // new item of another kind, whose definition is shown above its
+        // source already. An impl's members follow it with their own
+        // source. An open review thread opens the source too.
+        let starts_open = match it.status {
+            Status::Changed => it.changes.body && added + removed > 0,
+            Status::Added => match it.info.kind {
+                Kind::Impl => false,
+                Kind::Fn | Kind::Method | Kind::TraitMethod => true,
+                _ => it.source.len() <= SMALL_BODY,
+            },
             _ => false,
         };
-        let open = open.unwrap_or(small || threads.iter().any(|t| !t.resolved));
+        let open = open.unwrap_or(starts_open || threads.iter().any(|t| !t.resolved));
         // Changed lines that were moved, on either side.
         let moved_count = rows
             .iter()
@@ -2157,6 +2186,32 @@ mod tests {
             warnings: Vec::new(),
             semver_checks: None,
         })
+    }
+
+    #[test]
+    fn the_module_pages_start_at_the_first_changed_crate() {
+        let item = |id: &str, module: &str, status: Status| {
+            let mut it = Item::default();
+            it.info.id = id.to_string();
+            it.info.kind = Kind::Fn;
+            it.info.module = module.to_string();
+            it.status = status;
+            (id.to_string(), it)
+        };
+        let mut out = data(PrMeta::default()).out;
+        out.crates = vec!["example:demo".into(), "core".into(), "cli".into()];
+        out.items = [
+            item("example:demo::main", "example:demo", Status::Unchanged),
+            item("core::run", "core", Status::Unchanged),
+            item("cli::args::parse", "cli::args", Status::Changed),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(Data::new(out.clone()).start_root(), "cli");
+        // Without a change in a crate (only files changed), the first one.
+        out.items.get_mut("cli::args::parse").unwrap().status = Status::Unchanged;
+        assert_eq!(Data::new(out).start_root(), "example:demo");
+        assert_eq!(data(PrMeta::default()).start_root(), "");
     }
 
     #[test]
