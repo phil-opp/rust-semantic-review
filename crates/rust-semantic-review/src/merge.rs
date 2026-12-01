@@ -271,14 +271,14 @@ fn retargets(
                 .map(|(&(_, c), r)| (c, r.clone()))
                 .collect()
         };
-        let (mut olds, mut news) = (on_line(&old, o), on_line(&new, n));
-        let cols: std::collections::BTreeSet<usize> =
-            olds.keys().chain(news.keys()).copied().collect();
-        for col in cols {
-            let (was, now) = (olds.remove(&col), news.remove(&col));
-            if let (Some(w), Some(n)) = (&was, &now)
-                && same(&w.path, &n.path)
-            {
+        let (olds, mut news) = (on_line(&old, o), on_line(&new, n));
+        // A name resolved in only one version may well refer to the same
+        // item in both: only certain resolutions are recorded.
+        for (col, was) in olds {
+            let Some(now) = news.remove(&col) else {
+                continue;
+            };
+            if same(&was.path, &now.path) {
                 continue;
             }
             let name: String = head_lines
@@ -295,8 +295,8 @@ fn retargets(
                 line: n as u32,
                 col: col as u32,
                 name: name.trim_end_matches(':').to_string(),
-                old: was,
-                new: now,
+                old: Some(was),
+                new: Some(now),
             });
         }
     }
