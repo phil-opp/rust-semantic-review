@@ -161,10 +161,23 @@ fn open_at(
 /// next to them. Moves the view along so that the card of `keep` stays
 /// where it is on screen.
 fn keep_arranged(app: &mut App, keep: &str) {
-    if !app.s.canvas.frames {
+    if !app.s.canvas.frames || !frames_clash_now(app) {
         return;
     }
-    // The boxes of the cards as they are now shown.
+    let at = |c: &Canvas| c.group_of(keep).map(|gi| (c.groups[gi].x, c.groups[gi].y));
+    let before = at(&app.s.canvas);
+    arrange_by_module(app);
+    let c = &mut app.s.canvas;
+    if let (Some((x0, y0)), Some((x1, y1))) = (before, at(c)) {
+        c.pan.x += (x0 - x1) * c.pan.k;
+        c.pan.y += (y0 - y1) * c.pan.k;
+    }
+    render(app);
+}
+
+/// Whether the module frames, drawn around the cards as they are now
+/// shown, get in each other's way (see [`frames_clash`]).
+pub(super) fn frames_clash_now(app: &mut App) -> bool {
     render(app);
     let d = app.d.clone();
     let c = &app.s.canvas;
@@ -180,18 +193,7 @@ fn keep_arranged(app: &mut App, keep: &str) {
             Some((d.mod_of(it).to_string(), *rects.get(&g.gid)?))
         })
         .collect();
-    if !frames_clash(&frame_boxes(&d, c, &rects), &cards) {
-        return;
-    }
-    let at = |c: &Canvas| c.group_of(keep).map(|gi| (c.groups[gi].x, c.groups[gi].y));
-    let before = at(&app.s.canvas);
-    arrange_by_module(app);
-    let c = &mut app.s.canvas;
-    if let (Some((x0, y0)), Some((x1, y1))) = (before, at(c)) {
-        c.pan.x += (x0 - x1) * c.pan.k;
-        c.pan.y += (y0 - y1) * c.pan.k;
-    }
-    render(app);
+    frames_clash(&frame_boxes(&d, c, &rects), &cards)
 }
 
 /// Where to put the new card `gi`, opened from card `fi`: see [`spot`].

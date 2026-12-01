@@ -1,4 +1,5 @@
-//! Arranging cards: by module, fitting the view, and module graphs.
+//! Arranging cards: by calls or by module, fitting the view, and opening
+//! call graphs.
 
 use super::{
     Canvas, Pan, apply_pan,
@@ -9,7 +10,7 @@ use crate::data::{Data, changed, within};
 use crate::nav::OnCanvas;
 use crate::{App, View, dom, toast};
 use model::{Item, Kind, Status};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Lays out the visible cards in nested module regions: exposed items on
 /// top, private items below them, submodules underneath.
@@ -143,13 +144,40 @@ pub fn arrange_by_module(app: &mut App) {
     }
 }
 
-/// For each card of `list`, the length of the longest chain of calls that
-/// leads to it from the other cards of `list`: 0 for a card none of them
-/// calls. In a cycle, depths stop growing after `list.len()` rounds.
-fn call_depths(d: &Data, c: &Canvas, list: &[usize]) -> HashMap<usize, usize> {
-    let mut depth: HashMap<usize, usize> = list.iter().map(|&i| (i, 0)).collect();
-    let edges: Vec<(usize, usize)> = list
+/// Lays the visible cards out by calls, the way call graphs open: callers
+/// left of what they call, one column per call depth (see [`call_flow`]).
+/// Module frames are off, since one module's cards end up in several
+/// columns; each card names its module in a colored tag instead.
+pub fn arrange_by_calls(app: &mut App) {
+    app.s.canvas.frames = false;
+    render(app);
+    let d = app.d.clone();
+    let c = &mut app.s.canvas;
+    let list: Vec<usize> = (0..c.groups.len())
+        .filter(|&i| visible(&d, c, &c.groups[i]))
+        .collect();
+    let sizes: Vec<(f64, f64)> = list
         .iter()
+        .map(|&i| (width_of(&c.groups[i]), height_of(&d, &c.groups[i])))
+        .collect();
+    let depth = call_depths(&d, c, &list);
+    let depths: Vec<usize> = list.iter().map(|i| depth[i]).collect();
+    let local: HashMap<usize, usize> = list.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+    let calls: HashSet<(usize, usize)> = call_edges(&d, c, &list)
+        .into_iter()
+        .map(|(a, b)| (local[&a], local[&b]))
+        .collect();
+    for (k, (x, y)) in call_flow(&sizes, &depths, &calls).into_iter().enumerate() {
+        let g = &mut c.groups[list[k]];
+        g.x = x;
+        g.y = y;
+    }
+}
+
+/// The calls between the cards of `list`, as pairs of their indices in
+/// `c.groups`: (caller, callee).
+fn call_edges(d: &Data, c: &Canvas, list: &[usize]) -> Vec<(usize, usize)> {
+    list.iter()
         .flat_map(|&a| list.iter().map(move |&b| (a, b)))
         .filter(|&(a, b)| {
             a != b
@@ -160,7 +188,110 @@ fn call_depths(d: &Data, c: &Canvas, list: &[usize]) -> HashMap<usize, usize> {
                         .any(|call| call.to == c.groups[b].active)
                 })
         })
-        .collect();
+        .collect()
+}
+
+/// Space between two cards of a column.
+const FLOW_GAP: f64 = 60.0;
+/// The narrowest gap between two columns, and how much wider it gets for
+/// each connector that runs through it, so that each has a lane of its own.
+const FLOW_COL_GAP: f64 = 120.0;
+const FLOW_LANE: f64 = 16.0;
+/// How far below a card's top its callees' tops are put: about where its
+/// code starts, so that the connectors out of it run mostly straight.
+const FLOW_DROP: f64 = 60.0;
+
+/// The top left corners of cards of `sizes` (width, height) laid out by
+/// calls (`calls` holds (caller, callee) pairs of indices): a column per
+/// `depth`, left to right. Each column is ordered by where the cards it is
+/// connected to sit in the columns next to it, a few times over, which
+/// takes out most of the crossings. Then each card goes as high as its
+/// callers, but never over the card above it.
+fn call_flow(
+    sizes: &[(f64, f64)],
+    depth: &[usize],
+    calls: &HashSet<(usize, usize)>,
+) -> Vec<(f64, f64)> {
+    let n = depth.iter().max().map_or(0, |m| m + 1);
+    let mut cols: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, &k) in depth.iter().enumerate() {
+        cols[k].push(i);
+    }
+    let mut pos: Vec<f64> = vec![0.0; sizes.len()];
+    let place = |cols: &[Vec<usize>], pos: &mut [f64]| {
+        for col in cols {
+            for (p, &i) in col.iter().enumerate() {
+                pos[i] = p as f64;
+            }
+        }
+    };
+    place(&cols, &mut pos);
+    // Down the columns by callers, then back up by callees, three times.
+    for sweep in 0..6 {
+        let down = sweep % 2 == 0;
+        let order: Vec<usize> = if down {
+            (1..n).collect()
+        } else {
+            (0..n.saturating_sub(1)).rev().collect()
+        };
+        for k in order {
+            let key = |i: usize| {
+                let ns: Vec<f64> = (0..sizes.len())
+                    .filter(|&j| {
+                        if down {
+                            depth[j] < k && calls.contains(&(j, i))
+                        } else {
+                            depth[j] > k && calls.contains(&(i, j))
+                        }
+                    })
+                    .map(|j| pos[j])
+                    .collect();
+                if ns.is_empty() {
+                    pos[i]
+                } else {
+                    ns.iter().sum::<f64>() / ns.len() as f64
+                }
+            };
+            let mut keyed: Vec<(f64, usize)> = cols[k].iter().map(|&i| (key(i), i)).collect();
+            // Stable: cards with the same key keep their order.
+            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            cols[k] = keyed.into_iter().map(|(_, i)| i).collect();
+            place(&cols, &mut pos);
+        }
+    }
+    let mut at = vec![(0.0, 0.0); sizes.len()];
+    let mut x = 0.0;
+    for (k, col) in cols.iter().enumerate() {
+        let mut y: f64 = 0.0;
+        for &i in col {
+            let callers: Vec<f64> = (0..sizes.len())
+                .filter(|&j| depth[j] < k && calls.contains(&(j, i)))
+                .map(|j| at[j].1)
+                .collect();
+            let want = if callers.is_empty() {
+                y
+            } else {
+                callers.iter().sum::<f64>() / callers.len() as f64 + FLOW_DROP
+            };
+            at[i] = (x, want.max(y));
+            y = at[i].1 + sizes[i].1 + FLOW_GAP;
+        }
+        let width = col.iter().map(|&i| sizes[i].0).fold(0.0, f64::max);
+        let through = calls
+            .iter()
+            .filter(|&&(a, b)| depth[a].min(depth[b]) <= k && depth[a].max(depth[b]) > k)
+            .count();
+        x += width + FLOW_COL_GAP.max(80.0 + FLOW_LANE * through as f64);
+    }
+    at
+}
+
+/// For each card of `list`, the length of the longest chain of calls that
+/// leads to it from the other cards of `list`: 0 for a card none of them
+/// calls. In a cycle, depths stop growing after `list.len()` rounds.
+fn call_depths(d: &Data, c: &Canvas, list: &[usize]) -> HashMap<usize, usize> {
+    let mut depth: HashMap<usize, usize> = list.iter().map(|&i| (i, 0)).collect();
+    let edges = call_edges(d, c, list);
     // Longest paths; at most `list.len()` rounds, which also ends cycles.
     for _ in 0..list.len() {
         let mut moved = false;
@@ -266,7 +397,7 @@ pub fn show_module_graph(app: &mut App, m: &str) {
 
 /// Opens every chain from the public API down to a changed internal item:
 /// the public items, the items in between and the item itself, arranged
-/// by module.
+/// by calls.
 pub fn show_impact(app: &mut App, id: &str) {
     let d = app.d.clone();
     let Some(it) = d.item(id) else {
@@ -287,7 +418,7 @@ pub fn show_impact(app: &mut App, id: &str) {
     show_items_from(app, &ids, d.mod_of(it), OnCanvas::Impact(id.to_string()));
 }
 
-/// Opens `ids` on the canvas, arranged by module. If the privacy view is
+/// Opens `ids` on the canvas, arranged by calls. If the privacy view is
 /// on, it looks from a module that sees all of them (the first one's if
 /// there is one).
 pub fn show_items(app: &mut App, ids: &[String]) {
@@ -328,7 +459,7 @@ fn show_items_from(app: &mut App, ids: &[String], first: &str, shows: OnCanvas) 
     app.s.canvas_focus = Some(shows.clone());
     app.s.canvas_graph = Some(shows);
     crate::set_view(app, View::Canvas);
-    arrange_by_module(app);
+    arrange_by_calls(app);
     render(app);
     fit_view();
 }
@@ -364,4 +495,56 @@ fn called_on_changed_lines(it: &Item) -> BTreeSet<String> {
         .filter(|id| calls.contains(id))
         .map(str::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flow(sizes: &[(f64, f64)], depth: &[usize], calls: &[(usize, usize)]) -> Vec<(f64, f64)> {
+        call_flow(sizes, depth, &calls.iter().copied().collect())
+    }
+
+    #[test]
+    fn callers_go_left_of_their_callees_and_callees_level_with_callers() {
+        // 0 calls 1 and 2; 3 calls 2.
+        let at = flow(
+            &[
+                (400.0, 300.0),
+                (300.0, 100.0),
+                (300.0, 100.0),
+                (400.0, 100.0),
+            ],
+            &[0, 1, 1, 0],
+            &[(0, 1), (0, 2), (3, 2)],
+        );
+        assert_eq!(at[0], (0.0, 0.0));
+        assert_eq!(at[3], (0.0, 300.0 + FLOW_GAP));
+        // The second column starts right of the widest card of the first.
+        assert!(at[1].0 > 400.0 && at[1].0 == at[2].0);
+        // Just below the top of its caller.
+        assert_eq!(at[1].1, FLOW_DROP);
+        // Between its callers, but below the card above it.
+        assert_eq!(at[2].1, (0.0 + at[3].1) / 2.0 + FLOW_DROP);
+        assert!(at[2].1 >= at[1].1 + 100.0 + FLOW_GAP);
+    }
+
+    #[test]
+    fn a_column_is_ordered_to_take_out_crossings() {
+        // 0 calls 3, 1 calls 2: in the order given they would cross.
+        let at = flow(&[(100.0, 100.0); 4], &[0, 0, 1, 1], &[(0, 3), (1, 2)]);
+        assert!(at[3].1 < at[2].1);
+    }
+
+    #[test]
+    fn gaps_widen_with_the_connectors_through_them() {
+        let one = flow(&[(100.0, 100.0); 2], &[0, 1], &[(0, 1)]);
+        assert_eq!(one[1].0, 100.0 + FLOW_COL_GAP);
+        // Twelve calls from the first column into the second.
+        let sizes = [(100.0, 100.0); 24];
+        let depth: Vec<usize> = (0..24).map(|i| i / 12).collect();
+        let calls: Vec<(usize, usize)> = (0..12).map(|i| (i, i + 12)).collect();
+        let many = flow(&sizes, &depth, &calls);
+        assert_eq!(many[12].0, 100.0 + 80.0 + 12.0 * FLOW_LANE);
+    }
 }

@@ -1077,6 +1077,7 @@ pub fn draw_edges(app: &App) {
             _ => (c.class.clone(), String::new()),
         };
         let paths = &paths[i];
+        out.push_str(&conn_group(c));
         if over[i] {
             class.push_str(" over");
             // A gap in the connectors below, along this one.
@@ -1102,10 +1103,12 @@ pub fn draw_edges(app: &App) {
                 colors[i]
             ));
         }
+        out.push_str("</g>");
     }
     // Labels of calls through items without a card, over the connectors.
     for (i, c) in conns.iter().enumerate() {
         if let (Some(first), Some(text)) = (c.via.first(), via_labels.get(&(c.a.0, c.b.0))) {
+            out.push_str(&conn_group(c));
             out.push_str(&via_label(
                 text,
                 paths[i].label,
@@ -1114,6 +1117,7 @@ pub fn draw_edges(app: &App) {
                 first,
                 ids[&c.a.0],
             ));
+            out.push_str("</g>");
         }
     }
     let call_markers: String = (0..CALL_COLORS)
@@ -1132,6 +1136,43 @@ pub fn draw_edges(app: &App) {
         ),
     );
     draw_frames(app, &rects);
+    HOVERED.with(|h| show_hovered(h.get()));
+}
+
+/// Opens a connector's group: the cards it connects in `data-a` and
+/// `data-b`, for [`hover_card`].
+fn conn_group(c: &Conn) -> String {
+    format!(r#"<g class="conn" data-a="{}" data-b="{}">"#, c.a.0, c.b.0)
+}
+
+thread_local! {
+    /// The card under the mouse, whose connectors stand out.
+    static HOVERED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// With the mouse over the card `gid` (or none), shows its connectors in
+/// front and dims the others, so that they can be followed where many
+/// run side by side.
+pub(super) fn hover_card(gid: Option<u32>) {
+    if HOVERED.with(|h| h.replace(gid)) != gid {
+        show_hovered(gid);
+    }
+}
+
+fn show_hovered(gid: Option<u32>) {
+    let Some(edges) = dom::by_id("edges") else {
+        return;
+    };
+    let gid = gid.map(|g| g.to_string());
+    let mut any = false;
+    for el in dom::query_all("#edges .conn") {
+        let hot = gid.as_deref().is_some_and(|g| {
+            dom::data(&el, "a").as_deref() == Some(g) || dom::data(&el, "b").as_deref() == Some(g)
+        });
+        any |= hot;
+        dom::toggle_class(&el, "hot", hot);
+    }
+    dom::toggle_class(&edges, "focus", any);
 }
 
 /// Approximate width of a character of the labels' font, in pixels.
@@ -1362,7 +1403,7 @@ fn draw_frames(app: &App, rects: &HashMap<u32, Rect>) {
 /// are larger and whole paths would run into each other: the module's own
 /// name, `mod echo` for `mod cli::command::echo`. The frames around it
 /// name the rest.
-fn short_label(label: &str) -> String {
+pub(super) fn short_label(label: &str) -> String {
     match label.split_once(' ') {
         Some((kind, path)) => format!("{kind} {}", path.rsplit("::").next().unwrap_or(path)),
         None => label.to_string(),

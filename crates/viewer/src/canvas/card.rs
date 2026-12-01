@@ -108,6 +108,26 @@ fn far_name_html(name: &str) -> String {
     html
 }
 
+/// The module `m` as a tag in a color of its own, so that the cards of a
+/// module can be told apart from the others without frames around them.
+fn mod_tag(d: &Data, m: &str) -> String {
+    format!(
+        r#"<span class="mod-tag" style="--mod-hue:{}">{}</span>"#,
+        mod_hue(m),
+        esc(&d.mod_label(m))
+    )
+}
+
+/// The hue of the module `m`'s tags: one of twelve, from a hash of its
+/// path, so that it stays the same whatever else is on the canvas.
+fn mod_hue(m: &str) -> u32 {
+    // FNV-1a.
+    let h = m.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    (h % 12) * 30
+}
+
 pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     let Some(it) = d.item(&g.active) else {
         return String::new();
@@ -362,9 +382,19 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     // The name alone, shown over the card while the canvas is zoomed out
     // too far to read it (see `zoom::far`). The header has it already.
     let far = format!(
-        r#"<div class="card-far" aria-hidden="true"><span class="kind">{}</span> {}</div>"#,
+        r#"<div class="card-far" aria-hidden="true"><span class="kind">{}</span> {}{}</div>"#,
         it.info.kind.label(),
-        far_name_html(&d.display_name(it))
+        far_name_html(&d.display_name(it)),
+        if external.is_some() {
+            String::new()
+        } else {
+            let m = d.mod_of(it);
+            format!(
+                r#" <span class="mod-tag" style="--mod-hue:{}">{}</span>"#,
+                mod_hue(m),
+                esc(&super::edges::short_label(&d.mod_label(m)))
+            )
+        }
     );
     format!(
         r#"<div class="card cs-{} {context}" data-gid="{}" style="left:{}px;top:{}px">
@@ -388,7 +418,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         } else if d.reexported(it) {
             format!(
                 "{} · public as {}",
-                esc(&d.mod_label(d.mod_of(it))),
+                mod_tag(d, d.mod_of(it)),
                 it.info
                     .public_paths
                     .iter()
@@ -397,7 +427,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
                     .join(", ")
             )
         } else {
-            esc(&d.mod_label(d.mod_of(it)))
+            mod_tag(d, d.mod_of(it))
         },
         external.unwrap_or_default(),
         {
@@ -446,6 +476,17 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_tags_keep_their_hue() {
+        assert_eq!(mod_hue("a::b"), mod_hue("a::b"));
+        assert!(mod_hue("a::b") < 360 && mod_hue("a::b").is_multiple_of(30));
+        let hues: std::collections::HashSet<u32> = ["a", "b", "c", "d", "e", "f"]
+            .iter()
+            .map(|m| mod_hue(m))
+            .collect();
+        assert!(hues.len() > 1);
+    }
 
     #[test]
     fn a_far_label_sets_the_name_apart_from_its_type_and_trait() {
