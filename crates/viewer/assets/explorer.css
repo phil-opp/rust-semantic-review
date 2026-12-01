@@ -375,10 +375,15 @@ a.ref:hover { text-decoration: underline; }
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
   background-size: 22px 22px; }
 #viewport.panning { cursor: grabbing; }
-/* Code in a card: a press on its text selects, a press next to it (after
-   the end of a line, on the line numbers) moves the view. */
+/* A card's content: a press on its text selects, a press next to it
+   (next to a paragraph, after the end of a line of code, on the line
+   numbers) moves the view. The viewer marks what is under the pointer
+   (`hover_spot`). No specificity, so that what is clickable keeps its
+   own cursor. */
 #cards pre, #cards .sig, #cards .sbs { cursor: text; }
-#cards .pan-spot, #cards .pan-spot .ln, #cards .pan-spot .no { cursor: grab; }
+:where(#cards .text-spot) { cursor: text; }
+:where(#cards .pan-spot) { cursor: grab; }
+#cards .pan-spot .ln, #cards .pan-spot .no, #cards pre.pan-spot, #cards .sig.pan-spot, #cards .sbs.pan-spot { cursor: grab; }
 #viewport.panning .pan-spot, #viewport.panning .pan-spot * { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 /* A double click on a card's header glides to it. */
@@ -439,6 +444,39 @@ a.ref:hover { text-decoration: underline; }
 /* The right edge resizes the card (the viewer sets its width: as wide as
    its code by default). A bar shows on hover; on a touch screen a grip
    shows near the top, and the edge is wider. */
+/* Zoomed out too far to read (`#world.far`, see canvas/zoom.rs), a card
+   shows its name over its top at 15 pixels on screen, whatever the zoom
+   (`--k`), so that a whole call graph can still be read by its names.
+   Only the name itself is bold: its type and trait stand back. Each part
+   is a box, so that a long label breaks between the parts first. */
+.card-far { display: none; }
+#world.far .card-far {
+  display: block; position: absolute; left: 0; right: 0; top: 0; z-index: 2; pointer-events: none;
+  padding: calc(5px / var(--k)) calc(6px / var(--k)); border-radius: 7px 7px 0 0;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  font: calc(15px / var(--k)) / 1.25 var(--mono); color: var(--text);
+}
+#world.far .card-far > span { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+#world.far .card-far .kind { font-size: .7em; font-weight: 400; color: var(--muted); }
+#world.far .card-far .cf-name { font-weight: 700; }
+#world.far .card-far .cf-owner { color: var(--type); }
+#world.far .card-far .cf-trait { font-size: .85em; color: var(--muted); }
+#world.far .card.cs-removed .card-far .cf-name { text-decoration: line-through; text-decoration-color: var(--removed); }
+/* Module frames' names too, at 12 pixels on screen, but no larger than
+   fits above the frame's content (see `frame_boxes`): the name moves
+   down as it grows, so that it stays below the frame's top edge. A frame
+   is then labeled with its module's own name: whole paths at this size
+   would run into each other. */
+#world.far .frame text { --fs: min(calc(12px / var(--k)), 34px); font-size: var(--fs); transform: translateY(calc(var(--fs) * .75 - 13px)); }
+#world.far .frame text.priv { font-size: min(calc(10px / var(--k)), 14px); transform: none; }
+/* Arrow heads get smaller there more slowly than the zoom, so that they
+   can still be seen: 4.5 pixels on screen at 25% instead of 2.8. They
+   grow from their tip, past the marker's own box. The lines keep their
+   width. */
+#world marker { overflow: visible; }
+#world.far marker path { transform-origin: 10px 5px; transform: scale(pow(calc(.6 / var(--k)), .55)); }
+.frame .fr-short, #world.far .frame .fr-full { display: none; }
+#world.far .frame .fr-short { display: inline; }
 .card-rs { position: absolute; top: 0; bottom: 0; right: -5px; width: 10px; cursor: ew-resize; z-index: 1; }
 .card-rs::after { content: ""; position: absolute; top: 8px; bottom: 8px; left: 4px; width: 2px; border-radius: 1px; background: var(--link); opacity: 0; transition: opacity .15s; }
 .card-rs:hover::after { opacity: .6; }

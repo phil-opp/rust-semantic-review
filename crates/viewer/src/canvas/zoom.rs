@@ -7,6 +7,15 @@ use crate::{App, dom, toast};
 use std::cell::Cell;
 use web_sys::{Element, PointerEvent};
 
+/// Below this zoom a card's text is too small to read (13 pixel code is
+/// under 8 pixels), so its name is shown over it instead.
+const FAR: f64 = 0.6;
+
+/// Whether cards show their name over their content at zoom `k`.
+pub fn far(k: f64) -> bool {
+    k < FAR
+}
+
 /// The code font size, in screen pixels, at each zoom step.
 const STEPS: [f64; 3] = [16.0, 20.0, 25.0];
 /// The zoom range of the canvas, as for the wheel and a pinch.

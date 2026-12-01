@@ -1660,24 +1660,6 @@ fn joined_method_chain_marks_changed_words() {
             None => {",
     );
     let (ma, mb) = mark_changed_lines(&old, &new).unwrap();
-    let text = |l: &str| -> String {
-        l.split('<')
-            .map(|p| p.split_once('>').map_or(p, |(_, t)| t))
-            .collect()
-    };
-    // The marked words of a line, with the others as `_`.
-    let marks = |l: &str| -> String {
-        let mut out = String::new();
-        for (k, part) in l.split(r#"<span class="wc">"#).enumerate() {
-            let (marked, rest) = match k {
-                0 => ("", part),
-                _ => part.split_once("</span>").unwrap(),
-            };
-            out.push_str(&text(marked));
-            out.extend(text(rest).chars().map(|c| if c == ' ' { ' ' } else { '_' }));
-        }
-        out
-    };
     // `match self.pending` and the `{` that moved up are the same.
     assert_eq!(marks(&ma[1]), "        _____ ____");
     assert_eq!(marks(&ma[2]), "            ________");
@@ -1728,4 +1710,68 @@ fn rows_of_changed_definitions_have_their_source() {
     );
     assert!(html.contains("src/lib.rs:1"), "{html}");
     assert!(html.contains("Four equal sides."), "{html}");
+}
+
+#[test]
+fn call_moved_into_a_closure_keeps_its_words() {
+    // A call that now runs in the closure of a new check, as
+    // `check(…).map(|()| { call(…) })`, split over several lines.
+    let d = empty();
+    let html = |lines: &str| -> Vec<String> {
+        lines
+            .lines()
+            .map(|l| code_html(&d, l, Links::None))
+            .collect()
+    };
+    let old = html(
+        "        registry.add_route(from_id, from_port, to_id, to_port);
+        Ok(())",
+    );
+    let new = html(
+        "        registry
+            .check_route(
+                &from_id,
+                &from_port,
+                &to_id,
+                &to_port,
+            )
+            .map(|()| {
+                registry.add_route(
+                    from_id,
+                    from_port,
+                    to_id,
+                    to_port,
+                );
+            })",
+    );
+    let (ma, mb) = mark_changed_lines(&old, &new).unwrap();
+    let unmarked = |l: &String| !marks(l).contains(|c| c != ' ' && c != '_');
+    // The call and its receiver are the same, not the receiver of the new
+    // check.
+    assert!(unmarked(&ma[0]), "{}", ma[0]);
+    assert_eq!(marks(&mb[0]), "        registry");
+    // So is the comma that rustfmt adds after the last argument.
+    for line in &mb[8..14] {
+        assert!(unmarked(line), "{line}");
+    }
+}
+
+/// The marked words of a line of `mark_changed_lines`, with the others
+/// as `_`.
+fn marks(l: &str) -> String {
+    let text = |l: &str| -> String {
+        l.split('<')
+            .map(|p| p.split_once('>').map_or(p, |(_, t)| t))
+            .collect()
+    };
+    let mut out = String::new();
+    for (k, part) in l.split(r#"<span class="wc">"#).enumerate() {
+        let (marked, rest) = match k {
+            0 => ("", part),
+            _ => part.split_once("</span>").unwrap(),
+        };
+        out.push_str(&text(marked));
+        out.extend(text(rest).chars().map(|c| if c == ' ' { ' ' } else { '_' }));
+    }
+    out
 }
