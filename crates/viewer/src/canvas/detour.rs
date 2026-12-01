@@ -21,8 +21,10 @@ use std::collections::BinaryHeap;
 const CARD_CLEAR: f64 = 20.0;
 /// Space kept between a connector and a frame border that runs along it.
 const FRAME_CLEAR: f64 = 16.0;
-/// How far below its top border a frame's label reaches.
-const FRAME_LABEL: f64 = 28.0;
+/// How far below its top border a frame's label reaches, also at the
+/// larger size it has while the canvas is zoomed out (see the room that
+/// `frame_boxes` keeps above a frame's first card).
+const FRAME_LABEL: f64 = 48.0;
 /// How far above its top border a private zone's label reaches.
 const PRIVATE_LABEL: f64 = 16.0;
 /// The least distance between the lines of a gap.
