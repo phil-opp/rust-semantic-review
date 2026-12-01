@@ -93,7 +93,8 @@ pub fn arrange_by_module(app: &mut App) {
             }
         }
         fn layout(&mut self, m: &str, x: f64, y: f64) -> (f64, f64) {
-            let mut cy = y + 36.0;
+            // Below the frame's name, see `frame_boxes`.
+            let mut cy = y + 56.0;
             let mut w: f64 = 0.0;
             let own = self.by_mod.get(m).cloned().unwrap_or_default();
             let (private, public): (Vec<usize>, Vec<usize>) = own.into_iter().partition(|&gi| {

@@ -110,8 +110,33 @@ impl<'a> Collector<'a> {
 
     /// Adds the bindings and imports of the body.
     pub(super) fn bind(&mut self, bindings: Bindings) {
-        self.shadow(bindings.names);
         self.imports.extend(bindings.imports);
+        self.shadow(bindings.names);
+        // A bare name in a pattern that names a constant, a unit struct or
+        // a unit variant (`None => ..`) matches against it instead of
+        // binding a new variable.
+        let bare: Vec<String> = bindings
+            .bare
+            .into_iter()
+            .filter(|name| !self.names_pattern_value(name))
+            .collect();
+        self.shadow(bare);
+    }
+
+    /// Whether a bare name in a pattern refers to an item instead of
+    /// binding a variable: it resolves in the value name space to
+    /// something other than a function. Of the items outside the analyzed
+    /// crates only the kind is unknown; there, only a capitalized name
+    /// (`None`, `MAX`) is taken as such an item.
+    fn names_pattern_value(&self, name: &str) -> bool {
+        let segs = [name.to_string()];
+        let Some(res) = self.resolve(&segs, Some(Ns::Value)) else {
+            return false;
+        };
+        match res.id.as_ref().and_then(|id| self.an.kinds.get(id)) {
+            Some(kind) => !kind.is_callable(),
+            None => name.starts_with(|c: char| c.is_uppercase()),
+        }
     }
 
     /// Whether a path names a local binding. Only a single name can: in
@@ -362,6 +387,9 @@ impl VisitMut for Collector<'_> {
 #[derive(Default)]
 pub(super) struct Bindings {
     pub(super) names: Vec<String>,
+    /// Names in patterns without `ref`, `mut` or `@`: bindings unless they
+    /// name a constant or unit item (`None`), see [`Collector::bind`].
+    pub(super) bare: Vec<String>,
     /// Flattened `use` entries: the name each brings into scope (`None`
     /// for a glob) and its path.
     pub(super) imports: Vec<(Option<String>, Vec<String>)>,
@@ -369,7 +397,12 @@ pub(super) struct Bindings {
 
 impl<'ast> syn::visit::Visit<'ast> for Bindings {
     fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {
-        self.names.push(p.ident.to_string());
+        let name = p.ident.to_string();
+        if p.by_ref.is_none() && p.mutability.is_none() && p.subpat.is_none() {
+            self.bare.push(name);
+        } else {
+            self.names.push(name);
+        }
         syn::visit::visit_pat_ident(self, p);
     }
 

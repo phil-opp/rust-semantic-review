@@ -553,6 +553,11 @@ pub fn apply_pan(c: &Canvas) {
             "transform",
             &format!("translate({}px, {}px) scale({})", c.pan.x, c.pan.y, c.pan.k),
         );
+        // Zoomed out too far to read a card, each card shows its name and
+        // each module frame its label at a fixed size on screen, which
+        // the style sheet works out from the zoom.
+        dom::set_style(&world, "--k", &c.pan.k.to_string());
+        dom::toggle_class(&world, "far", zoom::far(c.pan.k));
     }
     // The toolbar shows the zoom, whatever changed it.
     if let Some(b) = dom::by_id("cv-zoom-reset") {

@@ -638,6 +638,64 @@ fn a_call_that_resolves_elsewhere_shows_as_a_changed_line() {
     assert!(t.old_source_refs.values().any(|r| r.path == "t::f"));
 }
 
+/// A bare name in a pattern that names a unit variant (`None => ..`)
+/// doesn't bind a variable: `None` elsewhere in the body still resolves,
+/// so a removed `match` arm doesn't make the unchanged `return None;`
+/// look retargeted.
+#[test]
+fn a_unit_variant_in_a_pattern_is_not_a_binding() {
+    let lib = |tail: &str| {
+        format!(
+            "pub fn first(v: &[Option<u8>]) -> Option<u8> {{\n    v.iter().find_map(|x| {{\n        if x.is_none() {{\n            return None;\n        }}\n{tail}    }})\n}}\n"
+        )
+    };
+    let base = write_crate(&[(
+        "src/lib.rs",
+        &lib(
+            "        match x {\n            None => None,\n            Some(n) => Some(*n),\n        }\n",
+        ),
+    )]);
+    let head = write_crate(&[("src/lib.rs", &lib("        *x\n"))]);
+    let out = analyze_dirs(base.path(), head.path());
+    let f = &out.items["t::first"];
+    assert_eq!(f.status, Status::Changed);
+    assert!(f.retargeted.is_empty(), "{:?}", f.retargeted);
+    let line = f
+        .source
+        .iter()
+        .find(|l| l.1.trim() == "return None;")
+        .unwrap();
+    assert_eq!(line.0, ' ');
+    assert!(
+        f.old_source_refs
+            .values()
+            .any(|r| r.path == "core::option::Option::None"),
+        "{:?}",
+        f.old_source_refs
+    );
+}
+
+/// A name that resolves in only one version (here hidden in the base by a
+/// local of the same name in another block) is not reported as referring
+/// to another item: its line stays unchanged.
+#[test]
+fn a_name_resolved_on_one_side_only_is_not_retargeted() {
+    let lib = |block: &str| {
+        format!("pub fn helper() {{}}\n\npub fn run() {{\n{block}    helper();\n}}\n")
+    };
+    let base = write_crate(&[(
+        "src/lib.rs",
+        &lib("    {\n        let helper = 1;\n        let _ = helper;\n    }\n"),
+    )]);
+    let head = write_crate(&[("src/lib.rs", &lib(""))]);
+    let out = analyze_dirs(base.path(), head.path());
+    let run = &out.items["t::run"];
+    assert_eq!(run.status, Status::Changed);
+    assert!(run.retargeted.is_empty(), "{:?}", run.retargeted);
+    let tags: String = run.source.iter().map(|l| l.0).collect();
+    assert_eq!(tags, " ----  ");
+}
+
 #[test]
 fn glob_imports_super_and_nested_files() {
     let dir = write_crate(&[
