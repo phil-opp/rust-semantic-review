@@ -47,7 +47,8 @@
   --code-font: "Iosevka", var(--mono);
   --code-size: 13px;
   --mono: "Source Code Pro", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
-  --sans: "Source Serif 4", "Fira Sans", -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* The platform's own UI font. */
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Fira Sans", "Helvetica Neue", Arial, sans-serif;
   color-scheme: light dark;
 }
 :root[data-theme="light"] { color-scheme: light; }
