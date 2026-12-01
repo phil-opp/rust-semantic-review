@@ -1918,7 +1918,8 @@ pub fn item_tag(id: &str, name: &str) -> String {
             ""
         },
         esc(id),
-        esc(name)
+        // With places to break a long name at (`::`, `_`, a capital).
+        crate::code::esc_name(name)
     )
 }
 
