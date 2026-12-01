@@ -40,6 +40,7 @@ mod stage;
 mod threads;
 mod unsafety;
 mod yaml;
+mod yaml_summary;
 
 use code::{esc, esc_name};
 use data::{Data, changed};

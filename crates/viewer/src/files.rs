@@ -12,6 +12,7 @@ use crate::css;
 use crate::data::Data;
 use crate::js;
 use crate::yaml;
+use crate::yaml_summary;
 use model::{
     ChangedFile, DepKind, Kind, LockChange, ManifestChange, ManifestKeyChange, PartChange,
     SourceLine, Status,
@@ -479,8 +480,23 @@ fn parts_html(d: &Data, path: &str, list: &[PartChange], lang: &str) -> String {
                 _ if c.body_changed => ("<b>Body changed</b>", "m-chg"),
                 _ => ("Source", ""),
             };
-            // Like Rust items' bodies: changes start open.
-            let starts_open = c.status == Status::Changed;
+            // Like Rust items' bodies: changes start open. A new YAML key
+            // starts open when it is small, like a new Rust item other
+            // than a function.
+            let size = c.lines.iter().filter(|l| l.0 != '@').count();
+            let small = size <= crate::data::SMALL_BODY;
+            let starts_open = match c.status {
+                Status::Changed => true,
+                Status::Added => lang == "yaml" && small,
+                _ => false,
+            };
+            // A YAML key that starts closed or is long lists its child
+            // keys or items and what happened to them, so that the reader
+            // sees what changed without its raw lines. A short open one
+            // shows the same in its source.
+            if lang == "yaml" && !c.cosmetic && !(starts_open && small) {
+                segs.push(Seg::new("", yaml_summary::html(c.status, &c.lines)));
+            }
             segs.push(Seg::new(
                 bar,
                 format!(
@@ -2032,5 +2048,54 @@ mod tests {
         assert!(s[1].text.contains("# not a heading"));
         let spans: Vec<(usize, usize)> = s.iter().map(|x| (x.first, x.last)).collect();
         assert_eq!(spans, [(1, 2), (3, 10), (11, 14), (15, 18)]);
+    }
+
+    #[test]
+    fn small_new_yaml_keys_start_open_and_long_ones_list_their_children() {
+        let d = Data::new(model::Output {
+            meta: Default::default(),
+            crates: Vec::new(),
+            items: Default::default(),
+            files: Vec::new(),
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let part = |status: Status, extra: usize| {
+            let tag = if status == Status::Removed { '-' } else { '+' };
+            let mut lines = vec![
+                SourceLine('@', "1 1".into()),
+                SourceLine(tag, "inputs:".into()),
+                SourceLine(tag, "  data: source/value".into()),
+            ];
+            lines.extend((0..extra).map(|k| SourceLine(tag, format!("  more{k}: x"))));
+            PartChange {
+                name: "inputs".into(),
+                kind: "key".into(),
+                status,
+                sig: "inputs:".into(),
+                line: 1,
+                lines,
+                ..Default::default()
+            }
+        };
+        let html = |c: PartChange| parts_html(&d, "flow.yml", &[c], "yaml");
+        // Small: the source is open and shows it all, without a summary.
+        let small = html(part(Status::Added, 0));
+        assert!(small.contains(r#"<details class="src " open>"#), "{small}");
+        assert!(!small.contains("yaml-sum"), "{small}");
+        // Long: closed, with the summary above it.
+        let long = html(part(Status::Added, 19));
+        assert!(long.contains(r#"<details class="src " >"#), "{long}");
+        assert!(long.contains("yaml-sum"), "{long}");
+        assert!(long.find("yaml-sum") < long.find("<details"), "{long}");
+        // A removed key stays closed, so its summary shows at any size.
+        let removed = html(part(Status::Removed, 0));
+        assert!(removed.contains(r#"<details class="src " >"#), "{removed}");
+        assert!(removed.contains("yaml-sum"), "{removed}");
+        // Other languages keep new parts closed and have no summary.
+        let py = parts_html(&d, "a.py", &[part(Status::Added, 0)], "python");
+        assert!(py.contains(r#"<details class="src " >"#), "{py}");
+        assert!(!py.contains("yaml-sum"), "{py}");
     }
 }

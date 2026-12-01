@@ -844,6 +844,14 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 .css-props tr.css-same td:first-child, .css-props tr.css-noop td:first-child { padding-left: 11px; }
 .css-props tr.css-noop .note { font-size: 12px; margin-top: 2px; }
 .css-more { margin-top: 4px; font-size: 13px; }
+/* YAML keys: their child keys or items as a table, above the source. */
+.yaml-sum .mf-new { padding-left: 16px; }
+.yaml-sum .mf-name code { white-space: nowrap; }
+.yaml-sum td > div > .dim { font-size: 12px; }
+.yaml-sum .ys-add { color: var(--added); font-weight: 600; }
+.yaml-sum .ys-del { color: var(--removed); font-weight: 600; }
+.yaml-sum .ys-chg { color: var(--changed); font-weight: 600; }
+.yaml-sum del { color: var(--muted); text-decoration-color: var(--removed); }
 .css-more > summary { cursor: pointer; color: var(--muted); }
 .ientry > .ihead { display: flex; align-items: center; gap: 8px; }
 #panic { position: fixed; top: 0; left: 0; right: 0; z-index: 1000; background: var(--removed); color: #fff; padding: 10px 16px; font-size: 14px; }
