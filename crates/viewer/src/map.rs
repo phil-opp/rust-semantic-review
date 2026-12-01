@@ -4,7 +4,7 @@
 //! whose items call each other.
 
 use crate::code::esc;
-use crate::data::{Data, changed};
+use crate::data::{Data, changed, within};
 use crate::{App, dom};
 use model::{Item, Kind, Status};
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,6 +87,28 @@ fn modules(d: &Data, items: &[&Item], f: &Flows) -> Vec<String> {
     out
 }
 
+/// The crates to show, those with a shown item first. The others are only
+/// there because they call a shown item (a test crate that calls a changed
+/// function), so they go last instead of leading the map with "no changes".
+fn root_order<'a>(d: &'a Data, items: &[&Item], shown: &BTreeSet<&str>) -> Vec<&'a str> {
+    let mut roots: Vec<&str> = d
+        .roots()
+        .iter()
+        .map(String::as_str)
+        .filter(|r| shown.contains(r))
+        .collect();
+    // Libraries before binaries, tests and examples (`test:e2e`), as
+    // tests come after the code elsewhere. Stable: crates keep their
+    // order otherwise.
+    roots.sort_by_key(|r| {
+        (
+            !items.iter().any(|it| within(d.mod_of(it), r)),
+            r.contains(':'),
+        )
+    });
+    roots
+}
+
 fn shown_items(d: &Data, all: bool) -> Vec<&Item> {
     d.items()
         .filter(|it| !matches!(it.info.kind, Kind::Mod | Kind::Impl) && (all || changed(it)))
@@ -146,6 +168,9 @@ pub fn render_map(app: &App) {
             html
         };
         let body = match (exposed.is_empty(), private.is_empty()) {
+            // Nothing of its own, but a submodule has: no note, which
+            // would read as if the whole module were unchanged.
+            (true, true) if items.iter().any(|it| within(d.mod_of(it), m)) => String::new(),
             (true, true) => r#"<div class="mm-none">no changes</div>"#.to_string(),
             _ => format!(
                 r#"<div class="mm-items">{}</div>{}"#,
@@ -196,10 +221,8 @@ pub fn render_map(app: &App) {
             }
         )
     }
-    let trees: String = d
-        .roots()
+    let trees: String = root_order(d, &items, &shown)
         .iter()
-        .filter(|r| shown.contains(r.as_str()))
         .map(|r| node(d, r, &items, &shown))
         .collect();
     let html = format!(
@@ -342,5 +365,78 @@ pub fn hover(el: &web_sys::Element) {
         });
         dom::toggle_class(&g, "hot", hot);
         dom::toggle_class(&g, "dim", m.is_some() && !hot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model::{Call, ItemInfo, Meta, Output};
+
+    fn item(id: &str, kind: Kind, module: &str, status: Status, calls: &[&str]) -> (String, Item) {
+        let info = ItemInfo {
+            id: id.into(),
+            kind,
+            name: id.rsplit("::").next().unwrap().into(),
+            module: module.into(),
+            calls: calls.iter().map(|t| Call { to: t.to_string() }).collect(),
+            ..Default::default()
+        };
+        (
+            id.into(),
+            Item {
+                info,
+                status,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn crates_that_only_call_changed_items_come_last() {
+        use Status::*;
+        let d = Data::new(Output {
+            meta: Meta::default(),
+            crates: vec!["test:e2e".into(), "cli".into(), "idle".into()],
+            items: vec![
+                item("test:e2e", Kind::Mod, "", Unchanged, &[]),
+                item(
+                    "test:e2e::runs",
+                    Kind::Fn,
+                    "test:e2e",
+                    Unchanged,
+                    &["cli::run"],
+                ),
+                item("cli", Kind::Mod, "", Unchanged, &[]),
+                item("cli::run", Kind::Fn, "cli", Changed, &[]),
+                item("idle", Kind::Mod, "", Unchanged, &[]),
+                item("idle::f", Kind::Fn, "idle", Unchanged, &[]),
+            ]
+            .into_iter()
+            .collect(),
+            externals: Default::default(),
+            files: Vec::new(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let items = shown_items(&d, false);
+        let mods = modules(&d, &items, &flows(&d, false, false));
+        let shown: BTreeSet<&str> = mods.iter().map(String::as_str).collect();
+        // The test crate is shown for its call of `run`, after the crate
+        // that changed; a crate with neither is left out.
+        assert_eq!(root_order(&d, &items, &shown), ["cli", "test:e2e"]);
+        // A changed test crate comes after the changed libraries.
+        let mut out = d.out.clone();
+        out.items.get_mut("test:e2e::runs").unwrap().status = Changed;
+        out.crates.push("lib2".into());
+        out.items.extend([
+            item("lib2", Kind::Mod, "", Unchanged, &[]),
+            item("lib2::g", Kind::Fn, "lib2", Changed, &[]),
+        ]);
+        let d = Data::new(out);
+        let items = shown_items(&d, false);
+        let mods = modules(&d, &items, &flows(&d, false, false));
+        let shown: BTreeSet<&str> = mods.iter().map(String::as_str).collect();
+        assert_eq!(root_order(&d, &items, &shown), ["cli", "lib2", "test:e2e"]);
     }
 }
