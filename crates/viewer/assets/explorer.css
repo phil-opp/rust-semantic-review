@@ -1346,9 +1346,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-label { color: var(--muted); padding-top: 1px; }
 .cg-val { min-width: 0; overflow-wrap: anywhere; }
 .cg-bul { margin: 0; padding-left: 18px; }
-/* A long name wraps inside its column instead of running into the next. */
-.cg-bul li { margin: 2px 0; min-width: 0; overflow-wrap: anywhere; }
-.cg-extra .cg-bul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22em, 100%), 1fr)); column-gap: 32px; }
+/* One name per line; a name longer than the line wraps. */
+.cg-bul li { margin: 2px 0; overflow-wrap: anywhere; }
 /* Calls: one guide line per level of depth. */
 .cg-tree { list-style: none; margin: 0; padding: 0; }
 .cg-tree li { margin: 0; padding: 1px 0 1px calc(var(--depth, 0) * 18px);
