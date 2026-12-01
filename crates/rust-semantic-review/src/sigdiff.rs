@@ -635,7 +635,7 @@ impl Cx<'_> {
                     } else {
                         format!("{label} `{}`", np.key)
                     };
-                    if otext == ntext {
+                    if unbound(label, otext) == unbound(label, ntext) {
                         // Same text: changed only if a name now refers to
                         // a different item.
                         let changed = self.retargeted(otext, ntext);
@@ -691,7 +691,8 @@ impl Cx<'_> {
                         TypeChange::Changed | TypeChange::Same => {
                             let (a, b) = match (op.ty, np.ty) {
                                 (Some(ot), Some(nt))
-                                    if prefix_of(old, op, ot) == prefix_of(new, np, nt) =>
+                                    if unbound(label, prefix_of(old, op, ot))
+                                        == unbound(label, prefix_of(new, np, nt)) =>
                                 {
                                     (&old[range_of(ot.span())], &new[range_of(nt.span())])
                                 }
@@ -1028,6 +1029,15 @@ impl Cx<'_> {
             }
         }
         spans
+    }
+}
+
+/// A parameter's text without the `mut` of a by-value binding (`mut self`,
+/// `mut a: u8`): it is local to the function's body.
+fn unbound<'t>(label: &str, text: &'t str) -> &'t str {
+    match label {
+        "parameter" => text.strip_prefix("mut ").unwrap_or(text),
+        _ => text,
     }
 }
 
@@ -1633,14 +1643,19 @@ mod tests {
         // Repeated keys pair each old piece once.
         let d = diff(Kind::Fn, "fn f(_: u8, _: u16)", "fn f(_: u8, _: u32)").unwrap();
         assert_eq!(notes(&d), ["parameter `_`: `u16` → `u32`"]);
-        // `mut` is not part of the parameter's identity.
+        // A binding's `mut` is not part of the interface: no note for it,
+        // and a type change next to it is noted as one.
         let d = diff(Kind::Fn, "fn g(mut a: u8)", "fn g(a: u8)");
-        assert!(
-            d.as_ref()
-                .is_none_or(|d| notes(d).iter().all(|n| !n.contains("added"))),
-            "{:?}",
-            d.map(|d| notes(&d).iter().map(|s| s.to_string()).collect::<Vec<_>>())
-        );
+        assert!(d.as_ref().is_none_or(|d| d.notes.is_empty()));
+        let d = diff(
+            Kind::Fn,
+            "fn g(mut self, mut a: u8, b: u8)",
+            "fn g(self, a: u16, b: u8)",
+        )
+        .unwrap();
+        assert_eq!(notes(&d), ["parameter `a`: `u8` → `u16`"]);
+        let d = diff(Kind::Fn, "fn g(mut self)", "fn g(&mut self)").unwrap();
+        assert_eq!(notes(&d), ["parameter `self`: `mut self` → `&mut self`"]);
         // A change the structured diff can't show falls back.
         assert!(
             diff(

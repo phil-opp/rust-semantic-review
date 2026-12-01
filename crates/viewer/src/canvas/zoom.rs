@@ -117,21 +117,24 @@ fn next_zoom(steps: &[f64], k: f64, again: bool) -> (f64, bool) {
     (next, next == steps[steps.len() - 1])
 }
 
+/// Where the view starts along one axis to show a card that starts at
+/// `pos` and is `size` long (in canvas coordinates) at zoom `k`, in a view
+/// `view` long: centered, but with its start in the view where it doesn't
+/// fit, since that's where its name and code start.
+pub(super) fn show_along(pos: f64, size: f64, k: f64, view: f64) -> f64 {
+    if size * k <= view - 2.0 * MARGIN {
+        (view - size * k) / 2.0 - pos * k
+    } else {
+        MARGIN - pos * k
+    }
+}
+
 /// The view that shows a card at `x`, `y` (`w` by `h`, in canvas
-/// coordinates) at zoom `k` in a view `vw` by `vh`: centered, but with its
-/// left edge or top in the view where it doesn't fit, since that's where
-/// its name and code start.
+/// coordinates) at zoom `k` in a view `vw` by `vh`, see [`show_along`].
 fn view_of(x: f64, y: f64, w: f64, h: f64, k: f64, vw: f64, vh: f64) -> Pan {
-    let place = |pos: f64, size: f64, view: f64| {
-        if size * k <= view - 2.0 * MARGIN {
-            (view - size * k) / 2.0 - pos * k
-        } else {
-            MARGIN - pos * k
-        }
-    };
     Pan {
-        x: place(x, w, vw),
-        y: place(y, h, vh),
+        x: show_along(x, w, k, vw),
+        y: show_along(y, h, k, vh),
         k,
     }
 }
@@ -238,6 +241,15 @@ mod tests {
     fn a_card_that_fits_is_centered() {
         let p = view_of(100.0, 50.0, 200.0, 100.0, 2.0, 1000.0, 600.0);
         assert_eq!((p.x, p.y), (300.0 - 200.0, 200.0 - 100.0));
+    }
+
+    #[test]
+    fn a_card_wider_than_a_phone_starts_at_its_left_edge() {
+        // 580 wide in a 390 wide view: not centered, which would cut off
+        // its name and line numbers on the left.
+        assert_eq!(show_along(100.0, 580.0, 1.0, 390.0), MARGIN - 100.0);
+        // It fits in a wide view, and is centered there.
+        assert_eq!(show_along(100.0, 580.0, 1.0, 1140.0), 280.0 - 100.0);
     }
 
     #[test]

@@ -631,7 +631,7 @@ fn unchanged_parts_of_a_changed_item_are_faded() {
 }
 
 #[test]
-fn small_body_changes_start_open() {
+fn body_changes_start_open() {
     use model::{Item, SourceLine, Status};
     let d = empty();
     let mut it = Item {
@@ -709,19 +709,17 @@ fn small_body_changes_start_open() {
         "{visible}"
     );
     assert!(!visible.contains("data-unfold-all"), "{visible}");
-    // Up to 20 changed lines start open.
-    for k in 0..18 {
+    // A large change starts open as well, with its unchanged lines folded.
+    for k in 0..40 {
         lines.insert(1, SourceLine('+', format!("more{k}();")));
     }
-    it.source = lines.clone();
-    let html = d.source_html(&it, None, true);
-    assert!(html.contains(r#"data-src="" open>"#), "{html}");
-    // More start closed, still folded, unless the reader opened them.
-    lines.insert(1, SourceLine('+', "more();".into()));
     it.source = lines;
     let html = d.source_html(&it, None, true);
-    assert!(html.contains(r#"data-src="" >"#), "{html}");
+    assert!(html.contains(r#"data-src="" open>"#), "{html}");
     assert!(html.contains("data-unfold="), "{html}");
+    // Unless the reader closed it.
+    let html = d.source_html(&it, Some(false), true);
+    assert!(html.contains(r#"data-src="" >"#), "{html}");
     let html = d.source_html(&it, Some(true), true);
     assert!(html.contains(r#"data-src="" open>"#), "{html}");
 }
@@ -1068,7 +1066,7 @@ fn a_line_whose_call_resolves_elsewhere_says_so() {
 }
 
 #[test]
-fn small_new_items_start_open() {
+fn new_functions_and_small_new_items_start_open() {
     use model::{Item, Kind, SourceLine, Status};
     let d = empty();
     let item = |status: Status, kind: Kind, lines: usize| {
@@ -1088,8 +1086,12 @@ fn small_new_items_start_open() {
         assert!(html.contains("l0;"), "{html}");
         html.contains("<details class=\"src \"  open>")
     };
+    // A new function is open whatever its size: its body is the change.
     assert!(open(&item(Status::Added, Kind::Fn, 20)));
-    assert!(!open(&item(Status::Added, Kind::Fn, 21)));
+    assert!(open(&item(Status::Added, Kind::Method, 200)));
+    // Another new item only when small: its definition is shown above.
+    assert!(open(&item(Status::Added, Kind::Struct, 20)));
+    assert!(!open(&item(Status::Added, Kind::Struct, 21)));
     // An impl's members are listed with their own source.
     assert!(!open(&item(Status::Added, Kind::Impl, 5)));
     // Removed code is there to look at, not open.
