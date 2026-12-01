@@ -159,7 +159,7 @@ pub fn start() {
         }
     };
     let d = Rc::new(Data::new(out));
-    let root = d.main_root().to_string();
+    let root = d.start_root().to_string();
     let app = App {
         s: State {
             view: View::Overview,
