@@ -479,15 +479,14 @@ fn parts_html(d: &Data, path: &str, list: &[PartChange], lang: &str) -> String {
                 _ if c.body_changed => ("<b>Body changed</b>", "m-chg"),
                 _ => ("Source", ""),
             };
-            // Like Rust items' bodies: small changes start open.
-            let small =
-                c.status == Status::Changed && added + removed <= crate::data::SMALL_BODY as u32;
+            // Like Rust items' bodies: changes start open.
+            let starts_open = c.status == Status::Changed;
             segs.push(Seg::new(
                 bar,
                 format!(
                     r#"<details class="src {}" {}><summary>{what} {} · line {}</summary>{}</details>"#,
                     if bar.is_empty() { "" } else { "src-chg" },
-                    if small { "open" } else { "" },
+                    if starts_open { "open" } else { "" },
                     stats(added, removed),
                     c.line,
                     diff_html(

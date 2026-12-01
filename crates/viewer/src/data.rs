@@ -5,7 +5,8 @@ use model::{ApiLevel, External, Item, ItemInfo, Kind, Output, Status, UseCtx};
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// Body diffs with up to this many changed lines start open.
+/// New items other than functions start open with up to this many lines.
+/// Their definition is already shown above the source.
 pub const SMALL_BODY: usize = 20;
 
 pub struct Data {
@@ -1754,16 +1755,22 @@ impl Data {
                 String::new()
             }
         );
-        // A small change to the body or definition starts open, the rest
-        // behind the summary. So does a small new item, except an impl,
-        // whose members follow it with their own source, and one with an
-        // open review thread.
-        let small = match it.status {
-            Status::Changed => it.changes.body && (1..=SMALL_BODY).contains(&(added + removed)),
-            Status::Added => it.info.kind != Kind::Impl && it.source.len() <= SMALL_BODY,
+        // A change to the body or definition starts open, whatever its
+        // size: the largest changes need the most attention, and their
+        // unchanged lines are folded. So does a new function, and a small
+        // new item of another kind, whose definition is shown above its
+        // source already. An impl's members follow it with their own
+        // source. An open review thread opens the source too.
+        let starts_open = match it.status {
+            Status::Changed => it.changes.body && added + removed > 0,
+            Status::Added => match it.info.kind {
+                Kind::Impl => false,
+                Kind::Fn | Kind::Method | Kind::TraitMethod => true,
+                _ => it.source.len() <= SMALL_BODY,
+            },
             _ => false,
         };
-        let open = open.unwrap_or(small || threads.iter().any(|t| !t.resolved));
+        let open = open.unwrap_or(starts_open || threads.iter().any(|t| !t.resolved));
         // Changed lines that were moved, on either side.
         let moved_count = rows
             .iter()
