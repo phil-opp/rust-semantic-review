@@ -263,6 +263,10 @@ svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; trans
   color: light-dark(#6b6b6b, #959599); filter: saturate(.25);
 }
 .sigbox.faded:not(:hover, :focus-within) .sig { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 50%, var(--bg)); }
+/* An added doc paragraph: tinted like added words (`ins.wd`). The tint
+   spreads past the text by a shadow, so the text stays aligned with its
+   neighbors. */
+.docs.added { background: var(--added-bg); box-shadow: 0 0 0 4px var(--added-bg); border-radius: 2px; }
 .mark.m-del .docs, .mark.m-del .export { opacity: .75; text-decoration: line-through; text-decoration-color: var(--removed); }
 .dblk-old { font-size: 12.5px; color: var(--muted); margin: 0 0 4px; }
 .dblk-old summary { cursor: pointer; }
