@@ -347,7 +347,9 @@ fn reveal(gid: u32, force: bool) {
             let sx = g.x * c.pan.k + c.pan.x;
             let sy = g.y * c.pan.k + c.pan.y;
             if force || sx < 0.0 || sy < 0.0 || sx > r.width() - 100.0 || sy > r.height() - 100.0 {
-                c.pan.x = r.width() / 2.0 - (g.x + width_of(g) / 2.0) * c.pan.k;
+                // Centered, or from its left edge if it is wider than the
+                // view (on a phone), where its name and code start.
+                c.pan.x = super::zoom::show_along(g.x, width_of(g), c.pan.k, r.width());
                 c.pan.y = 60.0 - g.y * c.pan.k;
                 apply_pan(c);
                 draw_edges(app);
@@ -490,12 +492,19 @@ pub(crate) fn expand(app: &mut App, id: &str, kind: Related) {
     }
     let added = !record.cards.is_empty() || !record.links.is_empty();
     let opened_cards = !record.cards.is_empty();
+    let first_opened = record.cards.first().map(|&(gid, _)| gid);
     if added {
         app.s.canvas.expansions.push(record);
     }
     render(app);
     if opened_cards {
         keep_arranged(app, id);
+    }
+    // The cards open beside the card, which is often at the edge of the
+    // view: bring the first one in, as for a card opened from a name. The
+    // others are below it.
+    if let Some(gid) = first_opened {
+        nudge_into_view(gid);
     }
     let mut notes = Vec::new();
     if opened > 0 {
