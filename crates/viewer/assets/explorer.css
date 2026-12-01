@@ -1320,6 +1320,10 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    labeled on the left (stacked on a phone). */
 .irow.cgraph { padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--border) 55%, transparent); border-radius: 8px; }
 .irow.cgraph + .irow.cgraph { margin-top: 20px; }
+/* The crate headings that group the graphs in a multi-crate PR. */
+.page h3.cg-crate { font: 600 15px var(--sans); margin: 26px 0 10px; overflow-wrap: anywhere; }
+.page h3.cg-crate code { font-size: 15px; }
+.page h2 + h3.cg-crate { margin-top: 4px; }
 .cgraph .cg-roots { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
 /* A graph of one function: its link as the heading, in the text color. */
 .cgraph .cg-roots a.ref { color: inherit; }
@@ -1392,6 +1396,9 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ol-unch { flex: none; font-size: 11px; color: var(--muted); }
 .ol-row .cnt { flex: none; font-size: 12px; }
 .ol-sub { padding: 6px 14px 0 22px; font-size: 11px; color: var(--muted); }
+/* A crate's call graphs in a multi-crate PR, under its kind and name. */
+.ol-crate { padding: 10px 14px 2px; font-size: 12px; overflow-wrap: anywhere; }
+.ol-crate code { font-size: 12px; font-weight: 600; }
 .ol-chg { color: var(--removed); font-weight: 700; }
 .ol-cmt, .ol-stale { color: var(--changed); font-weight: 700; }
 .ol-graph .ol-g-nm { font-family: var(--mono); font-size: 12.5px; }

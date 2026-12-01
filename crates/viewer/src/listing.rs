@@ -254,13 +254,11 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     // The graph's structure, under the heading, so that the section can be
     // read without going back to the summaries.
     if let Part::Graph(i) = s.part {
-        groups = crate::graphs::graph_html(d, i, gs.graphs.len(), &gs.graphs[i], true) + &groups;
+        groups = crate::graphs::graph_html(d, i, gs.graphs.len(), &gs.graphs[i], gs.home(i), true)
+            + &groups;
     }
     let (id, head) = match s.part {
-        Part::Graph(i) => (
-            format!("cgitems-{i}"),
-            graph_head(d, i, gs.graphs.len(), &gs.graphs[i]),
-        ),
+        Part::Graph(i) => (format!("cgitems-{i}"), graph_head(d, i, gs, &gs.graphs[i])),
         part => {
             let (key, title, what) = match part {
                 Part::Shared => (
@@ -404,12 +402,17 @@ fn to_top(sec: &Element) {
 }
 
 /// A graph section's heading: its roots, with links to the graph on the
-/// canvas and in the call view, and back to its summary.
-fn graph_head(d: &Data, i: usize, n: usize, g: &Graph) -> String {
+/// canvas and in the call view, and back to its summary. When the
+/// graphs are grouped by crate, the roots are named with their crate,
+/// since the sections have no crate headings: in "one at a time" mode
+/// they are shown alone.
+fn graph_head(d: &Data, i: usize, gs: &Graphs, g: &Graph) -> String {
     let number = i + 1;
+    let n = gs.graphs.len();
     let roots = crate::graphs::roots_html(
         d,
         g,
+        gs.by_crate.then_some(""),
         |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
         |_| String::new(),
     );
