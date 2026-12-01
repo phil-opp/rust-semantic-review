@@ -811,6 +811,8 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 .manifest tr.m-del .mf-name code { text-decoration: line-through; text-decoration-color: var(--removed); }
 .manifest .mf-old del { color: var(--muted); text-decoration-color: var(--removed); }
 .manifest .mf-old, .manifest .mf-new { padding-left: 24px; }
+/* A name such as `aligned-vec` would wrap at its hyphen. */
+.manifest .mf-name { white-space: nowrap; }
 .manifest .mf-key { color: var(--muted); }
 .manifest tr.mf-cont td { padding-top: 0; }
 /* Lock files: updates labeled by what changed in the version. */
@@ -1195,6 +1197,10 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   .impl-line { flex-wrap: wrap; margin-left: 6px; }
   .irow.member { margin-left: 6px; padding: 8px; }
   #tooltip { max-width: calc(100vw - 16px); }
+  /* The old value goes above the new one instead of beside it, so that
+     an added or removed entry doesn't leave an empty column. */
+  .manifest .mf-old, .manifest .mf-new { display: block; padding-left: 12px; }
+  .manifest .mf-old:empty, .manifest .mf-new:empty { display: none; }
   /* The canvas bars scroll sideways instead of overflowing. */
   #canvas-bar, #space-bar { overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
   #canvas-bar > *, #space-bar > * { flex: none; }
