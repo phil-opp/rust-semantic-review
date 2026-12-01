@@ -1198,6 +1198,14 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   /* The canvas bars scroll sideways instead of overflowing. */
   #canvas-bar, #space-bar { overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
   #canvas-bar > *, #space-bar > * { flex: none; }
+  /* What a phone needs most comes first, so that it is in view without
+     scrolling the bar: the zoom, Fit and Clear. The fade at the right
+     edge shows that the bar goes on. */
+  #canvas-bar .cv-zoom { order: -3; }
+  #canvas-bar #cv-fit { order: -2; }
+  #canvas-bar #cv-clear { order: -1; }
+  #canvas-bar .sep { display: none; }
+  #canvas-bar { padding-right: 36px; mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
 }
 /* Dragging on the canvas pans it, and two fingers zoom it (see canvas/events.rs). */
 #viewport { touch-action: none; }
