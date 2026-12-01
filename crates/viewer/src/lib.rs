@@ -875,12 +875,36 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         .and_then(|b| dom::data(&b, "view"))
         .and_then(|v| View::from_name(&v))
     {
-        set_view(app, v);
+        if v == View::Canvas {
+            show_canvas(app);
+        } else {
+            set_view(app, v);
+        }
         return;
     }
     if dom::closest(el, "#mod-graph").is_some() {
         let m = app.s.module.clone();
         show_on_canvas(app, &nav::OnCanvas::ModuleGraph(m));
+    }
+}
+
+/// Shows the canvas. One that was never used starts with the PR's first
+/// call graph rather than empty, on a phone with the graph's root only,
+/// since many cards need a lot of panning there. A canvas that was
+/// cleared stays empty.
+pub fn show_canvas(app: &mut App) {
+    let first = if app.s.canvas.untouched() {
+        graphs::graph_items(&app.d, 0)
+    } else {
+        Vec::new()
+    };
+    match first.first() {
+        None => set_view(app, View::Canvas),
+        Some(root) if narrow() => canvas::open(app, root, None, true),
+        Some(_) => {
+            canvas::show_items(app, &first);
+            toast("Opened the first call graph. The sidebar lists the others.");
+        }
     }
 }
 

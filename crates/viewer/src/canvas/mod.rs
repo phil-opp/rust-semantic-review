@@ -197,6 +197,12 @@ impl Canvas {
             .position(|g| g.tabs.iter().any(|t| t == id))
     }
 
+    /// Whether the canvas was never used: no card on it, and none that
+    /// Undo could bring back.
+    pub fn untouched(&self) -> bool {
+        self.groups.is_empty() && self.history.is_empty()
+    }
+
     fn by_gid(&self, gid: u32) -> Option<usize> {
         self.groups.iter().position(|g| g.gid == gid)
     }
