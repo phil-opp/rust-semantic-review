@@ -213,7 +213,7 @@ pub fn render_sidebar(app: &App) {
             esc(&it.info.vis_label),
             esc(m),
             esc(&if d.is_root(it) {
-                crate::data::root_name(&it.info.id)
+                d.root_name(&it.info.id)
             } else {
                 it.info.name.clone()
             }),

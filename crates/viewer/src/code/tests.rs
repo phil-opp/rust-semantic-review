@@ -18,6 +18,7 @@ fn empty() -> Data {
             project: None,
             commits: Vec::new(),
             versions: Default::default(),
+            targets: Default::default(),
             run_url: None,
             stage: None,
         },

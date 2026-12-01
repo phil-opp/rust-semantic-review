@@ -1385,6 +1385,22 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    labeled on the left (stacked on a phone). */
 .irow.cgraph { padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
 .irow.cgraph + .irow.cgraph { margin-top: 20px; }
+/* In a multi-crate PR, each package's graphs are in a box under its
+   name, and those of each of its targets under the target's. */
+.cg-pkg { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-alt); padding: 0 12px 12px; margin: 16px 0; }
+.cg-pkg-h { font: 600 15px var(--sans); padding: 10px 2px; overflow-wrap: anywhere; }
+.cg-pkg-h code, .cg-tgt code { font-size: 14px; }
+.cg-tgt { font: 600 14px var(--sans); padding: 10px 2px 8px; overflow-wrap: anywhere; }
+.cg-pkg .irow.cgraph { background: var(--bg); }
+.cg-pkg-h + .irow.cgraph, .cg-tgt + .irow.cgraph { margin-top: 0; }
+.cg-pkg .irow.cgraph + .cg-tgt { margin-top: 10px; }
+/* A module or integration test over its changed tests. */
+.cg-mod-h { font: 400 13px var(--sans); color: var(--muted); margin: 6px 0 2px; overflow-wrap: anywhere; }
+.cg-mod-h:first-child { margin-top: 0; }
+.cg-mod-h code { color: var(--text, inherit); }
+.cgi-mod-h { font-size: 14px; margin: 14px 0 6px; }
+.cg-at { font: 400 13px var(--sans); color: var(--muted); margin-left: 6px; }
+.cg-tag { font: 500 11px var(--sans); color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; margin-left: 4px; vertical-align: 1px; }
 .cgraph .cg-roots { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
 /* A graph of one function: its link as the heading, in the text color. */
 .cgraph .cg-roots a.ref { color: inherit; }
@@ -1458,6 +1474,11 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ol-unch { flex: none; font-size: 11px; color: var(--muted); }
 .ol-row .cnt { flex: none; font-size: 12px; }
 .ol-sub { padding: 6px 14px 0 22px; font-size: 11px; color: var(--muted); }
+/* A crate's call graphs in a multi-crate PR, under its kind and name. */
+.ol-crate { padding: 10px 14px 2px; font-size: 12px; overflow-wrap: anywhere; }
+.ol-crate code { font-size: 12px; font-weight: 600; }
+.ol-crate .cg-at { display: none; }
+.ol-tgt { padding-top: 4px; padding-left: 22px; }
 .ol-chg { color: var(--removed); font-weight: 700; }
 .ol-cmt, .ol-stale { color: var(--changed); font-weight: 700; }
 .ol-graph .ol-g-nm { font-family: var(--mono); font-size: 12.5px; }

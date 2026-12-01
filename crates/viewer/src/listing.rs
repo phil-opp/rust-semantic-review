@@ -232,35 +232,54 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
         Part::Graph(i) => reached_from(d, &gs.graphs[i]),
         _ => HashSet::new(),
     };
+    // Tests that reach no graph are under the heading of their module or
+    // integration test, so their cards leave the module out.
+    let by_module = s.part == Part::Tests;
+    let mut last_module: Option<String> = None;
     let mut groups: String = s
         .groups
         .iter()
         .map(|g| {
+            let heading = match g.first().filter(|_| by_module) {
+                Some(id) => {
+                    let m = crate::graphs::test_group(d, id);
+                    if last_module.as_ref() == Some(&m) {
+                        String::new()
+                    } else {
+                        let h = format!(
+                            r#"<div class="cg-mod-h cgi-mod-h">{}</div>"#,
+                            crate::graphs::module_heading_html(d, &m, gs.by_crate)
+                        );
+                        last_module = Some(m);
+                        h
+                    }
+                }
+                None => String::new(),
+            };
             let caller = g.first().and_then(|id| callers.get(id.as_str()));
             let above = !starts.is_empty()
                 && g.first().is_some_and(|id| {
                     let paths = crate::impact::impact(d, id).paths;
                     !paths.is_empty() && paths.iter().all(|p| starts.contains(&p[0]))
                 });
-            group_html(
-                d,
-                g,
-                caller.map_or("", String::as_str),
-                module.is_none(),
-                above,
-            )
+            heading
+                + &group_html(
+                    d,
+                    g,
+                    caller.map_or("", String::as_str),
+                    module.is_none() && !by_module,
+                    above,
+                )
         })
         .collect();
     // The graph's structure, under the heading, so that the section can be
     // read without going back to the summaries.
     if let Part::Graph(i) = s.part {
-        groups = crate::graphs::graph_html(d, i, gs.graphs.len(), &gs.graphs[i], true) + &groups;
+        groups = crate::graphs::graph_html(d, i, gs.graphs.len(), &gs.graphs[i], gs.home(i), true)
+            + &groups;
     }
     let (id, head) = match s.part {
-        Part::Graph(i) => (
-            format!("cgitems-{i}"),
-            graph_head(d, i, gs.graphs.len(), &gs.graphs[i]),
-        ),
+        Part::Graph(i) => (format!("cgitems-{i}"), graph_head(d, i, gs, &gs.graphs[i])),
         part => {
             let (key, title, what) = match part {
                 Part::Shared => (
@@ -404,12 +423,17 @@ fn to_top(sec: &Element) {
 }
 
 /// A graph section's heading: its roots, with links to the graph on the
-/// canvas and in the call view, and back to its summary.
-fn graph_head(d: &Data, i: usize, n: usize, g: &Graph) -> String {
+/// canvas and in the call view, and back to its summary. When the
+/// graphs are grouped by crate, the roots are named with their crate,
+/// since the sections have no crate headings: in "one at a time" mode
+/// they are shown alone.
+fn graph_head(d: &Data, i: usize, gs: &Graphs, g: &Graph) -> String {
     let number = i + 1;
+    let n = gs.graphs.len();
     let roots = crate::graphs::roots_html(
         d,
         g,
+        gs.by_crate.then_some(""),
         |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
         |_| String::new(),
     );
