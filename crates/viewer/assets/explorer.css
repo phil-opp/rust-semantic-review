@@ -358,6 +358,13 @@ a.ref:hover { text-decoration: underline; }
 #canvas-bar .privacy-pick { display: flex; align-items: center; gap: 6px; }
 #canvas-bar .privacy-pick select { font: 13px var(--sans); max-width: 260px; padding: 3px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); }
 #canvas-bar .sep { flex: 1; }
+/* − 100% +: one control, the zoom between its buttons. */
+#canvas-bar .cv-zoom { display: inline-flex; }
+#canvas-bar .cv-zoom button { border-radius: 0; margin: 0; min-width: 28px; }
+#canvas-bar .cv-zoom button + button { border-left: 0; }
+#canvas-bar .cv-zoom button:first-child { border-radius: 4px 0 0 4px; }
+#canvas-bar .cv-zoom button:last-child { border-radius: 0 4px 4px 0; }
+#cv-zoom-reset { min-width: 52px !important; font-variant-numeric: tabular-nums; }
 .chip { font-size: 12px; color: var(--muted); border: 1px dashed var(--border); border-radius: 10px; padding: 1px 8px; }
 #viewport { position: absolute; top: 40px; left: 0; right: 0; bottom: 0; overflow: hidden; cursor: grab;
   background-color: var(--bg-alt);

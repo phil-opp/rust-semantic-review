@@ -12,6 +12,8 @@ const STEPS: [f64; 3] = [16.0, 20.0, 25.0];
 /// The zoom range of the canvas, as for the wheel and a pinch.
 const MIN_K: f64 = 0.2;
 const MAX_K: f64 = 2.0;
+/// How much one click on the toolbar's + or − zooms.
+pub const BUTTON_STEP: f64 = 1.25;
 /// The longest press that still counts as a click, and the longest pause
 /// between the two clicks of a double click, in milliseconds.
 const CLICK_MS: f64 = 450.0;
@@ -134,6 +136,33 @@ fn view_of(x: f64, y: f64, w: f64, h: f64, k: f64, vw: f64, vh: f64) -> Pan {
     }
 }
 
+/// `pan` zoomed by `factor`, within the zoom range, with the point `x`, `y`
+/// of the view staying where it is.
+pub fn zoomed(pan: Pan, factor: f64, x: f64, y: f64) -> Pan {
+    let k = (pan.k * factor).clamp(MIN_K, MAX_K);
+    Pan {
+        x: x - (x - pan.x) * k / pan.k,
+        y: y - (y - pan.y) * k / pan.k,
+        k,
+    }
+}
+
+/// Zooms by `factor` around the middle of the view, as the toolbar's
+/// buttons do. A zoom within a hundredth of 100% becomes 100%, so that
+/// stepping in and out returns to it.
+pub fn zoom_by(app: &mut App, factor: f64) {
+    let Some(vp) = dom::by_id("viewport") else {
+        return;
+    };
+    let r = vp.get_bounding_client_rect();
+    let c = &mut app.s.canvas;
+    let near_one = (c.pan.k * factor - 1.0).abs() < 0.01;
+    let factor = if near_one { 1.0 / c.pan.k } else { factor };
+    c.pan = zoomed(c.pan, factor, r.width() / 2.0, r.height() / 2.0);
+    apply_pan(c);
+    draw_edges(app);
+}
+
 /// Centers the card `gid` and zooms to the next step.
 pub fn zoom_to(app: &mut App, gid: u32) {
     let c = &mut app.s.canvas;
@@ -186,6 +215,23 @@ mod tests {
         // Another card, or a zoom changed since: the first step, also when
         // that zooms out.
         assert_eq!(next_zoom(&s, 1.8, false), (1.0, false));
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let pan = Pan {
+            x: 40.0,
+            y: -20.0,
+            k: 0.5,
+        };
+        let z = zoomed(pan, 2.0, 300.0, 200.0);
+        assert_eq!(z.k, 1.0);
+        // The canvas point under (300, 200) is the same before and after.
+        let at = |p: Pan| ((300.0 - p.x) / p.k, (200.0 - p.y) / p.k);
+        assert_eq!(at(pan), at(z));
+        // The zoom stays in its range.
+        assert_eq!(zoomed(pan, 100.0, 0.0, 0.0).k, MAX_K);
+        assert_eq!(zoomed(pan, 0.001, 0.0, 0.0).k, MIN_K);
     }
 
     #[test]
