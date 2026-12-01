@@ -1128,10 +1128,13 @@ pub(super) fn frame_boxes(d: &Data, c: &Canvas, rects: &HashMap<u32, Rect>) -> V
         let Some(mut b) = union(&inner, 22.0) else {
             continue;
         };
+        // Room for the module's name, also at the size it has while the
+        // canvas is zoomed out (`#world.far` in explorer.css), and for
+        // "private to …" below it when the private box comes first.
         let extra = if private_box.is_some() && e.public.is_empty() {
-            26.0
+            46.0
         } else {
-            12.0
+            32.0
         };
         b.y -= extra;
         b.h += extra;
