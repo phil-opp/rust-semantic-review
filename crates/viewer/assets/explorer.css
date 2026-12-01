@@ -392,7 +392,7 @@ a.ref:hover { text-decoration: underline; }
 .frame text[data-frame] { pointer-events: auto; cursor: grab; user-select: none; }
 .card-h, .card-tabs, .card-loc { cursor: grab; }
 .frame text.priv { fill: var(--private); font-size: 11px; font-weight: 400; }
-.edge { fill: none; stroke-width: 1.6; }
+.edge { fill: none; stroke-width: calc(1.6px * var(--ew, 1)); }
 .edge.call { stroke: var(--fn); }
 /* A callee card and the names that call it, in the color of the
    connectors into it. */
@@ -412,23 +412,23 @@ a.ref:hover { text-decoration: underline; }
 .edge.call.c3 { stroke: var(--call-3); } .join.c3 { fill: var(--call-3); }
 .edge.call.c4 { stroke: var(--call-4); } .join.c4 { fill: var(--call-4); }
 /* Further call sites of one callee, up to where they join the connector. */
-.edge.call.branch { stroke-dasharray: 5 4; }
+.edge.call.branch { stroke-dasharray: calc(5px * var(--ew, 1)) calc(4px * var(--ew, 1)); }
 /* A call through an item without a card: dashed from where the caller
    calls that item (its name outlined), with a "via" label to open it. */
-.edge.call.via { stroke-dasharray: 9 3 2 3; }
+.edge.call.via { stroke-dasharray: calc(9px * var(--ew, 1)) calc(3px * var(--ew, 1)) calc(2px * var(--ew, 1)) calc(3px * var(--ew, 1)); }
 .ref.via-site[data-callc] { color: var(--callc-text); outline: 1px dashed var(--callc); outline-offset: 1px; border-radius: 2px; }
 .via-tag { pointer-events: auto; cursor: pointer; }
 .via-tag rect { fill: var(--bg); stroke: var(--callc); stroke-width: 1.2; }
 .via-tag text { fill: var(--callc-text); font: 11px var(--mono); text-anchor: middle; }
 .via-tag:hover rect { fill: color-mix(in srgb, var(--callc) 14%, var(--bg)); }
-.edge.use { stroke: var(--type); stroke-dasharray: 2 4; }
-.edge.member { stroke: var(--border); stroke-width: 1.2; }
-.edge.link { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 1 3; }
-.edge.hot { stroke-width: 3; }
+.edge.use { stroke: var(--type); stroke-dasharray: calc(2px * var(--ew, 1)) calc(4px * var(--ew, 1)); }
+.edge.member { stroke: var(--border); stroke-width: calc(1.2px * var(--ew, 1)); }
+.edge.link { stroke: var(--muted); stroke-width: calc(1px * var(--ew, 1)); stroke-dasharray: calc(1px * var(--ew, 1)) calc(3px * var(--ew, 1)); }
+.edge.hot { stroke-width: calc(3px * var(--ew, 1)); }
 /* A connector drawn over a longer one: a bit bolder, with a gap in the
    one below. */
-.edge.over { stroke-width: 2.2; }
-.edge-gap { fill: none; stroke: var(--bg-alt); stroke-width: 7; }
+.edge.over { stroke-width: calc(2.2px * var(--ew, 1)); }
+.edge-gap { fill: none; stroke: var(--bg-alt); stroke-width: calc(7px * var(--ew, 1)); }
 .card {
   position: absolute; width: 580px; background: var(--bg); border: 1px solid var(--border);
   border-radius: 8px; box-shadow: var(--shadow); cursor: default;
@@ -461,6 +461,11 @@ a.ref:hover { text-decoration: underline; }
    would run into each other. */
 #world.far .frame text { --fs: min(calc(12px / var(--k)), 34px); font-size: var(--fs); transform: translateY(calc(var(--fs) * .75 - 13px)); }
 #world.far .frame text.priv { font-size: min(calc(10px / var(--k)), 14px); transform: none; }
+/* Connectors keep their width on screen there too (`--ew` scales every
+   `.edge` width and dash), and with it their arrow heads, whose size
+   follows the line width: about 8 pixels at any zoom below 60%. */
+#world.far { --ew: calc(.7 / var(--k)); }
+#world.far .join { r: calc(3px * var(--ew)); }
 .frame .fr-short, #world.far .frame .fr-full { display: none; }
 #world.far .frame .fr-short { display: inline; }
 .card-rs { position: absolute; top: 0; bottom: 0; right: -5px; width: 10px; cursor: ew-resize; z-index: 1; }
