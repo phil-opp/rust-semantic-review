@@ -1223,7 +1223,8 @@ fn stay(app: &mut App, unit: &str) {
 /// call graph that lists it, and the next unreviewed unit in review order,
 /// named in its button. On the canvas, that is the next unit with a card
 /// there; when there is none, the button says whether the next unit in
-/// review order adds a card or opens its call graph on a new canvas.
+/// review order adds a card, opens its call graph on a new canvas, or is
+/// a changed file on the overview.
 fn next_steps_html(app: &App, unit: &str) -> String {
     let d = &app.d;
     let name = |id: &str| esc_name(&d.display_name_of(id));
@@ -1246,6 +1247,10 @@ fn next_steps_html(app: &App, unit: &str) -> String {
             CanvasNext::NewCanvas(next) => format!(
                 r#"<button class="rv-go-btn" data-rv-go-next title="Every card on the canvas is reviewed, and the next item that needs a review isn't connected to them: opens its call graph on a new canvas, in place of these cards (Ctrl+Z brings them back) (j)">Next call graph on a new canvas: <code>{}</code> ▸</button>"#,
                 name(&next)
+            ),
+            CanvasNext::File(next) => format!(
+                r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. Changed files that are not Rust code have no card: opens the overview at the next file that needs a review (j)">Next file on the overview: <code>{}</code> ▸</button>"#,
+                esc(next.strip_prefix("file:").unwrap_or(&next))
             ),
             CanvasNext::Done => String::new(),
         }
@@ -1278,6 +1283,9 @@ enum CanvasNext {
     /// Every card is reviewed, and the next unit in review order isn't
     /// connected to them: its call graph replaces them.
     NewCanvas(String),
+    /// Every item is reviewed, and a changed file is left. Files have no
+    /// card: they are reviewed on the overview.
+    File(String),
     /// Nothing needs a review.
     Done,
 }
@@ -1286,10 +1294,12 @@ fn canvas_next(d: &Data, cards: &HashSet<String>, from: Option<&str>) -> CanvasN
     if let Some(next) = review::next_open_where(from, |u| cards.contains(u)) {
         return CanvasNext::Card(next);
     }
-    match review::next_open(from) {
+    // Items before files, wherever `from` is in the review order: a file
+    // would leave the canvas.
+    match review::next_open_where(from, |u| !u.starts_with("file:")) {
         Some(next) if connected(d, cards, &next) => CanvasNext::Add(next),
         Some(next) => CanvasNext::NewCanvas(next),
-        None => CanvasNext::Done,
+        None => review::next_open(from).map_or(CanvasNext::Done, CanvasNext::File),
     }
 }
 
@@ -1552,6 +1562,8 @@ fn go_next(app: &mut App, from: Option<String>, stay: bool) {
             }
             CanvasNext::Add(next) => show_unit(app, &next, from.as_deref()),
             CanvasNext::NewCanvas(next) => new_canvas_for(app, &next),
+            // Opens the overview, which lists the file.
+            CanvasNext::File(next) => show_unit(app, &next, from.as_deref()),
             CanvasNext::Done => toast(&all_reviewed()),
         }
         return;

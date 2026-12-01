@@ -2381,6 +2381,18 @@ mod tests {
         );
         let all: Vec<String> = REVIEW.with(|r| r.borrow().order.clone());
         let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        // Only a changed file is left. It has no card and no call graph,
+        // so Next goes to it on the overview.
+        let items: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|u| !u.starts_with("file:"))
+            .collect();
+        set(&d, &done(&items));
+        assert_eq!(
+            next(&["c::root_fn"], "c::root_fn"),
+            CanvasNext::File("file:README.md".into())
+        );
         set(&d, &done(&all));
         assert_eq!(next(&["c::root_fn"], "c::root_fn"), CanvasNext::Done);
         REVIEW.with(|r| *r.borrow_mut() = Review::default());
