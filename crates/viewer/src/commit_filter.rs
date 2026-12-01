@@ -145,6 +145,10 @@ pub fn menu_html(d: &Data) -> String {
         })
         .collect();
     let untraced = untraced(d).len();
+    if list.len() == 1 && untraced == 0 {
+        // The one commit is the whole change: nothing to pick.
+        return String::new();
+    }
     let options = if untraced == 0 {
         options
     } else {
@@ -155,8 +159,12 @@ pub fn menu_html(d: &Data) -> String {
         )
     };
     format!(
-        r#"<label class="commit-pick" title="Show only what one commit changed"><span class="dim">Commits</span> <select id="commit-filter"><option value="">All {} commits</option>{options}</select></label>"#,
-        list.len()
+        r#"<label class="commit-pick" title="Show only what one commit changed"><span class="dim">Commits</span> <select id="commit-filter"><option value="">{}</option>{options}</select></label>"#,
+        if list.len() == 1 {
+            "All changes".to_string()
+        } else {
+            format!("All {} commits", list.len())
+        }
     )
 }
 
@@ -252,5 +260,9 @@ mod tests {
         set(&d, None);
         assert!(crate::data::changed(get("c::f")) && file_in("README.md"));
         assert!(banner_html(&d).is_empty());
+        // One commit that holds every change: nothing to pick.
+        let mut out = d.out.clone();
+        out.meta.commits[0].items.push("c::f".to_string());
+        assert_eq!(menu_html(&Data::new(out)), "");
     }
 }

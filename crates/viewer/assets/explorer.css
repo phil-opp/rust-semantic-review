@@ -1120,6 +1120,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-empty { color: var(--muted); font-size: 13px; padding: 4px 0; }
 .cg-callers h2::before, .cg-users h2::before { content: "↑ "; color: var(--muted); }
 .cg-callees h2::before { content: "↓ "; color: var(--muted); }
+/* The view has no top padding, for the trail that sticks to its top. */
+.cg-start { padding-top: 22px; }
 .cg-start .cg-sec { margin-top: 18px; max-width: 760px; }
 /* The focused card is laid out like a page section, not placed on the
    canvas; what only the canvas can do (close it, open its relatives next
