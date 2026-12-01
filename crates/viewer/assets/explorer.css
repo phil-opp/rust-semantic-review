@@ -295,6 +295,9 @@ a.ref:hover { text-decoration: underline; }
 .docs pre { background: var(--bg-code); padding: 6px 8px; border-radius: 4px; overflow-x: auto; }
 .docs code { background: var(--bg-code); padding: 0 3px; border-radius: 3px; font-size: 13px; }
 .docs ul { margin: 4px 0; padding-left: 20px; }
+/* The review control of a module's docs, on its page. */
+.mod-rv { margin: 6px 0 0; }
+.mod-rv:empty, .mod-rv .rv-fold { display: none; }
 .docs.empty { color: var(--muted); font-style: italic; font-size: 13px; }
 /* On wide windows, prose stops at a comfortable line length. Code blocks
    are at least as wide as the prose, and wider where their lines need it. */
