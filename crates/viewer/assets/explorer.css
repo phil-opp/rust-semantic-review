@@ -181,8 +181,12 @@ code { font-size: .92em; }
 .tree-row .nm { font-family: var(--mono); font-size: 13px; color: var(--mod); min-width: 0; }
 .tree-row.priv .nm { color: var(--private); }
 .tree-row .cnt { margin-left: auto; font-size: 11px; color: var(--muted); }
-.side-legend { padding: 14px; font-size: 12px; color: var(--muted); }
+.side-legend { padding: 10px 14px 14px; font-size: 12px; color: var(--muted); }
 .side-legend div { margin: 3px 0; }
+/* Closed by default: a small link-like line at the foot of the sidebar. */
+.side-legend > summary { cursor: pointer; width: fit-content; }
+.side-legend > summary:hover { color: var(--text); }
+.side-legend[open] > summary { margin-bottom: 6px; }
 .legend-dots { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .legend-dots > span { display: inline-flex; align-items: center; gap: 5px; }
 .side-h-n { text-transform: none; letter-spacing: 0; margin-left: 4px; }

@@ -261,7 +261,8 @@ pub fn html(app: &App) -> String {
         }
     };
     out.push_str(&format!(
-        r#"<div class="side-legend"><div>{legend}</div></div>"#
+        r#"<details class="side-legend"{}><summary>How to use this list</summary><div>{legend}</div></details>"#,
+        if app.s.side_legend { " open" } else { "" }
     ));
     out
 }
