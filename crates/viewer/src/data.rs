@@ -435,6 +435,22 @@ impl Data {
         self.out.crates.first().map_or("", String::as_str)
     }
 
+    /// The crate that the module pages start with: the first one with a
+    /// change, since most crates of a large workspace have none, else the
+    /// first.
+    pub fn start_root(&self) -> &str {
+        let roots = &self.out.crates;
+        let changed_in = |root: &str| {
+            self.items()
+                .any(|it| it.info.kind != Kind::Mod && changed(it) && within(self.mod_of(it), root))
+        };
+        roots
+            .iter()
+            .find(|r| changed_in(r))
+            .or(roots.first())
+            .map_or("", String::as_str)
+    }
+
     pub fn children_of_mod(&self, m: &str) -> &[String] {
         self.mod_children.get(m).map_or(&[], Vec::as_slice)
     }
@@ -2157,6 +2173,32 @@ mod tests {
             warnings: Vec::new(),
             semver_checks: None,
         })
+    }
+
+    #[test]
+    fn the_module_pages_start_at_the_first_changed_crate() {
+        let item = |id: &str, module: &str, status: Status| {
+            let mut it = Item::default();
+            it.info.id = id.to_string();
+            it.info.kind = Kind::Fn;
+            it.info.module = module.to_string();
+            it.status = status;
+            (id.to_string(), it)
+        };
+        let mut out = data(PrMeta::default()).out;
+        out.crates = vec!["example:demo".into(), "core".into(), "cli".into()];
+        out.items = [
+            item("example:demo::main", "example:demo", Status::Unchanged),
+            item("core::run", "core", Status::Unchanged),
+            item("cli::args::parse", "cli::args", Status::Changed),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(Data::new(out.clone()).start_root(), "cli");
+        // Without a change in a crate (only files changed), the first one.
+        out.items.get_mut("cli::args::parse").unwrap().status = Status::Unchanged;
+        assert_eq!(Data::new(out).start_root(), "example:demo");
+        assert_eq!(data(PrMeta::default()).start_root(), "");
     }
 
     #[test]

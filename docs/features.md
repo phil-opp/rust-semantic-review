@@ -6,6 +6,8 @@ The browser's Back and Forward buttons move between what you looked at: each tab
 
 The view buttons, names and **Open ▸**, **Canvas ▸** and **Internal call graph ▸** buttons are links to such addresses, so a middle click or Ctrl+click (⌘+click) opens them in a new tab, for example to follow several call graphs side by side. A call graph laid out on the canvas has an address of its own (`#/graph/…`, `#/module-graph/…`, `#/impact/…`), which a new tab lays out again; the **Canvas** button opens the cards that the canvas shows now, laid out by module. Review marks made in one tab show up in the other tabs of the page right away. On the canvas, the address follows the cards: opening or closing one changes the address (without a new history entry), so that it opens the same cards elsewhere.
 
+The **Modules** tab starts at the first crate that has a changed item, so that a PR to a large workspace doesn't open on a crate it didn't touch.
+
 Next to an item's GitHub link, a link icon copies a **permalink** to the item on the page. For a page the action uploaded, it is the artifact's address on github.com (`…/actions/runs/N/artifacts/M#/…`), which anyone who can read the PR can open while the artifact exists, rather than the address in the browser's address bar, which is on a storage host that GitHub redirects to. The links in the PR comment tell the page its artifact (`#~M`, removed from the address once the page has read it), and the browser remembers it for later visits; a page opened another way links to its own address until then.
 
 ## Overview
