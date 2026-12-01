@@ -547,6 +547,8 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
     if !kept {
         return None;
     }
+    keep_trailing_commas(&a, &mut changed_a);
+    keep_trailing_commas(&b, &mut changed_b);
     let render = |toks: &[Vec<&str>], changed: &[Vec<bool>]| -> Vec<String> {
         toks.iter()
             .zip(changed)
@@ -554,6 +556,26 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
             .collect()
     };
     Some((render(&a, &changed_a), render(&b, &changed_b)))
+}
+
+/// Takes the mark off a comma that ends a line after an unchanged token,
+/// before a line that starts with an unchanged closing bracket: the comma
+/// that rustfmt adds after the last argument when it splits a call over
+/// several lines.
+fn keep_trailing_commas(toks: &[Vec<&str>], changed: &mut [Vec<bool>]) {
+    let text = |l: usize| (0..toks[l].len()).filter(move |&i| is_text(toks[l][i]));
+    for l in 0..toks.len().saturating_sub(1) {
+        let mut line = text(l).rev();
+        let (Some(comma), Some(before)) = (line.next(), line.next()) else {
+            continue;
+        };
+        let closes = text(l + 1).next().is_some_and(|i| {
+            matches!(toks[l + 1][i].trim(), ")" | "]" | "}") && !changed[l + 1][i]
+        });
+        if toks[l][comma] == "," && changed[l][comma] && !changed[l][before] && closes {
+            changed[l][comma] = false;
+        }
+    }
 }
 
 /// The keys that `a` and `b` have in common, as pairs of indices in order.
@@ -595,8 +617,8 @@ fn common_keys(a: &Text, b: &Text) -> Vec<(usize, usize)> {
         between(&words_a, line_a(pa), line_a(na)) || between(&words_b, line_b(pb), line_b(nb))
     };
     let next_to = |(pa, pb): (usize, usize), (na, nb): (usize, usize)| pa + 1 == na && pb + 1 == nb;
-    let anchors: Vec<(usize, usize)> = (0..named_pairs.len())
-        .filter(|&i| {
+    let kept: Vec<bool> = (0..named_pairs.len())
+        .map(|i| {
             let prev = i.checked_sub(1).map(|j| named_pairs[j]);
             let next = named_pairs.get(i + 1).copied();
             let p = named_pairs[i];
@@ -604,8 +626,39 @@ fn common_keys(a: &Text, b: &Text) -> Vec<(usize, usize)> {
                 !prev.is_some_and(|q| next_to(q, p)) && !next.is_some_and(|n| next_to(p, n));
             !alone || !(prev.is_some_and(|q| skips(q, p)) || next.is_some_and(|n| skips(p, n)))
         })
-        .map(|i| (wa[named_pairs[i].0], wb[named_pairs[i].1]))
         .collect();
+    // A name that is no anchor may be paired with the wrong one of two
+    // equal names: the old `registry` of `registry.add(…)` with the new
+    // `registry` of a new `registry.check(…)` before it, rather than with
+    // the one of `.map(|()| { registry.add(…) })`. If the same name is
+    // right next to an anchor, it is paired with that one instead.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (i, &p) in named_pairs.iter().enumerate() {
+        if kept[i] {
+            pairs.push(p);
+            continue;
+        }
+        let prev = pairs.last().copied();
+        let next = (i + 1..named_pairs.len())
+            .find(|&j| kept[j])
+            .map(|j| named_pairs[j]);
+        let fits = |(ca, cb): (usize, usize)| {
+            (ca == p.0 || cb == p.1)
+                && ka[ca] == kb[cb]
+                && prev.is_none_or(|(qa, qb)| qa < ca && qb < cb)
+                && next.is_none_or(|(na, nb)| ca < na && cb < nb)
+        };
+        let before_next = next.and_then(|(na, nb)| Some((na.checked_sub(1)?, nb.checked_sub(1)?)));
+        let after_prev = prev.map(|(qa, qb)| (qa + 1, qb + 1));
+        if let Some(c) = [before_next, after_prev]
+            .into_iter()
+            .flatten()
+            .find(|&c| c.0 < ka.len() && c.1 < kb.len() && fits(c))
+        {
+            pairs.push(c);
+        }
+    }
+    let anchors: Vec<(usize, usize)> = pairs.into_iter().map(|(i, j)| (wa[i], wb[j])).collect();
     // The rest, between each two anchors and after the last. Names left
     // out of the anchors stay unmatched.
     let mut out = Vec::new();
