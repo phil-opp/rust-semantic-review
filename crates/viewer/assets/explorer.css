@@ -155,7 +155,8 @@ code { font-size: .92em; }
 #side-btn { display: none; font-size: 16px; padding: 0 9px; line-height: 28px; flex: none; }
 #sidebar {
   width: var(--side-w, 260px); flex: none; overflow: auto; border-right: 1px solid var(--border);
-  background: var(--page); padding: 10px 0; font-size: 14px;
+  /* White on the gray page (dark: the cards' gray), and as dense as before. */
+  background: var(--bg); padding: 10px 0; font-size: 14px; line-height: 1.45;
 }
 #main { flex: 1; min-width: 0; position: relative; background: var(--page); }
 .view { position: absolute; inset: 0; display: none; }
@@ -173,7 +174,7 @@ code { font-size: .92em; }
 .tree > li { margin: 0; }
 #sidebar > .tree { padding-left: 6px; }
 /* Long names wrap rather than being cut off. */
-.tree-row { color: inherit; display: flex; align-items: baseline; gap: 6px; padding: 3px 8px; border-radius: 6px; cursor: pointer; overflow-wrap: break-word; }
+.tree-row { color: inherit; display: flex; align-items: baseline; gap: 6px; padding: 2px 8px; border-radius: 6px; cursor: pointer; overflow-wrap: break-word; }
 .tree-row:hover { background: var(--bg-alt); }
 .tree-row > .dot { align-self: flex-start; margin-top: 3px; }
 .tree-row.sel { background: color-mix(in srgb, var(--link) 8%, var(--bg)); }
@@ -196,6 +197,8 @@ code { font-size: .92em; }
 
 /* Status markers */
 .st { display: inline-block; font: 600 11px/18px var(--sans); padding: 0 8px; border-radius: 999px; white-space: nowrap; }
+/* The sidebar's rows stay as dense as before the pills. */
+#sidebar .st, #sidebar .vis { line-height: 16px; }
 .st-added { color: var(--added); background: var(--added-bg); }
 .st-removed { color: var(--removed); background: var(--removed-bg); }
 .st-changed { color: var(--changed); background: var(--changed-bg); }
@@ -1349,7 +1352,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-tree { list-style: none; margin: 0; padding: 0; }
 .cg-tree li { margin: 0; padding: 1px 0 1px calc(var(--depth, 0) * 18px);
   background: repeating-linear-gradient(to right, transparent 0 5px, color-mix(in srgb, var(--border) 60%, transparent) 5px 6px, transparent 6px 18px) no-repeat 0 0 / calc(var(--depth, 0) * 18px) 100%; }
-.cg-tree li .badge, .cg-bul li .badge, .cg-tree li .api, .cg-bul li .api { margin-left: 4px; }
+.cg-tree li .badge, .cg-bul li .badge, .cg-tree li .api, .cg-bul li .api { margin-left: 8px; }
+.cgraph .cg-roots .badge, .cgraph .cg-roots .vis { margin-left: 4px; }
 .cg-fold { margin-top: 2px; }
 .cg-fold > summary { cursor: pointer; color: var(--link); width: fit-content; }
 @media (max-width: 760px) {
@@ -1426,7 +1430,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   body:not(.side-closed) #sidebar:not(.hidden) ~ #side-resize { display: block; }
   #side-resize { position: absolute; top: 0; bottom: 0; left: calc(var(--side-w, 260px) - 4px); width: 8px; z-index: 4; cursor: col-resize; touch-action: none; }
   #side-resize:hover, #side-resize.on { background: linear-gradient(to right, transparent 3px, var(--link) 3px 5px, transparent 5px); }
-  #side-show { flex: none; width: 22px; padding: 8px 0 0; border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--panel); font-size: 14px; line-height: 1; vertical-align: top; text-align: center; align-self: stretch; }
+  #side-show { flex: none; width: 22px; padding: 8px 0 0; border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--bg); font-size: 14px; line-height: 1; vertical-align: top; text-align: center; align-self: stretch; }
 }
 /* Untracked files outside the analysis on a `stage` page: one line each. */
 .loose-list { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
