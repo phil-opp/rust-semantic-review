@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use web_sys::Element;
 
 mod card;
+mod detour;
 mod edges;
 mod events;
 mod layout;

@@ -43,7 +43,7 @@ crates/rust-semantic-review CLI: get sources, analyze, compare, write the page
 crates/viewer            the page's front end (wasm, web-sys, pulldown-cmark)
   src/pages.rs           overview and module pages
   src/code/              highlighting, signature diffs, Markdown, doc diffs
-  src/canvas/            canvas of cards: cards, edges, layout, events
+  src/canvas/            canvas of cards: cards, edges (detours), layout, events
   src/map.rs, route.rs   structure view (module map) and arrow routing
   src/impact.rs          public items that reach a changed internal item
   src/indirect.rs        calls through items in between (canvas, call view)

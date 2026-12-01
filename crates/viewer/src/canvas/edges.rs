@@ -1,5 +1,6 @@
 //! Connectors between cards, and frames around the cards of a module.
 
+use super::detour::{self, Seg};
 use super::{Canvas, Group, card_el, visible};
 use crate::code::esc;
 use crate::data::{Data, within};
@@ -7,7 +8,7 @@ use crate::indirect;
 use crate::{App, dom, route};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Rect {
     pub(super) x: f64,
     pub(super) y: f64,
@@ -446,6 +447,99 @@ fn avoid_cards(conns: &[Conn], ends: &[Ends], lanes: &mut [f64], cards: &[(u32, 
     }
 }
 
+/// The corners of a connector's detour, see [`detours`].
+type Detour = Option<Vec<(f64, f64)>>;
+
+/// The outward direction of a side, as [`detour::Grid::route`] takes it.
+fn out_dir(side: Side) -> usize {
+    match side {
+        Side::Right => 0,
+        Side::Bottom => 1,
+        Side::Left => 2,
+        Side::Top => 3,
+    }
+}
+
+/// Detours for the orthogonal connectors that can't run in their lane:
+/// where the lane, or a run to or from it, would pass behind a card that
+/// it doesn't connect, run along the border of a module frame (`frames`,
+/// with their private zones), or run on top of another connector. The
+/// others keep their lanes, and the detours keep off them. `None` where
+/// the lane is fine, or where there is no detour.
+fn detours(
+    conns: &[Conn],
+    ends: &[Ends],
+    lanes: &[f64],
+    cards: &[(u32, Rect)],
+    frames: &[(Rect, bool)],
+) -> Vec<Detour> {
+    /// Connectors closer than this, side by side, need a detour.
+    const MIN_SEP: f64 = 6.0;
+    let bands = detour::bands(frames);
+    let mut kept: Vec<Seg> = Vec::new();
+    let mut need: Vec<usize> = Vec::new();
+    for (i, c) in conns.iter().enumerate() {
+        let Route::Ortho(..) = c.route else {
+            continue;
+        };
+        let segs: Vec<Seg> = conn_path(c, ends[i], lanes[i], None)
+            .lines
+            .iter()
+            .flat_map(|l| Seg::all(l))
+            .collect();
+        let bad = |s: &Seg| {
+            cards.iter().any(|(g, r)| {
+                let own = *g == c.a.0 || *g == c.b.0;
+                s.through(r, if own { -0.5 } else { 2.0 })
+            }) || bands.iter().any(|b| b.holds(s))
+                || kept.iter().any(|k| s.along(k, MIN_SEP))
+        };
+        if segs.iter().any(bad) {
+            need.push(i);
+        } else {
+            kept.extend(segs);
+        }
+    }
+    let mut out = vec![None; conns.len()];
+    if need.is_empty() {
+        return out;
+    }
+    // Grid lines through the connectors' ends and the kept lanes.
+    let (mut xs, mut ys) = (Vec::new(), Vec::new());
+    for &i in &need {
+        for p in [ends[i].0, ends[i].1] {
+            xs.push(p.0);
+            ys.push(p.1);
+        }
+    }
+    for s in &kept {
+        if s.vertical {
+            xs.push(s.at)
+        } else {
+            ys.push(s.at)
+        }
+    }
+    let rects: Vec<Rect> = cards.iter().map(|c| c.1).collect();
+    let mut grid = detour::Grid::new(&rects, &bands, &xs, &ys);
+    for s in &kept {
+        grid.mark(s);
+    }
+    // Short ones first: they have the fewest ways around.
+    let len = |i: usize| {
+        let (p, q) = ends[i];
+        (p.0 - q.0).abs() + (p.1 - q.1).abs()
+    };
+    need.sort_by(|&x, &y| len(x).total_cmp(&len(y)));
+    for i in need {
+        let Route::Ortho(sa, sb) = conns[i].route else {
+            continue;
+        };
+        let (p, q) = ends[i];
+        out[i] = grid.route(p, out_dir(sa), q, (out_dir(sb) + 2) % 4);
+    }
+    out
+}
+
 /// The SVG paths of a connector.
 #[derive(Default)]
 struct Paths {
@@ -540,16 +634,33 @@ fn lane_order(shapes: &[Crossing]) -> Vec<usize> {
     best.1
 }
 
-fn conn_path(c: &Conn, ends: Ends, lane: f64) -> Paths {
+/// The corners of an orthogonal connector that runs in its lane.
+fn lane_points(sa: Side, sb: Side, (p, q): Ends, lane: f64) -> Vec<(f64, f64)> {
+    match sa {
+        _ if sa != sb && (p.0 == q.0 || p.1 == q.1) => vec![p, q],
+        Side::Left | Side::Right => vec![p, (lane, p.1), (lane, q.1), q],
+        Side::Top | Side::Bottom => vec![p, (p.0, lane), (q.0, lane), q],
+    }
+}
+
+/// The paths of a connector, along `detour` if it has one (see
+/// [`detours`]), else in its lane.
+fn conn_path(c: &Conn, ends: Ends, lane: f64, detour: Option<&[(f64, f64)]>) -> Paths {
     let mut out = Paths::default();
     match c.route {
         Route::Ortho(sa, sb) => {
             let (p, q) = ends;
-            let points = match sa {
-                _ if sa != sb && (p.0 == q.0 || p.1 == q.1) => vec![p, q],
-                Side::Left | Side::Right => vec![p, (lane, p.1), (lane, q.1), q],
-                Side::Top | Side::Bottom => vec![p, (p.0, lane), (q.0, lane), q],
+            let points = match detour {
+                Some(d) => d.to_vec(),
+                None => lane_points(sa, sb, ends, lane),
             };
+            // Further call sites join the first run along the gap next to
+            // `a`: the lane, or a detour's first vertical run.
+            let (lane, toward) = match detour {
+                Some(d) if d.len() >= 3 && d[1].1 == p.1 => (d[1].0, d[2].1),
+                _ => (lane, q.1),
+            };
+            let (lo, hi) = (p.1.min(toward), p.1.max(toward));
             out.main = route::path_d(&points);
             out.label = points
                 .windows(2)
@@ -562,14 +673,13 @@ fn conn_path(c: &Conn, ends: Ends, lane: f64) -> Paths {
             // Further call sites run into the main connector's lane and
             // join it where its run along the lane is straight (its bends
             // are rounded).
-            let (lo, hi) = (p.1.min(q.1), p.1.max(q.1));
             let r = 8.0_f64.min((hi - lo) / 2.0);
             let (lo, hi) = (lo + r, hi - r);
             for &y in &c.more_sites {
                 let join = y.clamp(lo, hi);
                 let end = if join == y {
                     // Beside the lane: a bend into it, towards `b`.
-                    let s = if q.1 >= y { 1.0 } else { -1.0 };
+                    let s = if toward >= y { 1.0 } else { -1.0 };
                     (y + s * 12.0).clamp(lo, hi)
                 } else {
                     join
@@ -652,11 +762,20 @@ fn over_longer(lines: &[&[Vec<(f64, f64)>]]) -> Vec<bool> {
 const CALL_COLORS: usize = 5;
 
 /// The bounding box of a connector: (x0, y0, x1, y1).
-fn conn_box(c: &Conn, ends: Ends, lane: f64) -> (f64, f64, f64, f64) {
+fn conn_box(
+    c: &Conn,
+    ends: Ends,
+    lane: f64,
+    detour: Option<&[(f64, f64)]>,
+) -> (f64, f64, f64, f64) {
     let (p, q) = ends;
     let mut xs = vec![c.a.1.x, c.a.1.x + c.a.1.w];
     let mut ys = vec![];
     match c.route {
+        Route::Ortho(..) if let Some(d) = detour => {
+            xs = d.iter().map(|p| p.0).collect();
+            ys = d.iter().map(|p| p.1).collect();
+        }
         Route::Ortho(sa, _) => {
             xs = vec![p.0, q.0];
             ys = vec![p.1, q.1];
@@ -685,14 +804,17 @@ fn conn_box(c: &Conn, ends: Ends, lane: f64) -> (f64, f64, f64, f64) {
 /// A color for each call connector, one per callee: callees whose
 /// connectors run near each other get different colors where there are
 /// enough, so that one can tell neighboring connectors apart.
-fn call_colors(conns: &[Conn], ends: &[Ends], lanes: &[f64]) -> Vec<usize> {
+fn call_colors(conns: &[Conn], ends: &[Ends], lanes: &[f64], detours: &[Detour]) -> Vec<usize> {
     const NEAR: f64 = 24.0;
     let calls: Vec<usize> = (0..conns.len())
         .filter(|&i| conns[i].class.split(' ').next() == Some("call"))
         .collect();
     let boxes: HashMap<usize, (f64, f64, f64, f64)> = calls
         .iter()
-        .map(|&i| (i, conn_box(&conns[i], ends[i], lanes[i])))
+        .map(|&i| {
+            let b = conn_box(&conns[i], ends[i], lanes[i], detours[i].as_deref());
+            (i, b)
+        })
         .collect();
     let near = |i: usize, j: usize| {
         let (a, b) = (boxes[&i], boxes[&j]);
@@ -914,15 +1036,28 @@ pub fn draw_edges(app: &App) {
     }
     let ends = ports(&conns);
     let mut lanes = lanes(&conns, &ends);
-    let cards: Vec<(u32, Rect)> = rects.iter().map(|(&g, &r)| (g, r)).collect();
+    let mut cards: Vec<(u32, Rect)> = rects.iter().map(|(&g, &r)| (g, r)).collect();
+    // In a fixed order, so that ties between lanes are broken the same way
+    // on every draw.
+    cards.sort_by_key(|c| c.0);
     avoid_cards(&conns, &ends, &mut lanes, &cards);
-    let colors = call_colors(&conns, &ends, &lanes);
+    let frames: Vec<(Rect, bool)> = if c.frames {
+        frame_boxes(d, c, &rects)
+            .into_iter()
+            .flat_map(|f| [Some((f.b, false)), f.private.map(|p| (p, true))])
+            .flatten()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let detours = detours(&conns, &ends, &lanes, &cards, &frames);
+    let colors = call_colors(&conns, &ends, &lanes, &detours);
     let ids: HashMap<u32, &str> = vis.iter().map(|g| (g.gid, g.active.as_str())).collect();
     mark_callees(&conns, &colors, &ids);
     let paths: Vec<Paths> = conns
         .iter()
         .enumerate()
-        .map(|(i, c)| conn_path(c, ends[i], lanes[i]))
+        .map(|(i, c)| conn_path(c, ends[i], lanes[i], detours[i].as_deref()))
         .collect();
     let lines: Vec<&[Vec<(f64, f64)>]> = paths.iter().map(|p| p.lines.as_slice()).collect();
     let over = over_longer(&lines);
@@ -1322,6 +1457,72 @@ mod tests {
         assert!(lanes[0] > 1240.0 && lanes[0] < 1320.0, "lane {}", lanes[0]);
     }
 
+    /// Whether any straight run of `points` passes through a card.
+    fn behind_a_card(points: &[(f64, f64)], cards: &[(u32, Rect)]) -> bool {
+        Seg::all(points).any(|s| cards.iter().any(|(_, r)| s.through(r, -0.5)))
+    }
+
+    /// A call past a card in between that is taller than both ends: every
+    /// lane runs behind it, so the connector takes a detour around it.
+    #[test]
+    fn connector_behind_cards_takes_a_detour() {
+        let caller = (1, rect(0.0, 200.0, 400.0));
+        let between = (2, rect(660.0, 0.0, 1200.0));
+        let callee = (3, rect(1320.0, 300.0, 300.0));
+        let c = Conn {
+            site_y: Some(350.0),
+            route: choose_route(caller.1, callee.1, Some(350.0)),
+            ..conn(caller, callee)
+        };
+        let conns = vec![c];
+        let ends = ports(&conns);
+        let mut lanes = lanes(&conns, &ends);
+        let cards = [caller, between, callee];
+        avoid_cards(&conns, &ends, &mut lanes, &cards);
+        let lane = conn_path(&conns[0], ends[0], lanes[0], None);
+        assert!(behind_a_card(&lane.lines[0], &cards));
+        let detours = detours(&conns, &ends, &lanes, &cards, &[]);
+        let d = detours[0].as_deref().expect("a detour");
+        assert!(!behind_a_card(d, &cards), "{d:?}");
+        assert_eq!((d[0], *d.last().unwrap()), ends[0]);
+        // Around the card in between, above or below it.
+        assert!(d.iter().any(|p| p.1 < 0.0 || p.1 > 1200.0), "{d:?}");
+    }
+
+    /// A call to a card below in one column runs beside the column, 24
+    /// pixels from it: along the border of the module frame around the
+    /// two cards. It takes a detour outside the frame instead. Without the
+    /// frame, it keeps its lane.
+    #[test]
+    fn connector_along_a_frame_border_takes_a_detour() {
+        let a = (1, rect(0.0, 0.0, 600.0));
+        let b = (2, rect(0.0, 650.0, 700.0));
+        let site = 350.0;
+        let c = Conn {
+            site_y: Some(site),
+            route: choose_route(a.1, b.1, Some(site)),
+            ..conn(a, b)
+        };
+        let conns = vec![c];
+        let ends = ports(&conns);
+        let lanes = lanes(&conns, &ends);
+        let cards = [a, b];
+        assert!(detours(&conns, &ends, &lanes, &cards, &[])[0].is_none());
+        let frame = Rect {
+            x: -22.0,
+            y: -34.0,
+            w: 624.0,
+            h: 1406.0,
+        };
+        let detours = detours(&conns, &ends, &lanes, &cards, &[(frame, false)]);
+        let d = detours[0].as_deref().expect("a detour");
+        let bands = detour::bands(&[(frame, false)]);
+        for s in Seg::all(d) {
+            assert!(!bands.iter().any(|b| b.holds(&s)), "{s:?} in {d:?}");
+        }
+        assert!(!behind_a_card(d, &cards), "{d:?}");
+    }
+
     /// A call from a card's source to a card below it in the same column
     /// leaves at the call, runs down right of both cards and enters the
     /// callee's right side, instead of looping into its top.
@@ -1402,7 +1603,7 @@ mod tests {
         let conns = vec![c];
         let ends = ports(&conns);
         let lanes = lanes(&conns, &ends);
-        let paths = conn_path(&conns[0], ends[0], lanes[0]);
+        let paths = conn_path(&conns[0], ends[0], lanes[0], None);
         let (q, lane) = (ends[0].1, lanes[0]);
         // The main connector starts at the first call and ends at `b`.
         assert!(paths.main.starts_with("M580.0,120.0"), "{}", paths.main);
@@ -1571,7 +1772,7 @@ mod tests {
         ];
         let ends = ports(&conns);
         let lanes = lanes(&conns, &ends);
-        let colors = call_colors(&conns, &ends, &lanes);
+        let colors = call_colors(&conns, &ends, &lanes, &[None, None, None]);
         assert_ne!(colors[0], colors[1]);
     }
 }
