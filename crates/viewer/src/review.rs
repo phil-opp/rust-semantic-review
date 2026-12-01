@@ -386,6 +386,7 @@ pub fn set_for_test(d: &Data, verdicts: &[(&str, Verdict)]) {
                         Note {
                             verdict: *v,
                             text: String::new(),
+                            posted: false,
                         },
                     )
                 })
