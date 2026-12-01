@@ -203,6 +203,12 @@ impl Data {
         it.info.public || !it.changes.exports_removed.is_empty()
     }
 
+    /// Whether `id` is in a library crate. Binaries, tests, examples and
+    /// benches (`bin:tool::main`) have no public API.
+    pub fn in_library(&self, id: &str) -> bool {
+        !id.split("::").next().is_some_and(|root| root.contains(':'))
+    }
+
     /// The path the item is listed under in the public API: where rustdoc
     /// documents it, the first public path (or, if it lost all, the first
     /// one it had).
