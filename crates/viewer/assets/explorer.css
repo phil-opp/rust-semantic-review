@@ -278,6 +278,10 @@ a.ref:hover { text-decoration: underline; }
 .ref.ext { color: inherit; border-bottom: 1px dotted var(--border); cursor: help; }
 .ref.on-canvas { background: var(--highlight); box-shadow: 0 0 0 1px var(--highlight); }
 .title-name { font-family: var(--mono); font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+/* A row's title that doesn't fit on one line breaks between its parts first
+   (module path, name, trait), and inside a part only when the part alone
+   is too long. */
+.ihead .title-name > span { display: inline-block; max-width: 100%; }
 .title-name .k-struct, .title-name .k-enum, .title-name .k-union, .title-name .k-type_alias { color: var(--type); }
 .title-name .k-trait { color: var(--trait); }
 .title-name .k-fn, .title-name .k-method, .title-name .k-trait_method { color: var(--fn); }
@@ -1255,6 +1259,15 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    buttons at the bottom of the screen (past the page's bottom padding). */
 .cg-focus .card-h { position: sticky; top: 32px; z-index: 2; background: inherit; border-radius: 8px 8px 0 0; }
 .cg-focus .card-rv { position: sticky; bottom: -80px; z-index: 2; background: inherit; border-radius: 0 0 8px 8px; }
+/* In a narrow entry (a small window, next to the sidebar), the buttons go
+   on their own line under the name, which would otherwise be squeezed
+   into a narrow column next to them. Only the buttons stick then. */
+.ientry { container: ientry / inline-size; }
+@container ientry (max-width: 760px) {
+  .irow { grid-template-columns: minmax(0, 1fr); }
+  .irow .iacts, .rvc { flex-wrap: wrap; }
+  .irow:has(> .iacts) > .ihead { position: static; box-shadow: none; }
+}
 /* On a phone the buttons are on their own line under the name, and only
    they stick, which keeps the stuck part small. */
 @media (max-width: 760px) {
@@ -1333,7 +1346,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-label { color: var(--muted); padding-top: 1px; }
 .cg-val { min-width: 0; overflow-wrap: anywhere; }
 .cg-bul { margin: 0; padding-left: 18px; }
-.cg-bul li { margin: 2px 0; }
+/* A long name wraps inside its column instead of running into the next. */
+.cg-bul li { margin: 2px 0; min-width: 0; overflow-wrap: anywhere; }
 .cg-extra .cg-bul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22em, 100%), 1fr)); column-gap: 32px; }
 /* Calls: one guide line per level of depth. */
 .cg-tree { list-style: none; margin: 0; padding: 0; }
