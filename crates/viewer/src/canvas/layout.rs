@@ -2,7 +2,7 @@
 
 use super::{
     Canvas, Pan, apply_pan,
-    edges::{Rect, card_rect, draw_edges},
+    edges::{card_rect, draw_edges},
     height_of, render, visible, width_of,
 };
 use crate::data::{Data, changed, within};
@@ -177,37 +177,84 @@ fn call_depths(d: &Data, c: &Canvas, list: &[usize]) -> HashMap<usize, usize> {
     depth
 }
 
+/// The zoom below which code on the canvas is too small to read: 13 pixel
+/// code is under 8 pixels there.
+const READABLE: f64 = 0.6;
+
+/// Shows all cards, zoomed out as far as that takes.
 pub fn fit_view() {
-    dom::raf(|| {
+    show_cards(false);
+}
+
+/// The view after cards replaced those on the canvas: all of them if they
+/// are readable at that zoom, else the first one at full size, since a
+/// view of cards too small to read shows nothing to start with. The first
+/// card is the one the review is at, or the first one opened, which is a
+/// call graph's root.
+fn opening_view() {
+    show_cards(true);
+}
+
+/// The view that shows a canvas from `x1`, `y1` to `x2`, `y2` in a
+/// viewport `vw` by `vh`.
+fn fit_pan(x1: f64, y1: f64, x2: f64, y2: f64, vw: f64, vh: f64) -> Pan {
+    let k = (vw / (x2 - x1)).min(vh / (y2 - y1)).clamp(0.25, 1.0);
+    Pan {
+        k,
+        x: -x1 * k + ((vw - (x2 - x1) * k) / 2.0).max(0.0),
+        y: -y1 * k,
+    }
+}
+
+/// The view with the point `x`, `y` at its top left at full size, if the
+/// view `fit` of all cards is too small to read.
+fn start_pan(fit: &Pan, x: f64, y: f64) -> Option<Pan> {
+    (fit.k < READABLE).then_some(Pan {
+        k: 1.0,
+        x: -x,
+        y: -y,
+    })
+}
+
+fn show_cards(readable: bool) {
+    dom::raf(move || {
         crate::with_app(|app| {
             let d = app.d.clone();
+            let current = app.s.rv_current.clone();
             let c = &mut app.s.canvas;
-            let rects: Vec<Rect> = c
+            let cards: Vec<_> = c
                 .groups
                 .iter()
                 .filter(|g| visible(&d, c, g))
-                .filter_map(card_rect)
+                .filter_map(|g| Some((g, card_rect(g)?)))
                 .collect();
-            if rects.is_empty() {
+            if cards.is_empty() {
                 return;
             }
-            let x1 = rects.iter().map(|r| r.x).fold(f64::MAX, f64::min) - 60.0;
-            let y1 = rects.iter().map(|r| r.y).fold(f64::MAX, f64::min)
-                - if c.frames { 110.0 } else { 60.0 };
-            let x2 = rects.iter().map(|r| r.x + r.w).fold(f64::MIN, f64::max) + 60.0;
-            let y2 = rects.iter().map(|r| r.y + r.h).fold(f64::MIN, f64::max) + 60.0;
+            let rects = || cards.iter().map(|(_, r)| r);
+            let (left, top) = (60.0, if c.frames { 110.0 } else { 60.0 });
+            let x1 = rects().map(|r| r.x).fold(f64::MAX, f64::min) - left;
+            let y1 = rects().map(|r| r.y).fold(f64::MAX, f64::min) - top;
+            let x2 = rects().map(|r| r.x + r.w).fold(f64::MIN, f64::max) + 60.0;
+            let y2 = rects().map(|r| r.y + r.h).fold(f64::MIN, f64::max) + 60.0;
             let Some(vp) = dom::by_id("viewport") else {
                 return;
             };
             let r = vp.get_bounding_client_rect();
-            let k = (r.width() / (x2 - x1))
-                .min(r.height() / (y2 - y1))
-                .clamp(0.25, 1.0);
-            c.pan = Pan {
-                k,
-                x: -x1 * k + ((r.width() - (x2 - x1) * k) / 2.0).max(0.0),
-                y: -y1 * k,
-            };
+            let mut pan = fit_pan(x1, y1, x2, y2, r.width(), r.height());
+            if readable {
+                let start = current
+                    .and_then(|id| cards.iter().find(|(g, _)| g.active == id))
+                    .unwrap_or(&cards[0]);
+                if let Some(at) = start_pan(&pan, start.1.x - left, start.1.y - top) {
+                    pan = at;
+                    toast(&format!(
+                        "{} cards, starting at the first. Fit shows all of them.",
+                        cards.len()
+                    ));
+                }
+            }
+            c.pan = pan;
             apply_pan(c);
             draw_edges(app);
         });
@@ -260,7 +307,7 @@ pub fn show_module_graph(app: &mut App, m: &str) {
     crate::set_view(app, View::Canvas);
     arrange_by_module(app);
     render(app);
-    fit_view();
+    opening_view();
 }
 
 /// Opens every chain from the public API down to a changed internal item:
@@ -329,7 +376,7 @@ fn show_items_from(app: &mut App, ids: &[String], first: &str, shows: OnCanvas) 
     crate::set_view(app, View::Canvas);
     arrange_by_module(app);
     render(app);
-    fit_view();
+    opening_view();
 }
 
 /// The items that `it` calls on added or changed lines of its source.
@@ -363,4 +410,22 @@ fn called_on_changed_lines(it: &Item) -> BTreeSet<String> {
         .filter(|id| calls.contains(id))
         .map(str::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_canvas_too_large_to_read_starts_at_its_first_card() {
+        // Three cards side by side fit at a readable size.
+        let fit = fit_pan(0.0, 0.0, 2000.0, 800.0, 1400.0, 800.0);
+        assert_eq!(fit.k, 0.7);
+        assert!(start_pan(&fit, 300.0, 40.0).is_none());
+        // Twenty don't: the view starts at the first card, at full size.
+        let fit = fit_pan(0.0, 0.0, 6000.0, 4000.0, 1400.0, 800.0);
+        assert!(fit.k < READABLE);
+        let at = start_pan(&fit, 300.0, 40.0).unwrap();
+        assert_eq!((at.k, at.x, at.y), (1.0, -300.0, -40.0));
+    }
 }
