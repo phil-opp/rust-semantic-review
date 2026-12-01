@@ -1,7 +1,7 @@
 //! The sidebar, the overview and the module pages.
 
 use crate::App;
-use crate::code::esc;
+use crate::code::{esc, esc_name};
 use crate::data::{Data, changed, kind_order};
 use crate::dom;
 use model::{ChangedFile, Item, Kind, Status};
@@ -41,6 +41,19 @@ fn files_html(d: &Data) -> String {
         return String::new();
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    // Untracked files outside the analysis: one row that leads to their
+    // list, since there can be many.
+    let (loose, files): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
+        files.into_iter().partition(|f| crate::files::loose(d, f));
+    let loose_row = loose.first().map(|first| {
+        format!(
+            r#"<li><a class="tree-row file-row gen" data-goto-file="{}"{} title="Not in the index; they stay so unless staged"><span class="dot added"></span><span class="fn">{} untracked file{}</span></a></li>"#,
+            esc(&first.path),
+            crate::nav::file_href(&first.path),
+            loose.len(),
+            if loose.len() == 1 { "" } else { "s" },
+        )
+    });
     let (added, removed) = files
         .iter()
         .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
@@ -78,7 +91,7 @@ fn files_html(d: &Data) -> String {
                 )
             };
             format!(
-                r#"<li><a class="tree-row file-row {}" {target} title="{}{}"><span class="dot {}"></span><span class="fn">{}<span class="fdir">{}</span></span><span class="cnt">{counts}</span></a></li>"#,
+                r#"<li><a class="tree-row file-row {}" {target} title="{}{}"><span class="dot {}"></span><span class="fn">{}<wbr><span class="fdir">{}</span></span><span class="cnt">{counts}</span></a></li>"#,
                 if f.generated.is_some() { "gen" } else { "" },
                 esc(&f.path),
                 f.generated
@@ -87,9 +100,11 @@ fn files_html(d: &Data) -> String {
                     .unwrap_or_default(),
                 f.status.css(),
                 esc(name),
-                esc(&dir),
+                // Wraps after a `/` rather than inside a name.
+                esc(&dir).replace('/', "/<wbr>"),
             )
         })
+        .chain(loose_row)
         .collect();
     format!(
         r#"<div class="side-h">Files <span class="side-h-n">{} · <span class="d-add">+{added}</span> <span class="d-del">−{removed}</span></span></div><ul class="tree files">{rows}</ul>"#,
@@ -249,7 +264,7 @@ pub fn render_sidebar(app: &App) {
     dom::set_html(
         "sidebar",
         &format!(
-            r#"<div class="side-h">Modules</div>{note}<ul class="tree">{roots}</ul>{toggle}{files}
+            r#"{}<div class="side-h">Modules</div>{note}<ul class="tree">{roots}</ul>{toggle}{files}
             <div class="side-legend">
               <div class="legend-dots"><span><span class="dot added"></span> added</span><span><span class="dot changed"></span> changed</span><span><span class="dot removed"></span> removed</span></div>
               <div>No symbol: unchanged.</div>
@@ -257,6 +272,11 @@ pub fn render_sidebar(app: &App) {
               <div>{}</div>
               <div>Calls resolved with: {}</div>
             </div>{warnings}"#,
+            if app.s.view == crate::View::Overview {
+                crate::outline::overview_html(app)
+            } else {
+                String::new()
+            },
             if crate::review::is_on() {
                 "Numbers: changed items defined directly in the module that are not reviewed yet; ✓ when all are, and for a module without changes of its own, when everything in its submodules is."
             } else {
@@ -265,12 +285,25 @@ pub fn render_sidebar(app: &App) {
             esc(&d.out.meta.resolution)
         ),
     );
+    crate::outline::reset_overview();
+    crate::outline::sync_overview();
 }
 
 /// An item's row in the overview's list of changed items, with its
 /// module, since the list isn't by module.
-pub fn overview_row(d: &Data, it: &Item, member: bool) -> String {
-    item_row_in(d, it, &it.info.module, false, member, true, true)
+/// Without the module (`with_module` false) when the section around it
+/// names it.
+pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool) -> String {
+    item_row_in(
+        d,
+        it,
+        &it.info.module,
+        false,
+        member,
+        true,
+        true,
+        with_module,
+    )
 }
 
 /// One item in a listing: kind, name, status, signature and first docs paragraph.
@@ -284,9 +317,10 @@ fn item_row(
     // already does.
     badge: bool,
 ) -> String {
-    item_row_in(d, it, scope, context, member, badge, false)
+    item_row_in(d, it, scope, context, member, badge, false, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn item_row_in(
     d: &Data,
     it: &Item,
@@ -294,11 +328,13 @@ fn item_row_in(
     context: bool,
     member: bool,
     badge: bool,
-    // On the overview: with the item's module, and the body rendered once
-    // it comes near the view (see `listing::observe`).
+    // On the overview: the body rendered once it comes near the view (see
+    // `listing::observe`).
     overview: bool,
+    // With the item's module in its title.
+    with_module: bool,
 ) -> String {
-    let title = d.title_html(it, overview);
+    let title = d.title_html(it, with_module);
     let body = if overview && !crate::listing::was_filled(&it.info.id) {
         format!(
             r#"<div class="lazy-body" data-lazy="{}"></div>"#,
@@ -410,24 +446,30 @@ fn item_with_members(
 /// Everything below an item row's heading: unsafe code, SemVer reasons,
 /// impact, signature, docs and the diff of its source.
 pub fn row_body(d: &Data, it: &Item, scope: &str) -> String {
-    // What changed in the body, expandable to the diff; the whole source
-    // of new and removed items, and of items with review threads.
-    let src = if it.changes.body
-        || it.changes.cosmetic
-        || matches!(it.status, Status::Added | Status::Removed)
-        || !d.item_threads(&it.info.id).is_empty()
-    {
-        d.source_seg(it, None, false, &Default::default())
-    } else {
-        None
-    };
     format!(
         "{}{}{}{}",
         crate::unsafety::lines_html(&it.unsafe_code),
         d.api_reasons_html(it),
         crate::impact::line_html(d, it),
-        d.item_body_html(it, scope, false, src)
+        d.item_body_html(it, scope, false, row_source(d, it))
     )
+}
+
+/// An item row's source section: what changed in the body or the
+/// definition, expandable to the diff; the whole source of new and
+/// removed items, and of items with review threads. A changed type's
+/// signature diff shows its new definition, but only the source has its
+/// lines, with their numbers, comments and attributes, and the hunk
+/// reviews and line comments on them.
+pub fn row_source(d: &Data, it: &Item) -> Option<crate::code::Seg> {
+    let shown = it.changes.body
+        || it.changes.signature
+        || it.changes.cosmetic
+        || matches!(it.status, Status::Added | Status::Removed)
+        || !d.item_threads(&it.info.id).is_empty();
+    shown
+        .then(|| d.source_seg(it, None, false, &Default::default()))
+        .flatten()
 }
 
 /// A trait impl of a listed type, as one line.
@@ -440,6 +482,7 @@ pub fn impl_line(d: &Data, m: &Item, badge: bool) -> String {
             refs: &m.info.sig_refs,
             at: &m.info.sig_links,
             base: 0,
+            diff_of: None,
         },
     );
     format!(
@@ -516,6 +559,9 @@ pub fn render_overview(app: &App) {
     );
     dom::set_html("view-overview", &html);
     crate::listing::observe(&app.d);
+    crate::listing::restore_focus();
+    crate::outline::reset_overview();
+    crate::outline::sync_overview();
     sync_header_title();
 }
 
@@ -973,7 +1019,7 @@ pub fn render_module_page(app: &App) {
                 r#"<a data-mod="{}"{}>{}</a>"#,
                 esc(c),
                 crate::nav::module_href(c),
-                esc(&d.item(c).map_or(String::new(), |i| d.display_name(i)))
+                esc_name(&d.item(c).map_or(String::new(), |i| d.display_name(i)))
             )
         })
         .collect::<Vec<_>>()

@@ -8,7 +8,7 @@
 //! comments such as `/* private fields */`) is taken from the new
 //! signature as is, using the byte ranges of the parsed nodes.
 
-use model::{DiffNote, DiffSpan, Kind, Ref, SigDiff};
+use model::{DiffNote, DiffSpan, Kind, NoteReplace, PieceChange, Ref, SigDiff};
 use proc_macro2::Span;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -527,7 +527,19 @@ impl Cx<'_> {
             groups,
             member: self.member.clone(),
             docs: None,
+            change: None,
+            old_member: None,
+            old_docs: None,
+            replaced: None,
         });
+    }
+
+    /// A note about a piece that was added or removed.
+    fn change_note(&mut self, text: String, groups: Vec<u32>, change: PieceChange) {
+        self.note(text, groups);
+        if let Some(n) = self.notes.last_mut() {
+            n.change = Some(change);
+        }
     }
 
     fn section(&mut self, old: &str, new: &str, o: &Section, n: &Section, edits: &mut Vec<Edit>) {
@@ -565,9 +577,13 @@ impl Cx<'_> {
             });
             for p in &n.pieces {
                 self.about(label, &p.key);
-                self.note(
-                    format!("{label} {} added", code(&new[p.range.clone()], n.strip)),
+                self.change_note(
+                    format!(
+                        "{label} {} added",
+                        piece_code(&new[p.range.clone()], n.strip)
+                    ),
                     vec![g],
+                    PieceChange::Added,
                 );
             }
             return;
@@ -583,16 +599,23 @@ impl Cx<'_> {
             });
             for p in &o.pieces {
                 self.about(label, &p.key);
-                self.note(
-                    format!("{label} {} removed", code(&old[p.range.clone()], o.strip)),
+                self.change_note(
+                    format!(
+                        "{label} {} removed",
+                        piece_code(&old[p.range.clone()], o.strip)
+                    ),
                     vec![g],
+                    PieceChange::Removed,
                 );
             }
             return;
         }
         // Matched by key, in the new order.
         let mut matched_old_order = Vec::new();
-        for np in &n.pieces {
+        // Added pieces: their index in `n.pieces`, their edit and its
+        // group, and their note.
+        let mut added = Vec::new();
+        for (ni, np) in n.pieces.iter().enumerate() {
             self.about(label, &np.key);
             let ntext = &new[np.range.clone()];
             // Each old piece pairs at most once (keys like `_` repeat).
@@ -661,8 +684,10 @@ impl Cx<'_> {
                     }
                     let (spans, groups, change) = self.piece(old, new, op, np);
                     let text = match change {
-                        TypeChange::Wrapped(w) => Some(format!("{what} wrapped in `{w}`")),
-                        TypeChange::Unwrapped(w) => Some(format!("{what} unwrapped from `{w}`")),
+                        TypeChange::Wrapped(w) => Some((format!("{what} wrapped in `{w}`"), None)),
+                        TypeChange::Unwrapped(w) => {
+                            Some((format!("{what} unwrapped from `{w}`"), None))
+                        }
                         TypeChange::Changed | TypeChange::Same => {
                             let (a, b) = match (op.ty, np.ty) {
                                 (Some(ot), Some(nt))
@@ -674,12 +699,23 @@ impl Cx<'_> {
                             };
                             // Equal text: described by the retarget notes.
                             (a != b).then(|| {
-                                format!("{what}: {} → {}", code(a, n.strip), code(b, n.strip))
+                                let replaced = NoteReplace {
+                                    subject: what.clone(),
+                                    old: collapsed(a, n.strip),
+                                    new: collapsed(b, n.strip),
+                                };
+                                (
+                                    format!("{what}: {} → {}", code(a, n.strip), code(b, n.strip)),
+                                    Some(replaced),
+                                )
                             })
                         }
                     };
-                    if let Some(text) = text {
+                    if let Some((text, replaced)) = text {
                         self.note(text, groups.clone());
+                        if let Some(n) = self.notes.last_mut() {
+                            n.replaced = replaced;
+                        }
                     }
                     for r in std::mem::take(&mut self.retargets) {
                         self.note(format!("{what}: {r}"), groups.clone());
@@ -691,11 +727,16 @@ impl Cx<'_> {
                 }
                 None => {
                     let g = self.g();
+                    added.push((ni, edits.len(), g, self.notes.len()));
                     edits.push(Edit {
                         range: np.range.clone(),
-                        spans: marked(ntext, true, g),
+                        spans: marked_added(ntext, g),
                     });
-                    self.note(format!("{label} {} added", code(ntext, n.strip)), vec![g]);
+                    self.change_note(
+                        format!("{label} {} added", piece_code(ntext, n.strip)),
+                        vec![g],
+                        PieceChange::Added,
+                    );
                 }
             }
         }
@@ -720,11 +761,72 @@ impl Cx<'_> {
                 None => (n.pieces[0].range.start, format!("{otext}{}", n.sep)),
             };
             let g = self.g();
-            edits.push(Edit {
-                range: pos..pos,
-                spans: marked(&text, false, g),
-            });
-            self.note(format!("{label} {} removed", code(otext, o.strip)), vec![g]);
+            // The only removed piece between two kept ones (or the ends),
+            // and the only added piece between them in the new version
+            // (one per line, as fields of a multi-line definition): it
+            // replaced this one. The lines both have, such as equal
+            // attributes, stay unchanged.
+            let kept_old = |i: usize| n.pieces.iter().any(|np| np.key == o.pieces[i].key);
+            let kept_new = |i: usize| o.pieces.iter().any(|op| op.key == n.pieces[i].key);
+            let alone =
+                (oi == 0 || kept_old(oi - 1)) && (oi + 1 == o.pieces.len() || kept_old(oi + 1));
+            let next = match pred {
+                Some(p) => n
+                    .pieces
+                    .iter()
+                    .position(|np| np.key == p.key)
+                    .map(|i| i + 1),
+                None => Some(0),
+            }
+            .filter(|&i| i + 1 == n.pieces.len() || i + 1 < n.pieces.len() && kept_new(i + 1));
+            let replaced = added
+                .iter()
+                .position(|&(ni, ..)| n.sep.is_empty() && alone && Some(ni) == next);
+            match replaced {
+                Some(k) => {
+                    // One note for both: the added piece's, now about the
+                    // replacement.
+                    let (ni, e, added_g, note) = added.remove(k);
+                    let ntext = &new[n.pieces[ni].range.clone()];
+                    edits[e].spans = line_diff(otext, ntext, g, added_g);
+                    let text = format!(
+                        "{label} {} replaced by {}",
+                        piece_code(otext, o.strip),
+                        piece_code(ntext, n.strip)
+                    );
+                    let subject = match &self.variant {
+                        Some(v) => format!("variant `{v}`: {label}"),
+                        None => label.to_string(),
+                    };
+                    let text = match &self.variant {
+                        Some(v) => format!("variant `{v}`: {text}"),
+                        None => text,
+                    };
+                    let replaced = NoteReplace {
+                        subject,
+                        old: collapsed(without_attrs(otext), o.strip),
+                        new: collapsed(without_attrs(ntext), n.strip),
+                    };
+                    let old_member = self.member.take();
+                    let n = &mut self.notes[note];
+                    n.text = text;
+                    n.groups = vec![g, added_g];
+                    n.change = Some(PieceChange::Replaced);
+                    n.replaced = Some(replaced);
+                    n.old_member = old_member;
+                }
+                None => {
+                    edits.push(Edit {
+                        range: pos..pos,
+                        spans: vec![DiffSpan::Removed { text, g }],
+                    });
+                    self.change_note(
+                        format!("{label} {} removed", piece_code(otext, o.strip)),
+                        vec![g],
+                        PieceChange::Removed,
+                    );
+                }
+            }
         }
     }
 
@@ -1058,9 +1160,11 @@ fn tokenize(s: &str) -> Vec<&str> {
     out
 }
 
-/// An added or removed text, with surrounding whitespace (indentation,
-/// line breaks) kept unmarked.
-fn marked(text: &str, added: bool, g: u32) -> Vec<DiffSpan> {
+/// An added text, with surrounding whitespace (indentation, line breaks)
+/// kept unmarked. A removed text stays one span: its whitespace is not
+/// part of the new text, which `Same` spans are (the viewer counts their
+/// characters to place links), so the viewer leaves it unmarked instead.
+fn marked_added(text: &str, g: u32) -> Vec<DiffSpan> {
     let core = text.trim();
     let start = text.len() - text.trim_start().len();
     let (lead, rest) = text.split_at(if core.is_empty() { 0 } else { start });
@@ -1069,13 +1173,31 @@ fn marked(text: &str, added: bool, g: u32) -> Vec<DiffSpan> {
     } else {
         core.len()
     });
-    let core = core.to_string();
-    let change = if added {
-        DiffSpan::Added { text: core, g }
-    } else {
-        DiffSpan::Removed { text: core, g }
+    let change = DiffSpan::Added {
+        text: core.to_string(),
+        g,
     };
     vec![same(lead), change, same(trail)]
+}
+
+/// A removed piece and the added one in its place, as a line diff: lines
+/// in both stay unchanged, the others are removed (group `removed`) or
+/// added (group `added`).
+fn line_diff(old: &str, new: &str, removed: u32, added: u32) -> Vec<DiffSpan> {
+    use similar::{ChangeTag, TextDiff};
+    let mut spans = Vec::new();
+    for c in TextDiff::from_lines(old, new).iter_all_changes() {
+        let text = c.value();
+        match c.tag() {
+            ChangeTag::Equal => spans.push(same(text)),
+            ChangeTag::Delete => spans.push(DiffSpan::Removed {
+                text: text.to_string(),
+                g: removed,
+            }),
+            ChangeTag::Insert => spans.extend(marked_added(text, added)),
+        }
+    }
+    spans
 }
 
 fn same(text: &str) -> DiffSpan {
@@ -1096,15 +1218,59 @@ fn merge_same(spans: Vec<DiffSpan>) -> Vec<DiffSpan> {
     out
 }
 
-/// Code for a note: whitespace collapsed, trailing comma dropped.
-fn code(text: &str, strip: &str) -> String {
+/// A piece's code for a note, without its attributes: they are in the
+/// diff above it, and would mostly push its name and type out of view.
+fn piece_code(text: &str, strip: &str) -> String {
+    code(without_attrs(text), strip)
+}
+
+/// A text without its leading attributes (`#[…]`).
+fn without_attrs(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some(attr) = rest.strip_prefix("#[") {
+        let mut depth = 1;
+        let mut in_str = false;
+        let mut escaped = false;
+        let mut end = None;
+        for (i, c) in attr.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if in_str => escaped = true,
+                '"' => in_str = !in_str,
+                '[' if !in_str => depth += 1,
+                ']' if !in_str => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(i + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match end {
+            Some(end) => rest = attr[end..].trim_start(),
+            None => return text,
+        }
+    }
+    rest
+}
+
+/// Code for a note in full: whitespace collapsed, trailing comma and
+/// `strip` dropped.
+fn collapsed(text: &str, strip: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let t = collapsed.trim_end_matches(',');
-    let t = t.strip_prefix(strip).unwrap_or(t);
+    t.strip_prefix(strip).unwrap_or(t).to_string()
+}
+
+/// Code for a note: [`collapsed`], shortened, in backticks.
+fn code(text: &str, strip: &str) -> String {
+    let t = collapsed(text, strip);
     let t = if t.chars().count() > 80 {
         format!("{}…", t.chars().take(79).collect::<String>())
     } else {
-        t.to_string()
+        t
     };
     format!("`{t}`")
 }
@@ -1121,7 +1287,12 @@ mod tests {
             .map(|s| match s {
                 DiffSpan::Same { text } => text.clone(),
                 DiffSpan::Added { text, .. } => format!("[+{text}+]"),
-                DiffSpan::Removed { text, .. } => format!("[-{text}-]"),
+                // Whitespace around removed text is shown unmarked, as
+                // the viewer does.
+                DiffSpan::Removed { text, .. } => {
+                    let (lead, core, trail) = model::split_whitespace(text);
+                    format!("{lead}[-{core}-]{trail}")
+                }
                 DiffSpan::Wrap {
                     before,
                     inner,
@@ -1149,6 +1320,7 @@ mod tests {
         let r = |p: &str| Ref {
             id: Some(p.into()),
             path: p.into(),
+            member: None,
         };
         let old_refs = BTreeMap::from([
             ("Error".to_string(), r("c::a::Error")),
@@ -1281,7 +1453,7 @@ mod tests {
         assert_eq!(
             notes(&d),
             [
-                "variant `Pr`: field `#[arg(long, conflicts_with = \"base\")] commit: Option<String>` added",
+                "variant `Pr`: field `commit: Option<String>` added",
                 "variant `Local`: field `bool` added"
             ]
         );
@@ -1301,6 +1473,135 @@ mod tests {
                 "variant `V`: field `b: u8` removed"
             ]
         );
+    }
+
+    /// The text of the spans that are part of the new signature.
+    fn new_text(spans: &[DiffSpan]) -> String {
+        spans
+            .iter()
+            .map(|s| match s {
+                DiffSpan::Same { text } | DiffSpan::Added { text, .. } => text.clone(),
+                DiffSpan::Removed { .. } => String::new(),
+                DiffSpan::Wrap {
+                    before,
+                    inner,
+                    after,
+                    unwrap,
+                    ..
+                } if !unwrap => format!("{before}{}{after}", new_text(inner)),
+                DiffSpan::Wrap { inner, .. } => new_text(inner),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn replaced_field_keeps_equal_attributes() {
+        let old = "pub enum Command {\n    Pause,\n    Cancel {\n        #[serde(default)]\n        ids: Vec<String>,\n        #[serde(default)]\n        reason: String,\n    },\n}";
+        let new = "pub enum Command {\n    Pause,\n    Cancel {\n        #[serde(default)]\n        orders: Vec<Order>,\n        #[serde(default)]\n        reason: String,\n    },\n}";
+        let d = diff(Kind::Enum, old, new).unwrap();
+        assert_eq!(
+            show(&d.spans),
+            "pub enum Command {\n    Pause,\n    Cancel {\n        #[serde(default)]\n        [-ids: Vec<String>,-]\n        [+orders: Vec<Order>,+]\n        #[serde(default)]\n        reason: String,\n    },\n}"
+        );
+        assert_eq!(new_text(&d.spans), new);
+        // One note for both, without the attributes.
+        assert_eq!(
+            notes(&d),
+            ["variant `Cancel`: field `ids: Vec<String>` replaced by `orders: Vec<Order>`"]
+        );
+        let n = &d.notes[0];
+        assert_eq!(n.change, Some(PieceChange::Replaced));
+        assert_eq!(n.member.as_deref(), Some("Cancel.orders"));
+        assert_eq!(n.old_member.as_deref(), Some("Cancel.ids"));
+        assert_eq!(
+            n.replaced,
+            Some(NoteReplace {
+                subject: "variant `Cancel`: field".into(),
+                old: "ids: Vec<String>".into(),
+                new: "orders: Vec<Order>".into(),
+            })
+        );
+        // It highlights both the removed and the added lines.
+        let mut groups: Vec<u32> = d
+            .spans
+            .iter()
+            .filter_map(|s| match s {
+                DiffSpan::Removed { g, .. } | DiffSpan::Added { g, .. } => Some(*g),
+                _ => None,
+            })
+            .collect();
+        groups.sort();
+        let mut noted = n.groups.clone();
+        noted.sort();
+        assert_eq!(groups, noted);
+    }
+
+    #[test]
+    fn several_added_or_removed_pieces_are_not_paired() {
+        // Two added fields in the place of one: which one replaced it is
+        // a guess, so they stay added and removed.
+        let old = "pub struct S {\n    a: u8,\n    b: u8,\n    c: u8,\n}";
+        let new = "pub struct S {\n    a: u8,\n    x: u8,\n    y: u8,\n    c: u8,\n}";
+        let d = diff(Kind::Struct, old, new).unwrap();
+        assert_eq!(
+            notes(&d),
+            [
+                "field `x: u8` added",
+                "field `y: u8` added",
+                "field `b: u8` removed"
+            ]
+        );
+        let changes: Vec<_> = d.notes.iter().map(|n| n.change).collect();
+        assert_eq!(
+            changes,
+            [
+                Some(PieceChange::Added),
+                Some(PieceChange::Added),
+                Some(PieceChange::Removed)
+            ]
+        );
+        // Two removed in the place of one added: the same.
+        let d = diff(Kind::Struct, new, old).unwrap();
+        assert!(
+            d.notes
+                .iter()
+                .all(|n| n.change != Some(PieceChange::Replaced)),
+            "{:?}",
+            notes(&d)
+        );
+        // Attributes with brackets and strings are left out of notes.
+        assert_eq!(
+            without_attrs("#[doc = \"]\"] #[cfg(any(a, b))]\n    pub x: [u8; 2],"),
+            "pub x: [u8; 2],"
+        );
+    }
+
+    #[test]
+    fn removed_text_is_not_new_text() {
+        // The viewer links names by their offset in the new signature, so
+        // the indentation and line breaks of removed lines must not count.
+        let cases = [
+            (
+                Kind::Struct,
+                "pub struct S {\n    a: u8,\n    b: u8,\n}",
+                "pub struct S {\n    b: Item,\n}",
+            ),
+            (
+                Kind::Struct,
+                "pub struct S {\n    a: u8,\n    b: u8,\n}",
+                "pub struct S {\n    a: u8,\n    c: Vec<Item>,\n}",
+            ),
+            (
+                Kind::Enum,
+                "pub enum E {\n    A,\n    B,\n    C(u8),\n}",
+                "pub enum E {\n    A,\n    C(Item),\n}",
+            ),
+            (Kind::Fn, "fn f(a: u8, b: u8)", "fn f(b: Item)"),
+        ];
+        for (kind, old, new) in cases {
+            let d = diff(kind, old, new).unwrap();
+            assert_eq!(new_text(&d.spans), new, "{}", show(&d.spans));
+        }
     }
 
     #[test]

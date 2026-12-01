@@ -21,6 +21,7 @@ pub fn merge(base: Analysis, head: Analysis, meta: Meta) -> Output {
     let ctx = semver::Context {
         base_public: &base_public,
     };
+    let extracted = extracted_aliases(&base_items, &head_items, &moves);
 
     for (id, h) in std::mem::take(&mut head_items) {
         let b = match moves.get(&id) {
@@ -56,6 +57,11 @@ pub fn merge(base: Analysis, head: Analysis, meta: Meta) -> Output {
     }
 
     crate::moved::mark(&mut items);
+    for (alias, block) in extracted {
+        if let Some(it) = items.get_mut(&alias) {
+            it.moved_lines.push(block);
+        }
+    }
 
     let mut crates = head.crates;
     for c in base.crates {
@@ -179,6 +185,7 @@ fn compare(ctx: &semver::Context, b: ItemData, h: ItemData, moved_from: Option<S
                         .as_ref()
                         .and_then(|m| docs.1.get(m).or_else(|| docs.0.get(m)))
                         .cloned();
+                    n.old_docs = n.old_member.as_ref().and_then(|m| docs.0.get(m)).cloned();
                 }
                 d
             })
@@ -320,6 +327,67 @@ fn lines(text: &str, tag: char) -> Vec<SourceLine> {
 }
 
 /// Maps head ids to base ids of items that were moved to another module.
+/// New type aliases whose type another item's signature spelled out before
+/// and now names through the alias: by alias, the alias's lines, marked as
+/// extracted from that item (from one of them, if there are several).
+fn extracted_aliases(
+    base: &BTreeMap<String, ItemData>,
+    head: &BTreeMap<String, ItemData>,
+    moves: &HashMap<String, String>,
+) -> Vec<(String, model::MovedLines)> {
+    let padded = |s: &str| format!(" {s} ");
+    let mut out = Vec::new();
+    for (id, alias) in head {
+        let Some(ty) = alias
+            .expanded
+            .as_ref()
+            .and_then(|e| e.alias_type.as_deref())
+        else {
+            continue;
+        };
+        if base.contains_key(id) || moves.contains_key(id) {
+            continue;
+        }
+        let ty = padded(ty);
+        // Items that name the alias now and spelled its type out before,
+        // those whose signature still means the same first.
+        let mut from: Vec<(bool, &String, &ItemData)> = head
+            .iter()
+            .filter(|(x, h)| *x != id && h.info.uses.iter().any(|u| u.to == *id))
+            .filter_map(|(x, h)| {
+                let b = base.get(moves.get(x).unwrap_or(x))?;
+                let (old, new) = (b.expanded.as_ref()?, h.expanded.as_ref()?);
+                padded(&old.sig)
+                    .contains(&ty)
+                    .then_some((old.sig != new.sig, x, b))
+            })
+            .collect();
+        from.sort_by_key(|f| (f.0, f.1));
+        let Some((_, other, b)) = from.first() else {
+            continue;
+        };
+        // From the line with the alias's name (after its docs and
+        // attributes) to its end.
+        let lines = alias.source.lines().count();
+        let start = alias
+            .name_pos
+            .map_or(0, |p| p.line.saturating_sub(alias.info.line))
+            .min(lines.saturating_sub(1));
+        out.push((
+            id.clone(),
+            model::MovedLines {
+                side: '+',
+                start: start as u32,
+                len: (lines - start) as u32,
+                other: (*other).clone(),
+                other_line: b.name_pos.map_or(b.info.line, |p| p.line) as u32,
+                extracted: true,
+            },
+        ));
+    }
+    out
+}
+
 fn find_moves(
     base: &BTreeMap<String, ItemData>,
     head: &BTreeMap<String, ItemData>,

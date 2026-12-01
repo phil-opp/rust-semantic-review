@@ -23,6 +23,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             commits: Vec::new(),
             versions: Default::default(),
             run_url: None,
+            stage: None,
         },
     )
 }
@@ -236,6 +237,7 @@ fn weight(x: u32) -> u32 {
             len: 1,
             other: "t::weight".into(),
             other_line: 10,
+            extracted: false,
         }]
     );
     assert_eq!(
@@ -246,6 +248,7 @@ fn weight(x: u32) -> u32 {
             len: 1,
             other: "t::run".into(),
             other_line: 4,
+            extracted: false,
         }]
     );
 }
@@ -691,9 +694,11 @@ fn semantic_calls() {
     );
     let stats = crate::semantic::refine(
         root,
+        root,
         std::slice::from_ref(root),
         Trust::Untrusted,
         None,
+        &mut Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -764,9 +769,11 @@ fn semantic_calls_through_a_body_import_in_macros() {
     let mut analysis = Analyzer::run(root, &crate::source::find_crates(root));
     crate::semantic::refine(
         root,
+        root,
         std::slice::from_ref(&root.to_path_buf()),
         Trust::Untrusted,
         None,
+        &mut Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -1404,6 +1411,93 @@ fn changes_outside_items_are_counted() {
 }
 
 #[test]
+fn lines_outside_items_leave_out_the_lines_of_items() {
+    // A new struct whose last lines repeat those of the struct before it,
+    // and a blank line after it, which a `stage` page counts as outside
+    // every item.
+    let old = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub fn f() {}\n";
+    let new = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub struct B {\n    pub name: String,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub fn f() {}\n";
+    let (base, head) = (
+        write_crate(&[("src/lib.rs", old)]),
+        write_crate(&[("src/lib.rs", new)]),
+    );
+    let checkout =
+        crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+    let out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+    let mut lib = out
+        .files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .unwrap()
+        .clone();
+    // As `stage` makes them.
+    let (o, n) = crate::item_lines(out.items.values(), &lib.path);
+    lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
+    let (count, hunks, _, _) =
+        crate::files::outside_items(&lib, out.items.values(), (old, new), true);
+    // Only the blank line 12 is outside; `B` (lines 7 to 11) shows its own
+    // lines, so they are not context here.
+    assert_eq!(count, 1, "{hunks:#?}");
+    assert_eq!(
+        crate::files::changed_lines(&hunks),
+        (vec![12], vec![]),
+        "{hunks:#?}"
+    );
+}
+
+/// On a `stage` page, a blank line that separates a new or removed item
+/// from the next one is that item's, not a change outside every item.
+#[test]
+fn blank_lines_between_items_go_with_them() {
+    let outside = |old: &str, new: &str| {
+        let (base, head) = (
+            write_crate(&[("src/lib.rs", old)]),
+            write_crate(&[("src/lib.rs", new)]),
+        );
+        let checkout =
+            crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+        let mut out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+        let mut lib = out
+            .files
+            .iter()
+            .find(|f| f.path == "src/lib.rs")
+            .unwrap()
+            .clone();
+        // As `stage` makes them.
+        crate::attach_blank_lines(&mut out.items, &lib.path, (old, new));
+        let (o, n) = crate::item_lines(out.items.values(), &lib.path);
+        lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
+        let (count, hunks, _, _) =
+            crate::files::outside_items(&lib, out.items.values(), (old, new), true);
+        (count, hunks, out.items)
+    };
+    // After a new struct (the diff puts the blank line after it).
+    let (count, hunks, items) = outside(
+        "pub struct A;\n\npub fn f() {}\n",
+        "pub struct A;\n\npub struct B {\n    x: u8,\n}\n\npub fn f() {}\n",
+    );
+    assert_eq!(count, 0, "{hunks:#?}");
+    let b = &items["t::B"];
+    assert_eq!(
+        b.source.last(),
+        Some(&model::SourceLine('+', String::new()))
+    );
+    assert_eq!(b.info.line, 3);
+    // Before a new function at the end of the file: its first line.
+    let (count, hunks, items) = outside("pub fn f() {}\n", "pub fn f() {}\n\npub fn g() {}\n");
+    assert_eq!(count, 0, "{hunks:#?}");
+    let g = &items["t::g"];
+    assert_eq!(g.source[0], model::SourceLine('+', String::new()));
+    assert_eq!(g.info.line, 2);
+    // A removed function and the blank line after it.
+    let (count, hunks, _) = outside(
+        "pub fn f() {}\n\npub fn g() {}\n\npub fn h() {}\n",
+        "pub fn f() {}\n\npub fn h() {}\n",
+    );
+    assert_eq!(count, 0, "{hunks:#?}");
+}
+
+#[test]
 fn mutual_glob_imports_stay_fast() {
     let n = 10;
     let mut files: Vec<(String, String)> = vec![(
@@ -1436,13 +1530,80 @@ fn analyze_semantic(dir: &Path) -> crate::analyze::Analysis {
     let mut analysis = Analyzer::run(dir, &crate::source::find_crates(dir));
     crate::semantic::refine(
         dir,
+        dir,
         &[dir.to_path_buf()],
         Trust::Untrusted,
         None,
+        &mut Default::default(),
         &mut analysis,
     )
     .unwrap();
     analysis
+}
+
+/// Analyzing one crate of a workspace from its directory, the types of the
+/// workspace's other crates are described too, with where they are defined
+/// instead of a guessed docs.rs link.
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_externals_of_other_workspace_crates() {
+    let ws = tempfile::tempdir().unwrap();
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/app\", \"crates/shared\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "crates/shared/Cargo.toml",
+            "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/shared/src/lib.rs",
+            "/// A handle.\npub struct Handle;\n",
+        ),
+        (
+            "crates/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nshared = { path = \"../shared\" }\n",
+        ),
+        (
+            "crates/app/src/lib.rs",
+            "pub fn get() -> shared::Handle {\n    shared::Handle\n}\n",
+        ),
+    ];
+    for (path, text) in files {
+        let p = ws.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let app = ws.path().join("crates/app");
+    let mut analysis = Analyzer::run(&app, &crate::source::find_crates(&app));
+    crate::semantic::refine(
+        &app,
+        ws.path(),
+        std::slice::from_ref(&app),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    let ext = &analysis.externals["shared::Handle"];
+    assert_eq!(ext.docs, "A handle.");
+    assert_eq!(ext.location.as_deref(), Some("crates/shared/src/lib.rs:2"));
+    assert_eq!(ext.url, None);
+    // Only the analyzed directory: outside it, nothing is described.
+    let mut analysis = Analyzer::run(&app, &crate::source::find_crates(&app));
+    crate::semantic::refine(
+        &app,
+        &app,
+        std::slice::from_ref(&app),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    assert!(!analysis.externals.contains_key("shared::Handle"));
 }
 
 /// Calls inside `#[test]` functions resolve like any others, in unit tests
@@ -1628,6 +1789,28 @@ fn notes_on_fields_and_variants_carry_their_docs() {
         find(&docs("t::Mode"), "`B`"),
         Some("The new mode.".to_string())
     );
+}
+
+#[test]
+fn a_replaced_field_carries_both_docs() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Shop {\n    /// The order ids.\n    pub ids: Vec<u32>,\n    pub open: bool,\n}\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Shop {\n    /// The orders.\n    pub orders: Vec<String>,\n    pub open: bool,\n}\n",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let notes = &out.items["t::Shop"].sig_diff.as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let n = &notes[0];
+    assert_eq!(
+        n.text,
+        "field `pub ids: Vec<u32>` replaced by `pub orders: Vec<String>`"
+    );
+    assert_eq!(n.docs.as_deref(), Some("The orders."));
+    assert_eq!(n.old_docs.as_deref(), Some("The order ids."));
 }
 
 #[test]
@@ -1920,4 +2103,209 @@ fn crate_lines_changed(it: &model::Item) -> Vec<String> {
         }
     }
     out
+}
+
+/// The analysis of `to` with the workspace loaded for `from` and then
+/// given `to`'s files, and how many workspaces were updated instead of
+/// loaded.
+#[cfg(feature = "semantic")]
+fn analyze_semantic_after(from: &Path, to: &Path) -> (crate::analyze::Analysis, usize) {
+    let mut cache = Default::default();
+    let mut refine = |dir: &Path| {
+        let mut analysis = Analyzer::run(dir, &crate::source::find_crates(dir));
+        let stats = crate::semantic::refine(
+            dir,
+            dir,
+            &[dir.to_path_buf()],
+            Trust::Untrusted,
+            None,
+            &mut cache,
+            &mut analysis,
+        )
+        .unwrap();
+        (analysis, stats.updated)
+    };
+    refine(from);
+    refine(to)
+}
+
+/// A workspace loaded for one tree and given the files of the next one
+/// analyzes it as a fresh load does, with files added (the demo's
+/// `env.rs`) and removed.
+#[cfg(feature = "semantic")]
+#[test]
+fn updated_workspace_matches_a_fresh_load() {
+    let json = |a: &crate::analyze::Analysis| serde_json::to_value(a).unwrap();
+    for (from, to) in [("base", "head"), ("head", "base")] {
+        let (from, to) = (fixture(from), fixture(to));
+        let (updated, n) = analyze_semantic_after(&from, &to);
+        assert_eq!(n, 1, "the workspace is updated, not loaded again");
+        assert_eq!(json(&updated), json(&analyze_semantic(&to)));
+    }
+}
+
+/// An added integration test is a crate of its own: the workspace is
+/// loaded again, as only a load finds the new crate.
+#[cfg(feature = "semantic")]
+#[test]
+fn added_target_loads_the_workspace_again() {
+    let lib = ("src/lib.rs", "pub fn f() {}\n");
+    let base = write_crate(&[lib]);
+    let head = write_crate(&[lib, ("tests/it.rs", "#[test]\nfn t() {\n    t::f();\n}\n")]);
+    let (updated, n) = analyze_semantic_after(base.path(), head.path());
+    assert_eq!(n, 0);
+    assert!(
+        updated.items["test:it::t"]
+            .info
+            .calls
+            .iter()
+            .any(|c| c.to == "t::f")
+    );
+}
+
+#[test]
+fn fields_of_self_link_to_their_struct() {
+    let dir = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Queue { items: Vec<u32>, limit: usize }\n\
+         impl Queue {\n\
+         \x20   pub fn push(&mut self, x: u32) {\n\
+         \x20       if self.items.len() < self.limit { self.items.push(x); }\n\
+         \x20       let other = Queue { items: Vec::new(), limit: 0 };\n\
+         \x20       let _ = other.limit;\n\
+         \x20   }\n\
+         }\n",
+    )]);
+    let out = analyze_dirs(dir.path(), dir.path());
+    let refs = &out.items["t::Queue::push"].info.source_refs;
+    let fields: Vec<(&str, Option<&str>)> = refs
+        .iter()
+        .filter(|(_, r)| r.member.is_some())
+        .map(|(at, r)| (at.as_str(), r.member.as_deref()))
+        .collect();
+    // `self.items` (twice) and `self.limit`, by the position of the field's
+    // name; not `other.limit`, whose type the syntax doesn't tell.
+    assert_eq!(
+        fields,
+        [
+            ("4:16", Some("items")),
+            ("4:35", Some("limit")),
+            ("4:48", Some("items"))
+        ]
+    );
+    assert!(
+        refs.values()
+            .filter(|r| r.member.is_some())
+            .all(|r| r.id.as_deref() == Some("t::Queue"))
+    );
+}
+
+#[test]
+fn signatures_that_only_start_using_an_alias_keep_their_type() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "use std::sync::Arc;
+
+pub type Batch = Vec<Arc<Option<String>>>;
+
+pub fn shelf() -> Vec<Arc<Option<String>>> {
+    Vec::new()
+}
+
+pub fn count() -> u32 {
+    0
+}
+
+pub fn first() -> Result<u8, std::fmt::Error> {
+    Ok(0)
+}
+
+pub struct Crate {
+    pub items: Vec<u8>,
+}
+
+impl Crate {
+    pub fn empty() -> Crate {
+        Crate { items: Vec::new() }
+    }
+}
+",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "use std::sync::Arc;
+
+pub type Batch = Vec<Entry>;
+
+/// One entry.
+pub type Entry = Arc<Option<String>>;
+
+pub fn shelf() -> Batch {
+    Vec::new()
+}
+
+pub type Num = u64;
+
+pub fn count() -> Num {
+    0
+}
+
+pub type Res<T> = Result<T, std::fmt::Error>;
+
+pub fn first() -> Res<u8> {
+    Ok(0)
+}
+
+type Bytes = Vec<u8>;
+
+pub struct Crate {
+    pub items: Bytes,
+}
+
+impl Crate {
+    pub fn empty() -> Self {
+        Crate { items: Vec::new() }
+    }
+}
+",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let api = |id: &str| {
+        let a = out.items[id].api.as_ref().unwrap();
+        (a.level, a.reasons.join("; "))
+    };
+    let same = (
+        model::ApiLevel::Compatible,
+        "same type, written via a type alias".to_string(),
+    );
+    assert_eq!(api("t::Batch"), same);
+    assert_eq!(api("t::shelf"), same);
+    assert_eq!(api("t::Crate"), same);
+    assert_eq!(
+        api("t::Crate::empty"),
+        (
+            model::ApiLevel::Compatible,
+            "same types, only written differently".to_string()
+        )
+    );
+    // A different type stays a change, and so (for now) does a generic
+    // alias.
+    assert_eq!(api("t::count").0, model::ApiLevel::Breaking);
+    assert_eq!(api("t::first").0, model::ApiLevel::Breaking);
+
+    // `Entry` names what `Batch` spelled out; `Num` names a new type.
+    let entry = &out.items["t::Entry"];
+    assert_eq!(entry.status, Status::Added);
+    assert_eq!(
+        entry.moved_lines,
+        [model::MovedLines {
+            side: '+',
+            start: 1,
+            len: 1,
+            other: "t::Batch".into(),
+            other_line: 3,
+            extracted: true,
+        }]
+    );
+    assert!(out.items["t::Num"].moved_lines.is_empty());
 }

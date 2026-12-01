@@ -48,7 +48,24 @@ const KEYWORDS: &[&str] = &[
     "macro_rules",
 ];
 
+/// For an item of the standard library that the page doesn't describe:
+/// a search for its path in the stable documentation of its crate, which
+/// finds the item without knowing its kind (its page's name).
+pub fn std_docs_url(path: &str) -> Option<String> {
+    let (krate, rest) = path.split_once("::")?;
+    let std = matches!(krate, "std" | "core" | "alloc" | "proc_macro" | "test");
+    let plain = path
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == ':');
+    (std && !rest.is_empty() && plain)
+        .then(|| format!("https://doc.rust-lang.org/stable/{krate}/?search={path}"))
+}
+
 /// A link (or, for names outside the analyzed crates, a hover target).
+///
+/// Hovering it shows a hover card, so the empty `title` keeps the browser
+/// from also showing the tooltip of an enclosing element (such as
+/// "signature changed" on a signature) on top of that card.
 pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     let item = match r.id.as_deref() {
         Some(id) => d.item(id),
@@ -57,16 +74,26 @@ pub fn ref_html(d: &Data, text: &str, r: &Ref, extra: &str) -> String {
     };
     if let Some(item) = item {
         format!(
-            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}"{}>{}</a>"#,
+            r#"<a class="ref {extra}" data-id="{}" data-kind="{}" data-path="{}"{} title=""{}>{}</a>"#,
             esc(&item.info.id),
             item.info.kind.css(),
             esc(&r.path),
+            r.member
+                .as_ref()
+                .map_or(String::new(), |m| format!(r#" data-member="{}""#, esc(m))),
             crate::nav::item_href(&item.info.id),
+            esc(text)
+        )
+    } else if let Some(url) = std_docs_url(&r.path) {
+        format!(
+            r#"<a class="ref ext {extra}" data-path="{}" href="{}" target="_blank" rel="noopener" title="">{}</a>"#,
+            esc(&r.path),
+            esc(&url),
             esc(text)
         )
     } else {
         format!(
-            r#"<span class="ref ext {extra}" data-path="{}">{}</span>"#,
+            r#"<span class="ref ext {extra}" data-path="{}" title="">{}</span>"#,
             esc(&r.path),
             esc(text)
         )
@@ -83,7 +110,11 @@ fn mark_class(d: &Data, r: &Ref, of: &str) -> &'static str {
         return "";
     };
     let done = || crate::review::mark(id) == Some(crate::review::Mark::Done);
-    match ref_tag(d, id, of) {
+    let tag = match &r.member {
+        Some(field) => field_tag(d, id, field),
+        None => ref_tag(d, id, of),
+    };
+    match tag {
         Some("new") if done() => "new rv-ok",
         Some("chg") if done() => "chg rv-ok",
         Some(tag) => tag,
@@ -108,6 +139,52 @@ pub fn ref_tag(d: &Data, id: &str, of: &str) -> Option<&'static str> {
     }
 }
 
+/// How source views tag an access to `field` of struct `id`: `new` for a
+/// field the PR adds (also in place of another one, or in a struct it
+/// adds), `chg` for one whose
+/// declaration it changes, such as its type, as the struct's signature
+/// diff says.
+pub fn field_tag(d: &Data, id: &str, field: &str) -> Option<&'static str> {
+    let it = d.item(id)?;
+    match it.status {
+        Status::Added => return Some("new"),
+        Status::Changed => {}
+        _ => return None,
+    }
+    let mut notes = it
+        .sig_diff
+        .iter()
+        .flat_map(|s| &s.notes)
+        .filter(|n| n.member.as_deref() == Some(field))
+        .peekable();
+    notes.peek()?;
+    let added = |n: &&model::DiffNote| {
+        matches!(
+            n.change,
+            Some(model::PieceChange::Added | model::PieceChange::Replaced)
+        )
+    };
+    Some(if notes.any(|n| added(&n)) {
+        "new"
+    } else {
+        "chg"
+    })
+}
+
+/// The line of a struct's signature that declares `field`.
+pub fn field_line<'a>(sig: &'a str, field: &str) -> Option<&'a str> {
+    sig.lines().find(|l| {
+        let mut l = l.trim_start();
+        if let Some(rest) = l.strip_prefix("pub(") {
+            l = rest.split_once(')').map_or(rest, |(_, r)| r).trim_start();
+        } else if let Some(rest) = l.strip_prefix("pub ") {
+            l = rest.trim_start();
+        }
+        l.strip_prefix(field)
+            .is_some_and(|rest| rest.trim_start().starts_with(':'))
+    })
+}
+
 /// Where names in rendered code may be linked. Links are only ever placed
 /// where the analysis recorded a resolved path, never by matching text.
 #[derive(Clone, Copy)]
@@ -115,10 +192,13 @@ pub enum Links<'a> {
     None,
     /// (Part of) a signature: `text` starts at char offset `base` of the
     /// signature, and `at` are the offsets where resolved paths start.
+    /// `diff_of`: in the signature diff of this item, names of items the
+    /// PR adds are tagged `new`, as in source views.
     Sig {
         refs: &'a BTreeMap<String, Ref>,
         at: &'a [u32],
         base: usize,
+        diff_of: Option<&'a str>,
     },
     /// A line of source: names are linked by `line:column`. `of` is the
     /// item the source belongs to.
@@ -226,10 +306,13 @@ pub fn code_html(d: &Data, text: &str, links: Links) -> String {
                 }
             } else {
                 match links {
-                    Links::Sig { refs, at, base }
-                        if at.binary_search(&((base + start) as u32)).is_ok() =>
-                    {
-                        out.push_str(&path_html(d, &path, refs))
+                    Links::Sig {
+                        refs,
+                        at,
+                        base,
+                        diff_of,
+                    } if at.binary_search(&((base + start) as u32)).is_ok() => {
+                        out.push_str(&path_html(d, &path, refs, diff_of))
                     }
                     Links::Source { line, refs, of } => {
                         match refs.get(&format!("{line}:{start}")) {
@@ -314,10 +397,14 @@ fn char_literal_end(chars: &[char], start: usize) -> Option<usize> {
     }
 }
 
-fn path_html(d: &Data, path: &str, refs: &BTreeMap<String, Ref>) -> String {
+/// A path in a signature, linked as far as `refs` knows it. `diff_of`: see
+/// [`Links::Sig`].
+fn path_html(d: &Data, path: &str, refs: &BTreeMap<String, Ref>, diff_of: Option<&str>) -> String {
+    let link =
+        |text: &str, r: &Ref| ref_html(d, text, r, diff_of.map_or("", |of| mark_class(d, r, of)));
     if let Some(name) = path.strip_prefix('.') {
         return match refs.get(path) {
-            Some(r) => format!(".{}", ref_html(d, name, r, "")),
+            Some(r) => format!(".{}", link(name, r)),
             None => esc(path),
         };
     }
@@ -325,7 +412,7 @@ fn path_html(d: &Data, path: &str, refs: &BTreeMap<String, Ref>) -> String {
         return format!(r#"<span class="kw">{path}</span>"#);
     }
     if let Some(r) = refs.get(path) {
-        return ref_html(d, path, r, "");
+        return link(path, r);
     }
     // Link the longest known prefix and continue with the rest.
     let segs: Vec<&str> = path.split("::").collect();
@@ -334,15 +421,15 @@ fn path_html(d: &Data, path: &str, refs: &BTreeMap<String, Ref>) -> String {
         if let Some(r) = refs.get(&head) {
             return format!(
                 "{}::{}",
-                ref_html(d, &head, r, ""),
-                path_html(d, &segs[n..].join("::"), refs)
+                link(&head, r),
+                path_html(d, &segs[n..].join("::"), refs, diff_of)
             );
         }
     }
     if segs.len() > 1 {
         return segs
             .iter()
-            .map(|s| path_html(d, s, refs))
+            .map(|s| path_html(d, s, refs, diff_of))
             .collect::<Vec<_>>()
             .join("::");
     }

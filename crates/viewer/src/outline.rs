@@ -81,10 +81,15 @@ fn reviewable(g: &Graph) -> impl Iterator<Item = &str> {
 
 /// "3 left" or ✓ for a graph, in review mode.
 fn left_html(g: &Graph) -> String {
+    left_html_of(reviewable(g))
+}
+
+/// "3 left" or ✓ for some items, in review mode.
+fn left_html_of<'a>(ids: impl Iterator<Item = &'a str>) -> String {
     if !review::is_on() {
         return String::new();
     }
-    let ids: Vec<&str> = reviewable(g).collect();
+    let ids: Vec<&str> = ids.collect();
     match review::open_count(ids.iter().copied()) {
         0 => r#"<span class="rv-all" title="All reviewed">✓</span>"#.to_string(),
         n => format!(
@@ -259,6 +264,134 @@ pub fn html(app: &App) -> String {
         r#"<div class="side-legend"><div>{legend}</div></div>"#
     ));
     out
+}
+
+/// The overview's call graphs, at the top of its sidebar: one row per
+/// graph, and the call tree of the graph in view (see [`sync_overview`]).
+/// A click on a name scrolls to its card. Empty without a graph.
+pub fn overview_html(app: &App) -> String {
+    let gs = all_graphs(app);
+    if gs.graphs.is_empty() {
+        return String::new();
+    }
+    let d = &app.d;
+    let row = |id: &str, depth: usize| {
+        let Some(it) = d.item(id) else {
+            return String::new();
+        };
+        let tag = match it.status {
+            Status::Added => r#"<span class="st st-added badge">new</span>"#,
+            Status::Removed => r#"<span class="st st-removed badge">removed</span>"#,
+            _ => "",
+        };
+        format!(
+            r#"<li style="--depth:{}"><a class="tree-row ol-row" data-ol-row="{}"{} title="{}"><span class="ol-nm" data-kind="{}">{}</span>{tag}<span class="cnt">{}</span></a></li>"#,
+            depth.min(5),
+            esc(id),
+            crate::nav::row_href(id),
+            esc(id),
+            it.info.kind.css(),
+            esc(&d.display_name(it)),
+            state_html(id),
+        )
+    };
+    let n = gs.graphs.len();
+    let graphs: String = gs
+        .graphs
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let rows: String = g.rows.iter().map(|r| row(&r.id, r.depth)).collect();
+            let types: String = g.own_types().map(|t| row(t, 0)).collect();
+            let types = if types.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<div class="ol-sub">Types and constants</div><ul class="tree ol">{types}</ul>"#)
+            };
+            format!(
+                r#"<div class="ol-og" data-ol-g="{i}"><a class="tree-row ol-graph" data-goto-cgi="{i}" title="Graph {} of {n}: go to its diffs"><span class="ol-num">{}</span><span class="ol-g-nm">{}</span><span class="cnt">{}</span></a><div class="ol-og-tree"><ul class="tree ol">{rows}</ul>{types}</div></div>"#,
+                i + 1,
+                i + 1,
+                graph_name(app, g),
+                // Its shared types are counted with the shared group.
+                match left_html_of(
+                    g.rows
+                        .iter()
+                        .map(|r| r.id.as_str())
+                        .chain(g.own_types().map(String::as_str))
+                ) {
+                    s if s.is_empty() => g.rows.len().to_string(),
+                    s => s,
+                }
+            )
+        })
+        .collect();
+    // The types and constants that several graphs use, once, as on the
+    // page.
+    let shared = if gs.shared.is_empty() {
+        String::new()
+    } else {
+        let rows: String = gs.shared.iter().map(|t| row(t, 0)).collect();
+        let left = left_html_of(gs.shared.iter().map(String::as_str));
+        format!(
+            r#"<div class="ol-og" data-ol-g="shared"><a class="tree-row ol-graph" data-goto-cgi="shared" title="Types and constants that several graphs use: go to their diffs"><span class="ol-num"></span><span class="ol-g-nm">Used by several graphs</span><span class="cnt">{}</span></a><div class="ol-og-tree"><ul class="tree ol">{rows}</ul></div></div>"#,
+            match left {
+                s if s.is_empty() => gs.shared.len().to_string(),
+                s => s,
+            }
+        )
+    };
+    format!(
+        r#"<div class="side-h">Call graphs <span class="side-h-n">{n}</span></div><div id="ol-overview">{graphs}{shared}</div>"#
+    )
+}
+
+thread_local! {
+    /// The item and graph that [`sync_overview`] last marked.
+    static IN_VIEW: RefCell<(Option<String>, Option<String>)> = const { RefCell::new((None, None)) };
+}
+
+/// Marks the item card at the top of the overview, and the graph it
+/// belongs to, in the sidebar's call graphs: the graph's tree unfolds
+/// and the item's row is selected. Called when the overview scrolls.
+pub fn sync_overview() {
+    let (Some(view), Some(side)) = (dom::by_id("view-overview"), dom::by_id("ol-overview")) else {
+        return;
+    };
+    let top = view.get_bounding_client_rect().top() + 80.0;
+    // The first card that reaches below the top of the view.
+    let rows = dom::query_all_in(&view.clone().into(), ".cgi .ientry > .irow[data-id]");
+    let row = rows
+        .iter()
+        .find(|r| r.get_bounding_client_rect().bottom() > top);
+    let id = row.and_then(|r| dom::data(r, "id"));
+    let graph = row
+        .and_then(|r| dom::closest(r, ".cgi"))
+        .and_then(|s| s.id().strip_prefix("cgitems-").map(str::to_string))
+        .filter(|g| g == "shared" || g.parse::<usize>().is_ok());
+    let changed = IN_VIEW.with(|v| {
+        let mut v = v.borrow_mut();
+        let new = (id.clone(), graph.clone());
+        let changed = *v != new;
+        *v = new;
+        changed
+    });
+    if !changed {
+        return;
+    }
+    let side: web_sys::Element = side;
+    for g in dom::query_all_in(&side.clone().into(), "[data-ol-g]") {
+        dom::toggle_class(&g, "cur", dom::data(&g, "ol-g") == graph);
+    }
+    for r in dom::query_all_in(&side.into(), "[data-ol-row]") {
+        dom::toggle_class(&r, "sel", dom::data(&r, "ol-row") == id);
+    }
+}
+
+/// Forgets what [`sync_overview`] marked, after the sidebar is drawn
+/// again.
+pub fn reset_overview() {
+    IN_VIEW.with(|v| *v.borrow_mut() = (None, None));
 }
 
 /// A click in the outline. Returns whether it was one.

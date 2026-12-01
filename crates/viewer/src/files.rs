@@ -53,6 +53,78 @@ pub struct Diff<'a> {
     /// No "⋯ line N" before the first line: a box's diff, whose summary
     /// says where it starts.
     pub no_first_skip: bool,
+    /// The unchanged lines between hunks that the page holds: a gap with
+    /// all its lines here expands in place. Else, with a pull request, it
+    /// links to the file on GitHub.
+    pub gaps: &'a [model::Gap],
+}
+
+/// What stands for the unchanged lines before hunk `k`, which starts at
+/// `at` (base and head line) after the hunk that ends before head line
+/// `next`: the lines themselves, folded, if the page holds them; else a link
+/// to them on GitHub, or only where the hunk starts.
+fn gap_html(
+    d: &Data,
+    lang: &str,
+    opts: &Diff,
+    k: usize,
+    (old_at, new_at): (usize, usize),
+    next: usize,
+) -> String {
+    let len = new_at.saturating_sub(next);
+    let gap = opts
+        .gaps
+        .iter()
+        .find(|g| g.line as usize == next && g.lines.len() == len);
+    if let Some(g) = gap.filter(|_| len > 0) {
+        let old_first = old_at.saturating_sub(len);
+        let (mut yaml_st, mut js_st, mut css_st) = (
+            yaml::State::default(),
+            js::State::default(),
+            css::State::default(),
+        );
+        let rows: String = g
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let code = match lang {
+                    "rust" | "python" => code_html(d, text, Links::None),
+                    "yaml" => yaml::line_html(&mut yaml_st, text),
+                    "javascript" => js::line_html(&mut js_st, text),
+                    "css" => css::line_html(&mut css_st, text),
+                    _ => esc(text),
+                };
+                format!(
+                    r#"<span class="ln " data-t="" data-no="{}">{}{}</span>"#,
+                    next + i,
+                    crate::code::gutter(Some(old_first + i), Some(next + i), ' '),
+                    if code.is_empty() {
+                        " ".to_string()
+                    } else {
+                        code
+                    }
+                )
+            })
+            .collect();
+        let arrow = if k == 0 { "↑" } else { "↕" };
+        return format!(
+            r#"<span class="ln skip unfold" data-unfold="{k}" title="Show these lines">{arrow} {len} unchanged line{}</span><span class="fold" hidden>{rows}</span>"#,
+            if len == 1 { "" } else { "s" }
+        );
+    }
+    match (&d.out.meta.pr, opts.path) {
+        (Some(pr), Some(path)) if len > 0 && d.out.meta.stage.is_none() => {
+            let url = crate::post::blob_url(pr, path, "RIGHT", Some((next, new_at - 1)));
+            format!(
+                r#"<a class="ln skip gap-link" href="{}" target="_blank" rel="noopener" title="Show these lines on GitHub">⋯ {len} unchanged lines · line {new_at} ↗</a>"#,
+                esc(&url)
+            )
+        }
+        // Nothing left out before a hunk at the top of the file.
+        _ if len == 0 && k == 0 => String::new(),
+        _ => format!(r#"<span class="ln skip">⋯ line {new_at}</span>"#),
+    }
 }
 
 /// [`hunks_html`] with the review controls and line comments of a file's
@@ -128,6 +200,8 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
     let mut boxed = false;
     for (l, code) in lines.iter().zip(codes) {
         if l.0 == '@' {
+            // The head line after the previous hunk.
+            let next = new_line.max(1);
             let mut it = l.1.split(' ').filter_map(|n| n.parse::<usize>().ok());
             old_line = it.next().unwrap_or(1);
             new_line = it.next().unwrap_or(1);
@@ -136,9 +210,7 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
             }
             let k = at.map_or(0, |k| k + 1);
             if !(opts.no_first_skip && at.is_none()) {
-                body.push_str(&format!(
-                    r#"<span class="ln skip">⋯ line {new_line}</span>"#
-                ));
+                body.push_str(&gap_html(d, lang, opts, k, (old_line, new_line), next));
             }
             at = Some(k);
             if let Some(bar) = opts.hunk.and_then(|f| f(k)) {
@@ -358,7 +430,7 @@ fn parts_html(d: &Data, path: &str, list: &[PartChange], lang: &str) -> String {
             let sig = match &c.old_sig {
                 Some(old) if code => format!(
                     r#"<pre class="sig sig-diff">{}</pre>"#,
-                    sig_diff_html(d, old, &c.sig, &no_refs, &[])
+                    sig_diff_html(d, old, &c.sig, &no_refs, &[], "")
                 ),
                 Some(old) => format!(
                     r#"<pre class="sig"><del>{}</del>
@@ -724,6 +796,19 @@ struct Row<'a> {
     hunk: usize,
 }
 
+/// The changed lines of a diff with `@` lines (see `rows`): the removed
+/// ones by their base line number, the added ones by their new one.
+pub fn changed_lines(lines: &[SourceLine]) -> (Vec<usize>, Vec<usize>) {
+    let rows = rows(lines);
+    let pick = |tag: char| {
+        rows.iter()
+            .filter(|r| r.tag == tag)
+            .map(|r| if tag == '-' { r.old } else { r.new })
+            .collect()
+    };
+    (pick('-'), pick('+'))
+}
+
 fn rows(lines: &[SourceLine]) -> Vec<Row<'_>> {
     let (mut o, mut n) = (1, 1);
     let mut hunk = 0;
@@ -764,6 +849,15 @@ fn rows(lines: &[SourceLine]) -> Vec<Row<'_>> {
 /// keeps its mark. Added, removed, generated, binary and very large files
 /// have no hunks.
 pub fn review_hunks(f: &ChangedFile) -> Vec<crate::review::Hunk> {
+    let out = file_changes(f);
+    if out.len() < 2 {
+        return Vec::new();
+    }
+    out
+}
+
+/// The changes of a file, as [`review_hunks`], also when it has only one.
+pub fn file_changes(f: &ChangedFile) -> Vec<crate::review::Hunk> {
     if f.status != Status::Changed || f.generated.is_some() || f.too_large || f.lang == "binary" {
         return Vec::new();
     }
@@ -911,13 +1005,38 @@ pub fn review_hunks(f: &ChangedFile) -> Vec<crate::review::Hunk> {
             },
         ));
     }
-    if out.len() < 2 {
-        return Vec::new();
-    }
     crate::review::with_ids(&crate::review::file_unit(&f.path), out)
 }
 
 fn file_card(d: &Data, f: &ChangedFile) -> String {
+    format!(
+        r#"<div class="ientry file {}" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span>{}{}{}{}</div><div class="iacts">{}{}</div></div>{}{}</div>"#,
+        match f.status {
+            Status::Added => "whole whole-added",
+            Status::Removed => "whole whole-removed",
+            _ => "",
+        },
+        esc(&f.path),
+        esc(&f.path),
+        crate::logos::lang_html(&f.lang),
+        badge(f.status),
+        f.generated
+            .as_deref()
+            .map(|g| format!(r#"<span class="st st-unchanged">{}</span>"#, esc(g)))
+            .unwrap_or_default(),
+        if untracked(d, f) { UNTRACKED_CHIP } else { "" },
+        stats(f.added, f.removed),
+        crate::review::control_html(&crate::review::file_unit(&f.path)),
+        file_body(d, f),
+        crate::threads::file_html(d, &f.path),
+    )
+}
+
+const UNTRACKED_CHIP: &str = r#"<span class="st st-unchanged" title="Not in the index yet: it stays untracked unless staged">untracked</span>"#;
+
+/// What a file's card shows below its heading: the changed code that
+/// belongs to no item, the file's structured changes and its line diff.
+fn file_body(d: &Data, f: &ChangedFile) -> String {
     // An analyzed file's items are on its module's page; what is left here
     // is code that belongs to no item.
     let module = f
@@ -1025,6 +1144,7 @@ fn file_card(d: &Data, f: &ChangedFile) -> String {
                 &f.lang,
                 &Diff {
                     path: Some(&f.path),
+                    gaps: &f.gaps,
                     hunk: Some(&|k| {
                         let h = crate::review::file_hunk(&f.path, &format!("lines:{k}"))?;
                         Some(format!(
@@ -1038,25 +1158,43 @@ fn file_card(d: &Data, f: &ChangedFile) -> String {
             )
         )
     };
+    format!("{outside}{structured}{lines}")
+}
+
+/// An untracked file outside the Rust analysis, on one line: its path,
+/// line counts and choice. Its diff is made only once it is shown, since
+/// a repository can have many such files, which mostly stay untracked.
+fn loose_row(f: &ChangedFile) -> String {
     format!(
-        r#"<div class="ientry file {}" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span><span class="kind">{}</span>{}{}</div><div class="iacts">{}{}</div></div>{outside}{structured}{lines}{}</div>"#,
-        match f.status {
-            Status::Added => "whole whole-added",
-            Status::Removed => "whole whole-removed",
-            _ => "",
-        },
+        r#"<div class="ientry file loose" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span>{}</div><div class="iacts">{}<button class="btn" data-loose-show title="Show the file's diff">Diff</button>{}</div></div><details class="loose-body"><summary></summary><div class="lazy-file" data-lazy-file="{}"></div></details></div>"#,
         esc(&f.path),
         esc(&f.path),
-        esc(&f.lang),
-        badge(f.status),
-        f.generated
-            .as_deref()
-            .map(|g| format!(r#"<span class="st st-unchanged">{}</span>"#, esc(g)))
-            .unwrap_or_default(),
+        crate::logos::lang_html(&f.lang),
         stats(f.added, f.removed),
         crate::review::control_html(&crate::review::file_unit(&f.path)),
-        crate::threads::file_html(d, &f.path),
+        esc(&f.path),
     )
+}
+
+/// Makes the diff of an untracked file's row once it is opened (see
+/// `loose_row`).
+pub fn on_details_toggle(el: &web_sys::Element) {
+    if !el.class_list().contains("loose-body") {
+        return;
+    }
+    for w in crate::dom::query_all_in(&el.clone().into(), ".lazy-file") {
+        let path = crate::dom::data(&w, "lazy-file").unwrap_or_default();
+        let html = crate::listing::with_data(|d| {
+            d.out
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| file_body(d, f))
+        })
+        .flatten()
+        .unwrap_or_default();
+        w.set_outer_html(&html);
+    }
 }
 
 /// The numeric parts of a version (`1.2.3-rc.1` gives `[1, 2, 3]`) and
@@ -1517,11 +1655,27 @@ fn file_group(f: &ChangedFile) -> &'static str {
     }
 }
 
-/// Where a file comes under "Changed files": generated files last, the
-/// others by group. The review order follows it.
-pub fn file_rank(f: &ChangedFile) -> (bool, usize) {
+/// Whether a file is untracked: on a `stage` page, one that the index
+/// doesn't have.
+pub fn untracked(d: &Data, f: &ChangedFile) -> bool {
+    d.out.meta.stage.as_ref().is_some_and(|s| !s.staged) && f.status == Status::Added
+}
+
+/// Whether a file is untracked and outside the Rust analysis: listed by
+/// path at the end. An untracked Rust module belongs with the code that
+/// uses it, and is shown with the other files, so that it isn't forgotten
+/// when that code is staged.
+pub fn loose(d: &Data, f: &ChangedFile) -> bool {
+    untracked(d, f) && !f.analyzed
+}
+
+/// Where a file comes under "Changed files": untracked files outside the
+/// analysis and generated files last, the others by group. The review
+/// order follows it.
+pub fn file_rank(d: &Data, f: &ChangedFile) -> (bool, bool, usize) {
     let group = file_group(f);
     (
+        loose(d, f),
         f.generated.is_some(),
         GROUPS
             .iter()
@@ -1542,10 +1696,12 @@ pub fn other_files_html(d: &Data) -> String {
         .filter(|f| !f.analyzed || f.outside_items > 0 || !f.parts.is_empty())
         .filter(|f| crate::commit_filter::file_in(&f.path))
         .collect();
+    let (new, others): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
+        others.into_iter().partition(|f| loose(d, f));
     let (generated, mut own): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
         others.into_iter().partition(|f| f.generated.is_some());
-    own.sort_by_key(|f| file_rank(f));
-    if own.is_empty() && generated.is_empty() {
+    own.sort_by_key(|f| file_rank(d, f));
+    if own.is_empty() && generated.is_empty() && new.is_empty() {
         return String::new();
     }
     let mut html = format!(
@@ -1555,7 +1711,7 @@ pub fn other_files_html(d: &Data) -> String {
         )
     );
     // Group headings only when there is more than one group and some group
-    // has several files: otherwise each card's kind label says as much.
+    // has several files: otherwise each card's language logo or kind label says as much.
     let groups: BTreeSet<&str> = own.iter().map(|f| file_group(f)).collect();
     let mut last = None;
     for f in &own {
@@ -1584,12 +1740,127 @@ pub fn other_files_html(d: &Data) -> String {
             generated.iter().map(|f| file_card(d, f)).collect::<String>()
         ));
     }
+    // On a `stage` page: by path, since often most are not to be committed.
+    if !new.is_empty() {
+        let mut new = new;
+        new.sort_by_key(|f| file_rank(d, f));
+        html.push_str(&format!(
+            r#"<h3 class="files-group" id="untracked-files">Untracked files <span class="h-note">{} · not in the index; they stay so unless staged</span></h3><div class="loose-list">{}</div>"#,
+            new.len(),
+            new.iter().map(|f| loose_row(f)).collect::<String>()
+        ));
+    }
     html
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaps_between_hunks_expand_or_link_to_github() {
+        let l = |t: char, s: &str| SourceLine(t, s.into());
+        // Hunks at lines 3 and 40 of the head: lines 1–2 and 6–39 are
+        // left out.
+        let hunks = vec![
+            l('@', "3 3"),
+            l(' ', "c"),
+            l('-', "d"),
+            l('+', "D"),
+            l(' ', "e"),
+            l('@', "40 40"),
+            l(' ', "x"),
+            l('+', "y"),
+            l(' ', "z"),
+        ];
+        // The page holds the short gap only.
+        let gaps = [model::Gap {
+            line: 1,
+            lines: vec!["a".into(), "b".into()],
+        }];
+        let html = |pr: Option<model::PrMeta>| {
+            let mut out = model::Output {
+                meta: Default::default(),
+                crates: Vec::new(),
+                items: Default::default(),
+                files: Vec::new(),
+                externals: Default::default(),
+                warnings: Vec::new(),
+                semver_checks: None,
+            };
+            out.meta.pr = pr;
+            let opts = Diff {
+                path: Some("notes.txt"),
+                gaps: &gaps,
+                ..Default::default()
+            };
+            diff_html(&Data::new(out), &hunks, "text", &opts)
+        };
+        let pr = model::PrMeta {
+            repo: "o/r".into(),
+            head_commit: "head1".into(),
+            ..Default::default()
+        };
+        let with_pr = html(Some(pr));
+        // The held gap expands in place, with both line numbers.
+        assert!(
+            with_pr.contains(r#"data-unfold="0" title="Show these lines">↑ 2 unchanged lines</span><span class="fold" hidden>"#),
+            "{with_pr}"
+        );
+        assert!(with_pr.contains(r#"data-o="2" data-n="2""#), "{with_pr}");
+        // The other one links to its lines on GitHub.
+        assert!(
+            with_pr.contains(r#"href="https://github.com/o/r/blob/head1/notes.txt#L6-L39""#),
+            "{with_pr}"
+        );
+        assert!(
+            with_pr.contains("⋯ 34 unchanged lines · line 40 ↗"),
+            "{with_pr}"
+        );
+        // Without a pull request, there is nothing to link to.
+        let local = html(None);
+        assert!(local.contains("↑ 2 unchanged lines"), "{local}");
+        assert!(
+            local.contains(r#"<span class="ln skip">⋯ line 40</span>"#),
+            "{local}"
+        );
+        assert!(!local.contains("github.com"), "{local}");
+    }
+
+    #[test]
+    fn untracked_files_outside_the_analysis_are_listed_by_path() {
+        let file = |path: &str, analyzed: bool| ChangedFile {
+            path: path.into(),
+            status: Status::Added,
+            lang: if analyzed { "rust" } else { "text" }.into(),
+            analyzed,
+            outside_items: 1,
+            added: 1,
+            hunks: vec![SourceLine('@', "1 1".into()), SourceLine('+', "x".into())],
+            ..Default::default()
+        };
+        let mut out = model::Output {
+            meta: Default::default(),
+            crates: Vec::new(),
+            items: Default::default(),
+            files: vec![file("notes.txt", false), file("src/env.rs", true)],
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        };
+        out.meta.stage = Some(Default::default());
+        let d = Data::new(out);
+        let html = other_files_html(&d);
+        // The new module: a card with the others, before the list.
+        let module = html.find(r#"data-file="src/env.rs""#).unwrap();
+        let list = html.find("Untracked files").unwrap();
+        assert!(module < list, "{html}");
+        assert!(html.contains(">untracked</span>"), "{html}");
+        // The other file: one line, its diff made once shown.
+        assert!(html[list..].contains(r#"class="ientry file loose" data-file="notes.txt""#));
+        assert!(html.contains(r#"data-lazy-file="notes.txt""#));
+        assert!(!html[list..].contains("ln add"), "{html}");
+    }
 
     #[test]
     fn version_bumps() {

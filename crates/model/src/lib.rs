@@ -98,6 +98,10 @@ pub struct Ref {
     pub id: Option<String>,
     /// Fully qualified path.
     pub path: String,
+    /// The field of the struct `id` that the name is, for a field access
+    /// such as `self.tasks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 /// How an item uses another one.
@@ -249,7 +253,11 @@ pub struct Changes {
 }
 
 /// A piece of a signature diff. Rendering the spans in order gives the new
-/// signature, with removed parts shown where they used to be.
+/// signature, with removed parts shown where they used to be. The text of
+/// the spans other than `Removed` (and the removed side of an unwrap) is
+/// exactly the new signature, so that the viewer can link names in it by
+/// their offset; whitespace that only lays out removed text belongs to
+/// its `Removed` span.
 ///
 /// `g` groups the spans of one change (e.g. a replaced type's removed and
 /// added text), so that the viewer can highlight them together.
@@ -279,6 +287,15 @@ pub enum DiffSpan {
     },
 }
 
+/// A text split into its leading whitespace, the rest up to its trailing
+/// whitespace, and that trailing whitespace.
+pub fn split_whitespace(text: &str) -> (&str, &str, &str) {
+    let core = text.trim_start();
+    let lead = &text[..text.len() - core.len()];
+    let core_trimmed = core.trim_end();
+    (lead, core_trimmed, &core[core_trimmed.len()..])
+}
+
 /// One line of a signature diff's summary, e.g. "parameter `env` added".
 /// The text uses backticks for code.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -293,6 +310,40 @@ pub struct DiffNote {
     /// the old one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs: Option<String>,
+    /// Whether the note is about a piece (parameter, field, variant…) that
+    /// was added, removed, or replaced by another one in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<PieceChange>,
+    /// For a replaced member: the member it replaced, and its doc comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_docs: Option<String>,
+    /// For a note "subject: `old` → `new`": the subject and both texts
+    /// (whitespace collapsed, not shortened), so that the viewer can show
+    /// them as one diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<NoteReplace>,
+}
+
+/// See [`DiffNote::replaced`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct NoteReplace {
+    pub subject: String,
+    pub old: String,
+    pub new: String,
+}
+
+/// See [`DiffNote::change`]. A piece that was removed and another one
+/// added in its place (same position, nothing else added or removed
+/// there) is `Replaced`: whether it was renamed can't be told apart from
+/// a new piece that took the old one's place.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PieceChange {
+    Added,
+    Removed,
+    Replaced,
 }
 
 /// A signature diff aligned on syntax: parameters, generic parameters,
@@ -302,6 +353,29 @@ pub struct DiffNote {
 pub struct SigDiff {
     pub spans: Vec<DiffSpan>,
     pub notes: Vec<DiffNote>,
+}
+
+/// A change to a file's imports that changed items depend on: it imports
+/// a name that an item starts to use, or drops one that an item stops
+/// using. Staging one of those items without it wouldn't compile.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportChange {
+    /// The changed lines with a little context, starting with an `@` line
+    /// ("old_line new_line").
+    pub lines: Vec<SourceLine>,
+    /// Its removed lines (in the base) and added lines (in the head).
+    pub old: Vec<u32>,
+    pub new: Vec<u32>,
+    /// The items that depend on it, in reading order.
+    pub items: Vec<String>,
+}
+
+/// Unchanged lines of a file that its diff leaves out, before one of its
+/// hunks: lines `line` and after, in the head version.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    pub line: u32,
+    pub lines: Vec<String>,
 }
 
 /// One line of an item's source: ` `, `+` or `-` and the text.
@@ -432,6 +506,11 @@ pub struct MovedLines {
     /// The block's first line there, as a line number in that version's
     /// file.
     pub other_line: u32,
+    /// The lines are a new type alias for a type that `other`'s signature
+    /// spelled out before and now names through the alias: they were
+    /// extracted from there rather than moved as they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extracted: bool,
 }
 
 /// A name on a line with the same text in both versions that refers to
@@ -627,6 +706,85 @@ pub struct Meta {
     /// holds it. The page's permalinks point at that artifact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_url: Option<String>,
+    /// For `stage`: the page compares the git index with the working tree,
+    /// and its verdicts choose what to stage instead of a review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<StageMeta>,
+}
+
+/// What a `stage` page was made from, so that applying its choices can
+/// refuse when the index or a file changed since.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageMeta {
+    /// The page shows the staged changes (from `HEAD` to the index), and
+    /// its verdicts choose what to unstage. Otherwise it shows the
+    /// unstaged ones (from the index to the working tree), and they choose
+    /// what to stage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub staged: bool,
+    /// The analyzed subdirectory of the repository, e.g. `crates/foo/`;
+    /// empty for the whole repository. File paths are relative to it.
+    pub prefix: String,
+    /// The git tree of the index. The page keeps its choices per index,
+    /// so that once they are applied, the next page starts afresh.
+    pub index_tree: String,
+    /// The git blob ids of each changed file, on the page's base side and
+    /// head side (empty for a side without the file).
+    pub files: BTreeMap<String, StageBlobs>,
+    /// The file name of the other page (the staged changes' for the
+    /// unstaged ones, and the other way round), written next to this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+}
+
+/// A file's git blob ids on both sides of a `stage` page: the index and
+/// the working tree, or for staged changes `HEAD` and the index.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageBlobs {
+    pub base: String,
+    pub head: String,
+}
+
+/// What to stage (or unstage), as a `stage` page's command passes it to
+/// `stage --apply`.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageRequest {
+    /// [`Meta::project`] of the page, to refuse another repository.
+    pub project: String,
+    pub prefix: String,
+    /// Unstage these changes of the staged ones (see [`StageMeta::staged`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstage: bool,
+    pub files: Vec<StageFile>,
+}
+
+/// One file of a [`StageRequest`]. Line numbers are 1-based, on the
+/// page's base side (`old`) and head side (`new`).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageFile {
+    /// Relative to the request's `prefix`.
+    pub path: String,
+    /// The blob ids the page showed (see [`StageBlobs`]).
+    pub base: String,
+    pub head: String,
+    /// Stage the file as it is in the working tree (also its removal), or
+    /// unstage it whole, back to `HEAD`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// Otherwise: the removed and added lines to stage (or unstage).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new: Vec<u32>,
+    /// For each of `new`: the line of the base side that it comes after
+    /// where the page shows it (0: before the first). `None` (or a missing
+    /// entry) leaves it to a line diff.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Option<u32>>,
+    /// For each of `old`: the line of the head side that it comes after,
+    /// for unstaging, which puts removed lines back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_old: Vec<Option<u32>>,
 }
 
 /// A library crate's version on both sides.
@@ -909,6 +1067,11 @@ pub struct External {
     /// Its documentation on docs.rs or doc.rust-lang.org.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// For an item of the checkout outside the analyzed directory (another
+    /// crate of the repository): its file, relative to the repository's
+    /// top, and line, e.g. `crates/util/src/lib.rs:12`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// A file the PR adds, removes or changes.
@@ -948,6 +1111,15 @@ pub struct ChangedFile {
     pub added_lines: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_lines: Vec<u32>,
+    /// For an analyzed file on a `stage` page: changed imports that
+    /// changed items depend on. They are staged with those items, and
+    /// `hunks` leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<ImportChange>,
+    /// Unchanged lines between `hunks` that the page can show in place
+    /// (see [`Gap`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<Gap>,
     /// The file was too large to diff line by line.
     #[serde(default)]
     pub too_large: bool,

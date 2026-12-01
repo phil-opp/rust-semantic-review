@@ -78,11 +78,32 @@ pub struct Checkout {
     /// The git tree of the head, for PRs: an analysis of it can be reused
     /// for any commit with the same tree (see [`crate::reuse`]).
     pub head_tree: Option<String>,
+    /// For `stage`: what the page compares (see [`model::StageMeta`]).
+    pub stage: Option<model::StageMeta>,
+    /// For `stage`: the staged changes, for a second page.
+    pub staged: Option<Staged>,
     // Keeps temporary directories alive for as long as the checkout is used.
-    _temp: Option<tempfile::TempDir>,
+    pub(crate) _temp: Option<tempfile::TempDir>,
 }
 
 impl Checkout {
+    /// The analyzed subdirectory of the repository (`git` and `stage`
+    /// from a subdirectory), e.g. `crates/foo/`; empty for all of it.
+    pub fn prefix(&self) -> &str {
+        match (&self.git, &self.stage) {
+            (Some(g), _) => &g.prefix,
+            (None, Some(s)) => &s.prefix,
+            _ => "",
+        }
+    }
+
+    /// The whole checkout that an analyzed directory (`dir`) is in: the
+    /// directory itself, unless a subdirectory is analyzed.
+    pub fn tree_of<'a>(&self, dir: &'a Path) -> &'a Path {
+        let depth = self.prefix().split('/').filter(|c| !c.is_empty()).count();
+        dir.ancestors().nth(depth).unwrap_or(dir)
+    }
+
     /// Copies two directories, so that tools run on them (`cargo metadata`
     /// writes a `Cargo.lock`) never touch the originals.
     pub fn from_dirs(base: &Path, head: &Path, trust: Trust) -> Result<Self> {
@@ -118,6 +139,8 @@ impl Checkout {
             git: None,
             since: None,
             head_tree: None,
+            stage: None,
+            staged: None,
             _temp: Some(temp),
         })
     }
@@ -211,6 +234,8 @@ impl Checkout {
             }),
             since: None,
             head_tree: None,
+            stage: None,
+            staged: None,
             _temp: Some(temp),
         })
     }
@@ -387,9 +412,21 @@ impl Checkout {
             }),
             since,
             head_tree: Some(head_tree),
+            stage: None,
+            staged: None,
             _temp: Some(temp),
         })
     }
+}
+
+/// The staged changes of a `stage` checkout: from `HEAD` to the index,
+/// which is the checkout's base.
+pub struct Staged {
+    /// `HEAD`'s files.
+    pub dir: PathBuf,
+    pub files: Vec<model::ChangedFile>,
+    pub stage: model::StageMeta,
+    pub title: String,
 }
 
 /// What changed in a pull request since an earlier commit of it, such as
@@ -467,15 +504,10 @@ fn since_checkout(
                 .next()
                 .unwrap_or_default()
                 .to_string(),
-            // Conflicts. Whether the PR changed is then judged by its
-            // commits: any that is no merge and not on the base branch.
+            // Conflicts: each conflicted file is taken from the PR's merge
+            // that resolved it. The merge's other edits still show, also
+            // when the PR has no commit of its own since `prev`.
             Some(1) => {
-                let range = format!("{prev}..{head}");
-                let not_base = format!("^{branch}");
-                let own = git_output(git_dir, &["rev-list", "--no-merges", &range, &not_base])?;
-                if own.is_empty() {
-                    return Ok(None);
-                }
                 // The tree, then the conflicted files.
                 let text = String::from_utf8_lossy(&out.stdout);
                 let mut lines = text.lines();
@@ -908,7 +940,7 @@ pub fn git_output(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// A project key from its parts (see [`model::Meta::project`]).
-fn project_key(parts: &[&str]) -> String {
+pub(crate) fn project_key(parts: &[&str]) -> String {
     format!("{:016x}", model::stable_hash(&parts.join("\n")))
 }
 
@@ -927,7 +959,7 @@ fn rev_parse(repo: &Path, rev: &str) -> Result<String> {
 /// directory. Those files are removed unless the project is trusted.
 /// Symlinks are always removed, so that no file outside the tree is read
 /// and embedded in the page. Only ever called on temporary copies.
-fn sanitize(dir: &Path, trust: Trust) -> Result<()> {
+pub(crate) fn sanitize(dir: &Path, trust: Trust) -> Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -1401,6 +1433,16 @@ mod tests {
         );
         write("a.txt", "a, changed by both\n");
         commit("merge main");
+        assert_eq!(since(&before), None);
+        // The merge also changes a file without a conflict: that edit is
+        // the PR's own, so it shows, although the PR has no other commit.
+        write("b.txt", "b, changed in the merge\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "--amend", "--no-edit"]);
+        let (paths, _) = since(&before).unwrap();
+        assert_eq!(paths, ["b.txt"]);
+        git(&["checkout", "-q", "HEAD~", "--", "b.txt"]);
+        git(&["commit", "-q", "--amend", "--no-edit"]);
         assert_eq!(since(&before), None);
         // With a commit of its own after that, the conflicted file is
         // compared from the merge, so only the new commit's file differs.

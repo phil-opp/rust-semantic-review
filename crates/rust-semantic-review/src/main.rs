@@ -20,6 +20,7 @@ mod semver;
 mod semver_checks;
 mod sigdiff;
 mod source;
+mod stage;
 #[cfg(test)]
 mod tests;
 mod unsafety;
@@ -125,6 +126,28 @@ enum Input {
     },
     /// Two directories with the old and new source tree.
     Dirs { base: PathBuf, head: PathBuf },
+    /// Choose what to stage (and unstage) in a local repository.
+    ///
+    /// The page shows what `git add` would stage: the changes from the
+    /// index to the working tree. Its verdicts choose what to stage, and
+    /// its command stages them with `stage --apply`. When something is
+    /// staged, a second page (`-staged` added to the name) shows the
+    /// changes from `HEAD` to the index, to choose what to unstage.
+    Stage {
+        /// The repository, or a subdirectory of it to analyze only that.
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        /// Leave out untracked files. By default the page has them (not
+        /// ignored ones), folded in a section of their own, as `git add -A`
+        /// would stage them.
+        #[arg(long)]
+        tracked_only: bool,
+        /// Stage (or unstage) what a page chose, from the JSON its command
+        /// passes (`-` for stdin), instead of making a page. Changes nothing if the
+        /// index or one of the files changed since the page was made.
+        #[arg(long, value_name = "FILE")]
+        apply: Option<PathBuf>,
+    },
 }
 
 const TEMPLATE: &str = include_str!("../../viewer/assets/explorer.html");
@@ -186,6 +209,18 @@ fn main() -> Result<()> {
         }
         Input::Git { repo, base, head } => source::Checkout::from_git(repo, base, head, trust)?,
         Input::Dirs { base, head } => source::Checkout::from_dirs(base, head, trust)?,
+        Input::Stage {
+            repo,
+            apply: Some(from),
+            ..
+        } => {
+            let summary = stage::apply(repo, &stage::read_request(from)?)?;
+            eprintln!("{summary}");
+            return Ok(());
+        }
+        Input::Stage {
+            repo, tracked_only, ..
+        } => stage::checkout(repo, !*tracked_only, trust)?,
     };
     // Build scripts and proc macros are built once, for all versions: the
     // registry dependencies are the same in each (only the workspace's own
@@ -211,8 +246,10 @@ fn main() -> Result<()> {
         target_dir,
         save_head,
         since_analysis,
+        #[cfg(feature = "semantic")]
+        loaded: Default::default(),
     };
-    let (mut output, since) = analyze_all(&checkout, &how);
+    let (mut output, mut since) = analyze_all(&checkout, &how);
     if cli.semver_checks {
         eprintln!("running cargo-semver-checks: build scripts and proc macros may run");
         // Base and head: the page of the changes since an earlier commit
@@ -231,7 +268,33 @@ fn main() -> Result<()> {
         }
     }
     output.meta.run_url = cli.run_url.clone();
+    // `stage`: the page of the staged changes goes next to the other one,
+    // and each links the other.
+    let staged_out = with_suffix(&cli.out, "-staged");
+    if checkout.staged.is_some()
+        && let (Some(stage), Some(staged)) = (output.meta.stage.as_mut(), since.as_mut())
+    {
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        stage.other = name(&staged_out);
+        if let Some(s) = staged.meta.stage.as_mut() {
+            s.other = name(&cli.out);
+        }
+    }
     write_outputs(&output, &cli.out, cli.json.as_deref())?;
+    if checkout.staged.is_some()
+        && let Some(staged) = &since
+    {
+        write_outputs(
+            staged,
+            &staged_out,
+            cli.json
+                .as_deref()
+                .map(|j| with_suffix(j, "-staged"))
+                .as_deref(),
+        )?;
+    } else if matches!(cli.input, Input::Stage { .. }) {
+        eprintln!("nothing is staged: no page of the staged changes");
+    }
     match (&checkout.since, since) {
         (Some(source::Since::Changes(s)), Some(mut since)) => {
             since.meta.run_url = cli.run_url.clone();
@@ -310,6 +373,10 @@ struct Settings<'a> {
     save_head: Option<&'a Path>,
     /// A saved analysis to use for the "since" side if it fits.
     since_analysis: Option<&'a Path>,
+    /// rust-analyzer's workspaces, loaded for one tree and reused for the
+    /// next.
+    #[cfg(feature = "semantic")]
+    loaded: std::cell::RefCell<semantic::Cache>,
 }
 
 impl Settings<'_> {
@@ -337,6 +404,8 @@ fn analyze_checkout(
         target_dir: None,
         save_head: None,
         since_analysis: None,
+        #[cfg(feature = "semantic")]
+        loaded: Default::default(),
     };
     analyze_all(checkout, &how).0
 }
@@ -348,8 +417,21 @@ fn analyze_all(
     checkout: &source::Checkout,
     how: &Settings,
 ) -> (model::Output, Option<model::Output>) {
-    let base = analyze_side(&checkout.base_dir, how, "base");
-    let head = analyze_side(&checkout.head_dir, how, "head");
+    // `stage`: the staged changes' tree, analyzed below unless there is a
+    // "since" page instead.
+    let staged_dir = checkout
+        .staged
+        .as_ref()
+        .filter(|_| checkout.since.is_none())
+        .map(|st| st.dir.as_path());
+    let mut trees = syntax_all(&[
+        Some(&checkout.base_dir),
+        Some(&checkout.head_dir),
+        staged_dir,
+    ]);
+    let mut tree = |i: usize| trees[i].take().expect("analyzed above");
+    let base = analyze_side(&checkout.base_dir, tree(0), checkout, how, "base");
+    let head = analyze_side(&checkout.head_dir, tree(1), checkout, how, "head");
     if let (Some(path), Some(tree)) = (how.save_head, &checkout.head_tree) {
         let start = std::time::Instant::now();
         match reuse::save(path, &how.key(tree, &checkout.head_dir), &head) {
@@ -372,6 +454,7 @@ fn analyze_all(
         commits: Vec::new(),
         versions: Default::default(),
         run_url: None,
+        stage: checkout.stage.clone(),
     };
     let since = match &checkout.since {
         Some(source::Since::Changes(s)) => {
@@ -425,10 +508,30 @@ fn analyze_all(
                     }
                 }
             });
-            Some(reused.unwrap_or_else(|| since_compare(analyze_side(&s.dir, how, "since"))))
+            Some(reused.unwrap_or_else(|| {
+                since_compare(analyze_side(&s.dir, syntax(&s.dir), checkout, how, "since"))
+            }))
         }
         _ => None,
     };
+    // `stage`: the staged changes, compared with the same analysis of the
+    // index.
+    let since = since.or_else(|| {
+        let st = checkout.staged.as_ref()?;
+        let commit = analyze_side(&st.dir, tree(2), checkout, how, "HEAD");
+        Some(compare(
+            (&st.dir, commit),
+            (&checkout.base_dir, base.clone()),
+            st.files.clone(),
+            model::Meta {
+                title: st.title.clone(),
+                head: "index".into(),
+                stage: Some(st.stage.clone()),
+                ..meta("HEAD", None)
+            },
+            None,
+        ))
+    });
     let output = compare(
         (&checkout.base_dir, base),
         (&checkout.head_dir, head),
@@ -465,24 +568,40 @@ fn compare(
         },
     );
     // Files the Rust analysis covers: one per module.
-    let analyzed: std::collections::BTreeSet<&str> = output
+    let analyzed: std::collections::BTreeSet<String> = output
         .items
         .values()
         .filter(|i| i.info.kind == model::Kind::Mod)
-        .map(|i| i.info.file.as_str())
+        .map(|i| i.info.file.clone())
         .collect();
     // The analysis has had Cargo download the dependencies' sources.
     let registry = lockfile::registry_sources();
+    let stage = output.meta.stage.is_some();
     for f in &mut files {
         lockfile::add_info(&mut f.lock, &registry);
-        f.analyzed = analyzed.contains(f.path.as_str());
+        f.analyzed = analyzed.contains(&f.path);
         if f.analyzed {
             let text = |dir: &Path| std::fs::read_to_string(dir.join(&f.path)).unwrap_or_default();
             let (old, new) = (text(base_dir), text(head_dir));
+            if stage {
+                attach_blank_lines(&mut output.items, &f.path, (&old, &new));
+                let (o, n) = item_lines(output.items.values(), &f.path);
+                f.hunks = files::hunks_apart(&old, &new, &o, &n);
+            }
             (f.added_lines, f.removed_lines) = files::changed_lines(&f.hunks);
             // The items show the other changes: keep only these.
-            (f.outside_items, f.hunks, f.parts) =
-                files::outside_items(f, output.items.values(), (&old, &new));
+            (f.outside_items, f.hunks, f.parts, f.imports) =
+                files::outside_items(f, output.items.values(), (&old, &new), stage);
+        }
+    }
+    // Pages without a pull request have no GitHub to show the rest of a
+    // file: they hold all of it that the diffs leave out.
+    let all_gaps = stage || output.meta.pr.is_none();
+    for f in &mut files {
+        if !f.hunks.is_empty()
+            && let Ok(new) = std::fs::read_to_string(head_dir.join(&f.path))
+        {
+            f.gaps = files::gaps(&f.hunks, &new, all_gaps);
         }
     }
     output.files = files;
@@ -495,12 +614,174 @@ fn compare(
     output
 }
 
-/// Analyzes one source tree. Returns the analysis and a note on how calls
-/// were resolved.
-fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis, String) {
+/// For `stage` pages: an added (or removed) blank line right after an
+/// item whose last line is added (removed) too, or right before an added
+/// item, becomes part of that item. It separates the item from the next
+/// one, so it is staged with it, rather than shown as a change of its own
+/// outside every item.
+fn attach_blank_lines(
+    items: &mut std::collections::BTreeMap<String, model::Item>,
+    path: &str,
+    (old, new): (&str, &str),
+) {
+    let (o, n) = item_lines(items.values(), path);
+    let hunks = files::hunks_apart(old, new, &o, &n);
+    let (added, removed) = files::changed_lines(&hunks);
+    let blank = |text: &str, line: u32| {
+        text.lines()
+            .nth((line as usize).wrapping_sub(1))
+            .is_some_and(|l| l.trim().is_empty())
+    };
+    for (side, lines, text, taken) in [('+', added, new, &n), ('-', removed, old, &o)] {
+        for line in lines {
+            let line = line as usize;
+            if taken.contains(&line) || !blank(text, line as u32) {
+                continue;
+            }
+            // The item's span on this side, and its first and last line's
+            // tags there.
+            let edges = |it: &model::Item| -> Option<(usize, usize, char, char)> {
+                let file = match side {
+                    '+' => &it.info.file,
+                    _ => it.old_file.as_ref().unwrap_or(&it.info.file),
+                };
+                let gone = if side == '+' {
+                    model::Status::Removed
+                } else {
+                    model::Status::Added
+                };
+                if it.info.kind == model::Kind::Mod || file != path || it.status == gone {
+                    return None;
+                }
+                let other = if side == '+' { '-' } else { '+' };
+                let own: Vec<char> = it
+                    .source
+                    .iter()
+                    .map(|l| l.0)
+                    .filter(|&t| t != other && t != '@')
+                    .collect();
+                let start = match side {
+                    '+' => it.info.line,
+                    _ => it.old_line.unwrap_or(it.info.line),
+                };
+                Some((
+                    start,
+                    start + own.len().checked_sub(1)?,
+                    own[0],
+                    *own.last()?,
+                ))
+            };
+            // After an item that ends with a change on this side.
+            let after = items.values_mut().find(|it| {
+                edges(it).is_some_and(|(_, end, _, last)| end + 1 == line && last == side)
+            });
+            if let Some(it) = after {
+                append_line(it, side);
+                continue;
+            }
+            // Before an added (removed) item, whose lines nothing else counts.
+            let before = items.values_mut().find(|it| {
+                edges(it).is_some_and(|(start, ..)| start == line + 1)
+                    && it.status
+                        == if side == '+' {
+                            model::Status::Added
+                        } else {
+                            model::Status::Removed
+                        }
+                    && it.moved_lines.is_empty()
+                    && it.reformatted.is_empty()
+                    && it.retargeted.is_empty()
+                    && it.unsafe_code.is_empty()
+            });
+            if let Some(it) = before {
+                it.source.insert(0, model::SourceLine(side, String::new()));
+                it.info.line -= 1;
+            }
+        }
+    }
+}
+
+/// Adds a blank line to the end of an item's source, on one side.
+fn append_line(it: &mut model::Item, side: char) {
+    // After the last line of that side, before any of the other side's
+    // that follow it.
+    let other = if side == '+' { '-' } else { '+' };
+    let at = it
+        .source
+        .iter()
+        .rposition(|l| l.0 != other)
+        .map_or(0, |i| i + 1);
+    it.source.insert(at, model::SourceLine(side, String::new()));
+}
+
+/// The lines of a file that the items' diffs show as removed (in the base
+/// version) and as added (in the head version); all lines of a moved item,
+/// as it moves from one file to the other.
+fn item_lines<'a>(
+    items: impl Iterator<Item = &'a model::Item>,
+    path: &str,
+) -> (
+    std::collections::BTreeSet<usize>,
+    std::collections::BTreeSet<usize>,
+) {
+    let (mut old, mut new) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for it in items.filter(|i| i.info.kind != model::Kind::Mod) {
+        let old_file = it.old_file.as_deref().unwrap_or(&it.info.file);
+        let moved = old_file != it.info.file;
+        let (mut o, mut n) = (it.old_line.unwrap_or(it.info.line), it.info.line);
+        for l in &it.source {
+            let tag = if matches!(l.0, '+' | '-') { l.0 } else { ' ' };
+            if old_file == path && (tag == '-' || (moved && tag == ' ')) {
+                old.insert(o);
+            }
+            if it.info.file == path && (tag == '+' || (moved && tag == ' ')) {
+                new.insert(n);
+            }
+            o += usize::from(tag != '+');
+            n += usize::from(tag != '-');
+        }
+    }
+    (old, new)
+}
+
+/// The syntactic analysis of a source tree, and its crates.
+type Syntax = (Vec<source::CrateSrc>, analyze::Analysis);
+
+fn syntax(root: &Path) -> Syntax {
     let crates = source::find_crates(root);
+    let analysis = analyze::Analyzer::run(root, &crates);
+    (crates, analysis)
+}
+
+/// The syntactic analyses of the trees (`None` for `None`), each on a
+/// thread of its own.
+fn syntax_all(roots: &[Option<&Path>]) -> Vec<Option<Syntax>> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = roots
+            .iter()
+            .map(|root| root.map(|root| s.spawn(move || syntax(root))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+            .collect()
+    })
+}
+
+/// Completes the syntactic analysis of a source tree. Returns the analysis
+/// and a note on how calls were resolved.
+fn analyze_side(
+    root: &Path,
+    (crates, analysis): Syntax,
+    checkout: &source::Checkout,
+    how: &Settings,
+    label: &str,
+) -> (analyze::Analysis, String) {
     #[allow(unused_mut)]
-    let mut analysis = analyze::Analyzer::run(root, &crates);
+    let mut analysis = analysis;
     if !how.semantic {
         return (analysis, "syntax only".into());
     }
@@ -513,18 +794,36 @@ fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis,
             crates.iter().map(|c| c.manifest_dir.clone()).collect()
         };
         dirs.dedup();
-        match semantic::refine(root, &dirs, how.trust, how.target_dir, &mut analysis) {
+        let refined = semantic::refine(
+            root,
+            checkout.tree_of(root),
+            &dirs,
+            how.trust,
+            how.target_dir,
+            &mut how.loaded.borrow_mut(),
+            &mut analysis,
+        );
+        match refined {
             Ok(stats) => {
                 eprintln!(
                     "{label}: {} functions, {} call sites resolved, {} unresolved, {} external items described",
                     stats.functions, stats.resolved_sites, stats.unresolved_sites, stats.externals
                 );
                 eprintln!(
-                    "{label}: loaded in {:.0} s, calls resolved in {:.0} s ({} thread{}), public API and external items in {:.0} s",
+                    "{label}: {} in {:.0} s, calls resolved in {:.0} s ({} thread{}{}), public API and external items in {:.0} s",
+                    if stats.updated > 0 {
+                        "updated the previous tree's workspace"
+                    } else {
+                        "loaded"
+                    },
                     stats.load_secs,
                     stats.calls_secs,
                     stats.threads,
                     if stats.threads == 1 { "" } else { "s" },
+                    match stats.kept {
+                        0 => String::new(),
+                        n => format!(", {n} kept from the previous tree"),
+                    },
                     stats.rest_secs,
                 );
                 let mut note = match how.trust {
@@ -561,7 +860,7 @@ fn analyze_side(root: &Path, how: &Settings, label: &str) -> (analyze::Analysis,
     }
     #[cfg(not(feature = "semantic"))]
     {
-        let _ = (label, how);
+        let _ = (label, how, checkout);
         (analysis, "syntax only (built without rust-analyzer)".into())
     }
 }

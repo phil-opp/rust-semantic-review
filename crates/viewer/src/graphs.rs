@@ -1,4 +1,4 @@
-//! "Changed call graphs": the overview's summary of a PR as the call
+//! "Summary by call graph": the overview's summary of a PR as the call
 //! graphs it adds or changes, instead of the files it touches.
 //!
 //! A graph starts at a changed function that no other changed function
@@ -8,19 +8,28 @@
 //! Graphs that share a changed function are merged, so that every
 //! function is listed once. Types and constants don't merge graphs: they
 //! are shared vocabulary, and one widely used type would otherwise glue
-//! the whole PR together. Tests don't start graphs of their own either;
+//! the whole PR together. A type that several graphs use is listed once,
+//! on its own after the graphs, with the graphs that use it, rather than
+//! under each of them. Tests don't start graphs of their own either;
 //! they are listed under the graphs they reach.
 //!
 //! Only resolved calls are followed, so a function called only through a
-//! trait or from inside a macro starts a graph of its own.
+//! trait or from inside a macro starts a graph of its own. A trait impl's
+//! method that nothing calls by a resolved call (`fmt` of a `Display`
+//! impl, called by `format!`) is the exception: its graph joins the first
+//! graph that uses its type, after that graph's own functions, so that it
+//! is listed with the type rather than alone. That says only where the
+//! type is used, not that the graph calls the method.
 
-use crate::code::esc;
+use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
 use model::{Item, Kind, Status};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Rows of a graph shown before the rest is folded.
 const SHOWN_ROWS: usize = 12;
+/// Roots named in a graph's heading.
+const SHOWN_ROOTS: usize = 3;
 /// Entry points named on a graph's "Reached from" line.
 const SHOWN_ENTRIES: usize = 4;
 /// Deeper calls are indented like this depth, so that a long chain
@@ -39,6 +48,9 @@ pub struct Graph {
     pub rows: Vec<Row>,
     /// Changed types and constants that the functions use.
     pub types: Vec<String>,
+    /// Of `types`, those that other graphs use too. The overview lists
+    /// them once, apart from the graphs, rather than under each.
+    pub shared: Vec<String>,
     /// Test functions that reach the graph.
     pub tests: Vec<String>,
     /// Changed test helpers that those tests call.
@@ -53,6 +65,10 @@ pub struct Row {
     pub depth: usize,
     /// The unchanged item through which its caller in the graph calls it.
     pub via: Option<String>,
+    /// The type of the trait impl whose method this row is, for a row
+    /// that the graph lists because it uses that type, not because one of
+    /// its functions calls the method (see the module docs).
+    pub impl_of: Option<String>,
 }
 
 /// The changed call graphs of the PR, and the changes they don't cover.
@@ -62,10 +78,29 @@ pub struct Graphs {
     pub graphs: Vec<Graph>,
     /// Changed tests and test helpers not listed under a graph.
     pub tests: Vec<String>,
+    /// Changed types and constants that several graphs use, in reading
+    /// order.
+    pub shared: Vec<String>,
     /// Changed types and constants no graph uses.
     pub other: Vec<String>,
     /// Removed items outside tests.
     pub removed: Vec<String>,
+}
+
+impl Graph {
+    /// The types and constants that only this graph uses.
+    pub fn own_types(&self) -> impl Iterator<Item = &String> {
+        self.types.iter().filter(|t| !self.shared.contains(t))
+    }
+}
+
+impl Graphs {
+    /// The indices of the graphs that use shared type `id`.
+    pub fn users(&self, id: &str) -> Vec<usize> {
+        (0..self.graphs.len())
+            .filter(|&i| self.graphs[i].shared.iter().any(|t| t == id))
+            .collect()
+    }
 }
 
 fn is_test(it: &Item) -> bool {
@@ -83,6 +118,11 @@ fn listed(d: &Data, it: &Item) -> bool {
 /// A function that can be part of a graph.
 fn node(d: &Data, it: &Item) -> bool {
     listed(d, it) && it.status != Status::Removed && it.info.kind.is_callable() && !is_test(it)
+}
+
+/// A changed type or constant that a graph can list.
+fn is_type(d: &Data, it: &Item) -> bool {
+    listed(d, it) && !it.info.kind.is_callable() && !is_test(it) && it.status != Status::Removed
 }
 
 /// The items that call or use `id`, removed ones left out.
@@ -126,6 +166,37 @@ fn callees_in_order(d: &Data, it: &Item) -> Vec<String> {
         .chain(rest)
         .filter(|id| *id != it.info.id && d.item(id).is_some() && seen.insert(*id))
         .map(str::to_string)
+        .collect()
+}
+
+/// What item `it` names on its added lines, so that a graph lists what
+/// the diff shows first. Nothing for a new item, all of whose lines are
+/// added.
+fn called_on_changed_lines(it: &Item) -> HashSet<&str> {
+    if it.status != Status::Changed {
+        return HashSet::new();
+    }
+    // An item's source has no hunk header: its first line is the item's
+    // line in the new file.
+    let mut line = it.info.line;
+    let mut added = HashSet::new();
+    for l in &it.source {
+        match l.0 {
+            '-' => {}
+            '+' => {
+                added.insert(line);
+                line += 1;
+            }
+            _ => line += 1,
+        }
+    }
+    it.info
+        .source_refs
+        .iter()
+        .filter_map(|(pos, r)| {
+            let line: usize = pos.split_once(':')?.0.parse().ok()?;
+            added.contains(&line).then_some(r.id.as_deref()?)
+        })
         .collect()
 }
 
@@ -236,7 +307,7 @@ pub fn graphs(d: &Data) -> Graphs {
         .collect();
     graphs.sort_by_key(|g| std::cmp::Reverse(g.rows.len()));
 
-    // Types and constants, under every graph that uses them.
+    // Types and constants, of every graph that uses them.
     let mut used = HashSet::new();
     for g in &mut graphs {
         let rows: Vec<&Item> = g.rows.iter().filter_map(|r| d.item(&r.id)).collect();
@@ -244,14 +315,48 @@ pub fn graphs(d: &Data) -> Graphs {
             .iter()
             .flat_map(|it| callees_in_order(d, it))
             .filter_map(|id| d.item(&id))
-            .filter(|t| listed(d, t) && !t.info.kind.is_callable() && !is_test(t))
-            .filter(|t| t.status != Status::Removed)
+            .filter(|t| is_type(d, t))
             .collect();
         types.sort_by(|a, b| d.reading_order(a, b));
         types.dedup_by(|a, b| a.info.id == b.info.id);
-        g.types = types.iter().map(|t| t.info.id.clone()).collect();
+        // Each followed by the changed types it uses in turn (an alias's
+        // target, a field's type), so that `type Task = Shared<Inner>`
+        // brings `Inner` along, right after it.
+        fn add<'a>(d: &'a Data, t: &'a Item, seen: &mut HashSet<&'a str>, out: &mut Vec<String>) {
+            if !seen.insert(t.info.id.as_str()) {
+                return;
+            }
+            out.push(t.info.id.clone());
+            for u in callees_in_order(d, t) {
+                if let Some(u) = d.item(&u).filter(|u| is_type(d, u)) {
+                    add(d, u, seen, out);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        g.types.clear();
+        for t in types {
+            add(d, t, &mut seen, &mut g.types);
+        }
         used.extend(g.types.iter().cloned());
     }
+    join_trait_impls(d, &mut graphs);
+    // A type that several graphs use is listed once, on its own, rather
+    // than under each of them.
+    let mut users: HashMap<String, usize> = HashMap::new();
+    for t in graphs.iter().flat_map(|g| &g.types) {
+        *users.entry(t.clone()).or_default() += 1;
+    }
+    for g in &mut graphs {
+        g.shared = g.types.iter().filter(|t| users[*t] > 1).cloned().collect();
+    }
+    let mut shared: Vec<&Item> = users
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .filter_map(|(t, _)| d.item(t))
+        .collect();
+    shared.sort_by(|a, b| d.reading_order(a, b));
+    let shared: Vec<String> = shared.iter().map(|t| t.info.id.clone()).collect();
 
     // Tests, under every graph they reach.
     let mut tests: Vec<&Item> = d.items().filter(|it| it.info.test).collect();
@@ -308,6 +413,7 @@ pub fn graphs(d: &Data) -> Graphs {
     rest.sort_by(|a, b| d.reading_order(a, b));
     let mut out = Graphs {
         graphs,
+        shared,
         ..Default::default()
     };
     for it in rest {
@@ -323,6 +429,68 @@ pub fn graphs(d: &Data) -> Graphs {
         }
     }
     out
+}
+
+/// The type of trait impl method `id` that no resolved call reaches,
+/// apart from tests: `fmt` of `impl Display for Token` gives `Token`.
+fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
+    let it = d.item(id)?;
+    it.info.trait_ref.as_ref()?;
+    let ty = d.item(it.info.self_ty.as_deref()?)?;
+    let called = callers_of(d, id)
+        .iter()
+        .any(|c| d.item(c).is_some_and(|c| !is_test(c)));
+    (!called).then_some(ty.info.id.as_str())
+}
+
+/// Moves each graph whose roots are all uncalled trait impl methods (see
+/// the module docs) into the first other graph that uses the type of its
+/// first root.
+fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
+    let impl_of: Vec<Option<String>> = graphs
+        .iter()
+        .map(|g| {
+            let tys: Vec<&str> = g
+                .roots
+                .iter()
+                .map_while(|r| uncalled_impl_of(d, r))
+                .collect();
+            (tys.len() == g.roots.len())
+                .then(|| tys.first().map(|t| t.to_string()))
+                .flatten()
+        })
+        .collect();
+    let mut joined = vec![false; graphs.len()];
+    for i in 0..graphs.len() {
+        let Some(ty) = &impl_of[i] else { continue };
+        // Into a graph of other functions, not into one that is moved
+        // itself.
+        let Some(to) =
+            (0..graphs.len()).find(|&j| impl_of[j].is_none() && graphs[j].types.contains(ty))
+        else {
+            continue;
+        };
+        let from = std::mem::take(&mut graphs[i]);
+        joined[i] = true;
+        let roots: HashSet<&String> = from.roots.iter().collect();
+        let g = &mut graphs[to];
+        for mut row in from.rows {
+            if roots.contains(&row.id) {
+                row.impl_of = d.item(&row.id).and_then(|it| it.info.self_ty.clone());
+            }
+            g.rows.push(row);
+        }
+        for t in from.types {
+            if !g.types.contains(&t) {
+                g.types.push(t);
+            }
+        }
+    }
+    let mut i = 0;
+    graphs.retain(|_| {
+        i += 1;
+        !joined[i - 1]
+    });
 }
 
 /// A graph's rows: depth first from each root, in call order, each
@@ -344,17 +512,27 @@ fn build(d: &Data, roots: &[&str], kids: &HashMap<&str, BTreeMap<&str, Option<&s
             id: id.to_string(),
             depth,
             via: via.map(str::to_string),
+            impl_of: None,
         });
         let Some(next) = kids.get(id) else { return };
         let Some(it) = d.item(id) else { return };
-        // In the order the function calls them (or the item in between).
+        // Those it calls on its changed lines first, as its diff shows
+        // them, then the rest; each in the order the function calls them
+        // (or the item in between).
         let order: HashMap<String, usize> = callees_in_order(d, it)
             .into_iter()
             .enumerate()
             .map(|(i, c)| (c, i))
             .collect();
+        let new = called_on_changed_lines(it);
         let mut next: Vec<(&str, Option<&str>)> = next.iter().map(|(k, v)| (*k, *v)).collect();
-        next.sort_by_key(|(k, via)| order.get(via.unwrap_or(k)).copied().unwrap_or(usize::MAX));
+        next.sort_by_key(|(k, via)| {
+            let c = via.unwrap_or(k);
+            (
+                !new.contains(c),
+                order.get(c).copied().unwrap_or(usize::MAX),
+            )
+        });
         for (k, v) in next {
             visit(d, kids, k, depth + 1, v, seen, rows);
         }
@@ -435,6 +613,51 @@ fn item_link(d: &Data, id: &str) -> String {
     )
 }
 
+/// " in `m`", to follow the name of an item of module `m`. Nothing for
+/// the crate root, which every path starts from.
+pub fn in_module(d: &Data, m: &str) -> String {
+    if m.is_empty() || d.item(m).is_some_and(|it| d.is_root(it)) {
+        return String::new();
+    }
+    format!(
+        r#" <span class="cgi-mod"><span class="dim">in</span> <code>{}</code></span>"#,
+        esc_name(d.short_path(m))
+    )
+}
+
+/// The first roots of graph `g`, each written by `name` and followed by
+/// its `tags`, with their modules: once after all of them when they share
+/// it ("`a` · `b` in `m`"), else after each name ("`a` in `m` pub").
+pub fn roots_html(
+    d: &Data,
+    g: &Graph,
+    name: impl Fn(&str) -> String,
+    tags: impl Fn(&str) -> String,
+) -> String {
+    let shown = &g.roots[..g.roots.len().min(SHOWN_ROOTS)];
+    let module = |r: &str| d.item(r).map_or("", |it| it.info.module.as_str());
+    let sep = r#"<span class="dim"> · </span>"#;
+    let shared = shown
+        .first()
+        .map(|r| module(r))
+        .filter(|m| shown.len() > 1 && shown.iter().all(|r| module(r) == *m));
+    match shared {
+        Some(m) => {
+            shown
+                .iter()
+                .map(|r| name(r) + &tags(r))
+                .collect::<Vec<_>>()
+                .join(sep)
+                + &in_module(d, m)
+        }
+        None => shown
+            .iter()
+            .map(|r| name(r) + &in_module(d, module(r)) + &tags(r))
+            .collect::<Vec<_>>()
+            .join(sep),
+    }
+}
+
 /// A link to an item that is context, not a change.
 fn plain_link(d: &Data, id: &str, title: &str) -> String {
     let kind = d.item(id).map_or("fn", |it| it.info.kind.css());
@@ -443,7 +666,7 @@ fn plain_link(d: &Data, id: &str, title: &str) -> String {
         esc(id),
         esc(title),
         crate::nav::item_href(id),
-        esc(&d.display_name_of(id))
+        esc_name(&d.display_name_of(id))
     )
 }
 
@@ -523,9 +746,11 @@ fn changed_links(d: &Data, ids: &[String]) -> Vec<String> {
 /// The graph's public roots, and where its other roots are reached
 /// from: "`start` via `load`".
 fn entries_html(d: &Data, g: &Graph) -> String {
+    // The roots in the heading are marked there.
     let public: Vec<String> = g
         .roots
         .iter()
+        .skip(SHOWN_ROOTS)
         .filter(|r| d.item(r).is_some_and(|it| d.in_public_api(it)))
         .map(|r| plain_link(d, r, "Public item"))
         .collect();
@@ -550,7 +775,11 @@ fn entries_html(d: &Data, g: &Graph) -> String {
             s
         })
         .collect();
-    let reached = if reached.is_empty() && public.is_empty() {
+    let any_public = g
+        .roots
+        .iter()
+        .any(|r| d.item(r).is_some_and(|it| d.in_public_api(it)));
+    let reached = if reached.is_empty() && !any_public {
         r#"<span class="dim">No resolved caller: called through a trait, from a macro, or not at all</span>"#
             .to_string()
     } else {
@@ -559,31 +788,55 @@ fn entries_html(d: &Data, g: &Graph) -> String {
     fact("Public API", &public.join(", ")) + &fact("Reached from", &reached)
 }
 
-/// One graph as an overview entry. Repeated at the start of the graph's
-/// section of changed items (`in_section`), without its heading and
-/// buttons, which the section's heading has.
-pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
+/// One graph as an overview entry. A graph of a single function has
+/// that function as its heading, without the count and the "Calls" list,
+/// which would only repeat it. Repeated at the start of the graph's
+/// section of changed items (`in_section`), as its structure only.
+pub fn graph_html(d: &Data, i: usize, n: usize, g: &Graph, in_section: bool) -> String {
+    let single = match (g.rows.as_slice(), g.roots.as_slice()) {
+        ([row], [root]) if row.id == *root => d.item(root),
+        _ => None,
+    };
     let new = g
         .rows
         .iter()
         .filter(|r| d.item(&r.id).is_some_and(|it| it.status == Status::Added))
         .count();
     let count = match (g.rows.len(), new) {
+        _ if single.is_some() => String::new(),
         (1, 1) => "new function".to_string(),
         (1, _) => "1 function changed".to_string(),
         (n, 0) => format!("{n} functions changed"),
         (n, k) if k == n => format!("{n} new functions"),
         (n, k) => format!("{n} functions changed, {k} new"),
     };
-    let head: String = g
-        .roots
-        .iter()
-        .take(3)
-        .map(|r| format!("<code>{}</code>", esc(&d.display_name_of(r))))
-        .collect::<Vec<_>>()
-        .join(r#"<span class="dim"> · </span>"#);
+    let public = |r: &str| {
+        if d.item(r).is_some_and(|it| d.in_public_api(it)) {
+            r#" <span class="vis pub" title="Public API: other crates can call it">pub</span>"#
+        } else {
+            ""
+        }
+    };
+    let head = match single {
+        Some(it) => format!(
+            "{}{}{} {} {}",
+            item_link(d, &it.info.id),
+            in_module(d, &it.info.module),
+            public(&it.info.id),
+            badge(it),
+            api_tag(d, it)
+        )
+        .trim_end()
+        .to_string(),
+        None => roots_html(
+            d,
+            g,
+            |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
+            |r| public(r).to_string(),
+        ),
+    };
     let more_roots = match g.roots.len() {
-        n if n > 3 => format!(r#" <span class="dim">+{} more</span>"#, n - 3),
+        n if n > SHOWN_ROOTS => format!(r#" <span class="dim">+{} more</span>"#, n - SHOWN_ROOTS),
         _ => String::new(),
     };
     let row = |r: &Row| {
@@ -596,6 +849,13 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
                 plain_link(d, v, "Unchanged item in between")
             )
         });
+        let via = match &r.impl_of {
+            Some(ty) => format!(
+                r#" <span class="dim" title="Listed here because the graph uses {}, not because the graph calls it">· no resolved caller</span>"#,
+                esc(&d.display_name_of(ty))
+            ),
+            None => via,
+        };
         format!(
             r#"<li style="--depth:{}">{}{via} {} {}</li>"#,
             r.depth.min(MAX_INDENT),
@@ -604,21 +864,29 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
             api_tag(d, it),
         )
     };
-    let shown: String = g.rows.iter().take(SHOWN_ROWS).map(row).collect();
-    let folded = if g.rows.len() > SHOWN_ROWS {
-        let rest: String = g.rows.iter().skip(SHOWN_ROWS).map(row).collect();
-        format!(
-            r#"<details class="cg-fold"><summary>{} more</summary><ul class="cg-tree">{rest}</ul></details>"#,
-            g.rows.len() - SHOWN_ROWS
-        )
-    } else {
+    let calls = if single.is_some() {
         String::new()
+    } else {
+        let shown: String = g.rows.iter().take(SHOWN_ROWS).map(row).collect();
+        let folded = if g.rows.len() > SHOWN_ROWS {
+            let rest: String = g.rows.iter().skip(SHOWN_ROWS).map(row).collect();
+            format!(
+                r#"<details class="cg-fold"><summary>{} more</summary><ul class="cg-tree">{rest}</ul></details>"#,
+                g.rows.len() - SHOWN_ROWS
+            )
+        } else {
+            String::new()
+        };
+        fact(
+            "Calls",
+            &format!(r#"<ul class="cg-tree">{shown}</ul>{folded}"#),
+        )
     };
     let ids = g
         .rows
         .iter()
         .map(|r| r.id.as_str())
-        .chain(g.types.iter().map(String::as_str))
+        .chain(g.own_types().map(String::as_str))
         .chain(
             g.tests
                 .iter()
@@ -626,41 +894,55 @@ pub fn graph_html(d: &Data, i: usize, g: &Graph, in_section: bool) -> String {
                 .filter(|t| d.item(t).is_some_and(changed))
                 .map(String::as_str),
         );
-    let top = if in_section {
+    // "Graph 2 of 5", so that a graph's summary and its card of diffs
+    // can be matched up. The card's heading says it already.
+    let number = if in_section {
         String::new()
     } else {
-        format!(
-            r#" id="cgraph-{i}"><div class="ihead"><span class="cg-roots">{head}{more_roots}</span></div>
-        <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div"#,
-            crate::nav::href(&crate::nav::Route::Canvas(Some(
-                crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
-            ))),
-            if crate::narrow() {
-                "Show the root in the call view"
-            } else {
-                "Open the graph's functions on the canvas"
-            },
-            if crate::narrow() {
-                "Calls ▸"
-            } else {
-                "Canvas ▸"
-            },
-        )
+        format!("Graph {} of {n}", i + 1)
     };
+    let count = match (number.is_empty(), count.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!(r#"<span class="dim">{number}</span>"#),
+        (true, false) => format!(r#"<span class="dim">{count}</span>"#),
+        (false, false) => format!(r#"<span class="dim">{number} · {count}</span>"#),
+    };
+    if in_section {
+        // Under the section's heading, which names the graph: only its
+        // structure, since its types and tests follow as cards.
+        return format!(
+            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}<span class="rv-group">{}</span></div><div class="cg-facts">{}{calls}</div></div>"#,
+            crate::review::group_html(ids),
+            entries_html(d, g),
+        );
+    }
     format!(
-        r#"<div class="irow cgraph{}"{top}>
-        <div class="cg-sub"><span class="dim">{count}</span><span class="rv-group">{}</span></div>
-        <div class="cg-facts">{}{}{}{}</div></div>"#,
-        if in_section { " cg-again" } else { "" },
+        r#"<div class="irow cgraph" id="cgraph-{i}"><div class="ihead"><span class="cg-roots">{head}{more_roots}</span></div>
+        <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
+        <div class="cg-sub">{count}<span class="rv-group">{}</span></div>
+        <div class="cg-facts">{}{calls}{}{}</div></div>"#,
+        crate::nav::href(&crate::nav::Route::Canvas(Some(
+            crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
+        ))),
+        if crate::narrow() {
+            "Show the root in the call view"
+        } else {
+            "Open the graph's functions on the canvas"
+        },
+        if crate::narrow() {
+            "Calls ▸"
+        } else {
+            "Canvas ▸"
+        },
         crate::review::group_html(ids),
         entries_html(d, g),
         fact(
-            "Calls",
-            &format!(r#"<ul class="cg-tree">{shown}</ul>{folded}"#)
-        ),
-        fact(
             "Types and constants",
-            &bullets(changed_links(d, &g.types), usize::MAX, "")
+            &bullets(
+                changed_links(d, &g.own_types().cloned().collect::<Vec<_>>()),
+                usize::MAX,
+                ""
+            )
         ),
         fact("Tests", &tests_html(d, &g.tests, &g.helpers)),
     )
@@ -732,7 +1014,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         .graphs
         .iter()
         .enumerate()
-        .map(|(i, g)| graph_html(d, i, g, false))
+        .map(|(i, g)| graph_html(d, i, gs.graphs.len(), g, false))
         .collect();
     let extra = |label: &str, ids: &[String], what: &str| {
         if ids.is_empty() {
@@ -745,10 +1027,11 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         )
     };
     format!(
-        r#"<h2>Changed call graphs <span class="h-note">{note}</span> {}</h2>{graphs}{}{}{}"#,
+        r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{}{}{}{}"#,
         crate::pages::help_html(
-            "Each graph starts at a changed function that no other changed function calls, and lists the changed functions it reaches, in call order (indented by call depth). Graphs that share a function are merged. Only resolved calls are followed. Functions without a badge changed; new ones are marked. Test helpers are listed with the tests that call them."
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
         ),
+        shared_html(d, gs),
         extra("Other changed tests", &gs.tests, "reach no graph"),
         extra(
             "Other changed types and constants",
@@ -756,6 +1039,46 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             "used by no graph"
         ),
         extra("Removed", &gs.removed, ""),
+    )
+}
+
+/// The types and constants that several graphs use, each with the
+/// numbers of those graphs.
+fn shared_html(d: &Data, gs: &Graphs) -> String {
+    if gs.shared.is_empty() {
+        return String::new();
+    }
+    let rows: Vec<String> = changed_links(d, &gs.shared)
+        .into_iter()
+        .zip(&gs.shared)
+        .map(|(link, id)| format!("{link} {}", used_by_html(gs, id, "cgraph-summary")))
+        .collect();
+    format!(
+        r#"<div class="irow cgraph cg-extra" id="cgraph-shared"><div class="ihead"><span class="cg-title">Used by several graphs</span><span class="dim">changed types and constants</span></div><div class="cg-sub"><span class="rv-group">{}</span></div><div class="cg-facts">{}</div></div>"#,
+        crate::review::group_html(gs.shared.iter().map(String::as_str)),
+        bullets(rows, usize::MAX, "")
+    )
+}
+
+/// "used by graphs 1, 3": the graphs that use shared type `id`, each a
+/// link that goes to it by the `data-` attribute `attr` (to the graph's
+/// summary or its diffs).
+pub fn used_by_html(gs: &Graphs, id: &str, attr: &str) -> String {
+    let users = gs.users(id);
+    let links: Vec<String> = users
+        .iter()
+        // Not `.ref`, which is for items and would get an item's tooltip.
+        .map(|i| {
+            format!(
+                r#"<a class="cg-num" data-{attr}="{i}" title="Graph {0}">{0}</a>"#,
+                i + 1
+            )
+        })
+        .collect();
+    format!(
+        r#"<span class="cg-users"><span class="dim">used by graph{}</span> {}</span>"#,
+        if users.len() == 1 { "" } else { "s" },
+        links.join(", ")
     )
 }
 
@@ -840,6 +1163,45 @@ mod tests {
     }
 
     #[test]
+    fn calls_on_changed_lines_come_first() {
+        use Status::*;
+        // `run` calls `old` on an unchanged line and `new` on an added one,
+        // below it; `old` calls `deep`.
+        let mut run = f("c::run", Changed, &["c::old", "c::new"]);
+        for (pos, to) in [("11:4", "c::old"), ("13:4", "c::new")] {
+            run.1.info.source_refs.insert(
+                pos.into(),
+                model::Ref {
+                    id: Some(to.into()),
+                    path: to.into(),
+                    member: None,
+                },
+            );
+        }
+        // An item's source starts at its line, without a hunk header.
+        run.1.info.line = 10;
+        run.1.source = [
+            (' ', "fn run() {"),
+            (' ', "    old();"),
+            (' ', "    // keep"),
+            ('+', "    new();"),
+            (' ', "}"),
+        ]
+        .into_iter()
+        .map(|(t, l)| model::SourceLine(t, l.into()))
+        .collect();
+        let d = data(vec![
+            run,
+            f("c::old", Changed, &["c::deep"]),
+            f("c::deep", Changed, &[]),
+            f("c::new", Added, &[]),
+        ]);
+        let gs = graphs(&d);
+        let rows: Vec<&str> = gs.graphs[0].rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(rows, vec!["c::run", "c::new", "c::old", "c::deep"]);
+    }
+
+    #[test]
     fn graphs_start_at_the_topmost_changed_function() {
         use Status::*;
         let mut test = f("c::tests::t", Added, &["c::save"]);
@@ -911,7 +1273,44 @@ mod tests {
         );
         assert_eq!(gs.graphs[1].types, vec!["c::Ty"]);
         assert_eq!(gs.graphs[2].types, vec!["c::Ty"]);
+        // Used by two graphs: listed once, apart from them.
+        assert_eq!(gs.shared, vec!["c::Ty"]);
+        assert_eq!(gs.users("c::Ty"), vec![1, 2]);
+        assert_eq!(gs.graphs[1].own_types().count(), 0);
         assert_eq!(gs.other, vec!["c::Unused"]);
+    }
+
+    #[test]
+    fn types_bring_the_changed_types_they_use() {
+        use Status::*;
+        let mut d = data(vec![
+            f("c::load", Changed, &[]),
+            item("c::Task", Kind::TypeAlias, false, Changed, &[]),
+            item("c::Early", Kind::Struct, false, Changed, &[]),
+            item("c::Inner", Kind::TypeAlias, false, Added, &[]),
+            item("c::Leaf", Kind::Struct, false, Added, &[]),
+            item("c::Plain", Kind::Struct, false, Unchanged, &[]),
+        ]);
+        let mut uses = |from: &str, to: &[&str]| {
+            let it = d.out.items.get_mut(from).unwrap();
+            for t in to {
+                it.info.uses.insert(model::Use {
+                    to: t.to_string(),
+                    ctx: model::UseCtx::Signature,
+                });
+            }
+        };
+        uses("c::load", &["c::Task", "c::Early"]);
+        // A cycle, and an unchanged type that isn't listed.
+        uses("c::Task", &["c::Inner", "c::Plain"]);
+        uses("c::Inner", &["c::Leaf", "c::Task"]);
+        let d = data(d.out.items.clone().into_iter().collect());
+        let gs = graphs(&d);
+        assert_eq!(
+            gs.graphs[0].types,
+            vec!["c::Early", "c::Task", "c::Inner", "c::Leaf"]
+        );
+        assert!(gs.other.is_empty(), "{:?}", gs.other);
     }
 
     #[test]
@@ -928,6 +1327,74 @@ mod tests {
         assert_eq!(gs.graphs[0].tests, vec!["c::tests::t"]);
         assert_eq!(gs.graphs[0].helpers, vec!["c::tests::decode"]);
         assert_eq!(gs.tests, vec!["c::tests::lone_helper"]);
+    }
+
+    #[test]
+    fn uncalled_trait_impl_methods_join_the_first_graph_that_uses_their_type() {
+        use Status::*;
+        let method = |id: &str, ty: &str, calls: &[&str]| {
+            let (id, mut it) = item(id, Kind::Method, false, Changed, calls);
+            it.info.trait_ref = Some(model::Ref {
+                id: None,
+                path: "core::fmt::Display".into(),
+                member: None,
+            });
+            it.info.self_ty = Some(ty.into());
+            (id, it)
+        };
+        let mut d = data(vec![
+            f("c::a", Changed, &["c::a2"]),
+            f("c::a2", Changed, &[]),
+            f("c::b", Changed, &[]),
+            item("c::Ty", Kind::Struct, false, Changed, &[]),
+            method("c::Ty::<impl Display>::fmt", "c::Ty", &["c::render"]),
+            f("c::render", Changed, &[]),
+            // Called by a resolved call: a graph of its own as before.
+            method("c::Ty::<impl From<u8>>::from", "c::Ty", &[]),
+            f("c::make", Changed, &["c::Ty::<impl From<u8>>::from"]),
+            // Its type is used by no other graph.
+            item("c::Lone", Kind::Struct, false, Added, &[]),
+            method("c::Lone::<impl Display>::fmt", "c::Lone", &[]),
+        ]);
+        for id in ["c::a2", "c::b", "c::Ty::<impl Display>::fmt"] {
+            let it = d.out.items.get_mut(id).unwrap();
+            it.info.uses.insert(model::Use {
+                to: "c::Ty".into(),
+                ctx: model::UseCtx::Body,
+            });
+        }
+        let it = d.out.items.get_mut("c::Lone::<impl Display>::fmt").unwrap();
+        it.info.uses.insert(model::Use {
+            to: "c::Lone".into(),
+            ctx: model::UseCtx::Body,
+        });
+        let d = data(d.out.items.clone().into_iter().collect());
+        let gs = graphs(&d);
+        assert_eq!(
+            roots(&gs),
+            vec![
+                vec!["c::a"],
+                vec!["c::make"],
+                vec!["c::Lone::<impl Display>::fmt"],
+                vec!["c::b"],
+            ]
+        );
+        let rows: Vec<(&str, usize, Option<&str>)> = gs.graphs[0]
+            .rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.depth, r.impl_of.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("c::a", 0, None),
+                ("c::a2", 1, None),
+                ("c::Ty::<impl Display>::fmt", 0, Some("c::Ty")),
+                ("c::render", 1, None),
+            ]
+        );
+        assert_eq!(gs.graphs[0].types, vec!["c::Ty"]);
+        assert_eq!(gs.graphs[2].types, vec!["c::Lone"]);
     }
 
     #[test]

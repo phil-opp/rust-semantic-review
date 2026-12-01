@@ -1,6 +1,6 @@
 //! The embedded analysis plus derived indexes and privacy rules.
 
-use crate::code::{Seg, esc, marked_html};
+use crate::code::{Seg, esc, esc_name, marked_html};
 use model::{ApiLevel, External, Item, ItemInfo, Kind, Output, Status, UseCtx};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -33,6 +33,29 @@ pub struct Data {
 /// `m` is `s` or nested inside it.
 pub fn within(m: &str, s: &str) -> bool {
     m == s || (m.len() > s.len() + 2 && m.starts_with(s) && m[s.len()..].starts_with("::"))
+}
+
+/// Where an item outside the analyzed crates is defined in the
+/// repository (`path:line`): a link to it on GitHub on a pull request's
+/// page, else the path.
+pub fn location_html(d: &Data, location: &str) -> String {
+    let (path, line) = match location.rsplit_once(':') {
+        Some((p, l)) => (p, l.parse::<usize>().ok()),
+        None => (location, None),
+    };
+    match &d.out.meta.pr {
+        Some(pr) => format!(
+            r#"<a href="{}" target="_blank" rel="noopener">Defined in <code>{}</code> ↗</a>"#,
+            esc(&crate::post::blob_url(
+                pr,
+                path,
+                "RIGHT",
+                line.map(|l| (l, l))
+            )),
+            esc(location)
+        ),
+        None => format!("Defined in <code>{}</code>.", esc(location)),
+    }
 }
 
 impl Data {
@@ -345,6 +368,52 @@ impl Data {
         marked_html(segs)
     }
 
+    /// On a `stage` page: the changes to imports that the item depends on,
+    /// which are staged with it: how many, and their diffs under one
+    /// heading, per file. Shown inside the item's source, which they fold
+    /// with.
+    pub fn imports_html(&self, it: &Item) -> (usize, String) {
+        let mut count = 0;
+        let mut html = String::new();
+        for f in &self.out.files {
+            let mine: Vec<&model::ImportChange> = f
+                .imports
+                .iter()
+                .filter(|imp| imp.items.contains(&it.info.id))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            count += mine.len();
+            let mut others: Vec<&String> = mine
+                .iter()
+                .flat_map(|imp| &imp.items)
+                .filter(|o| **o != it.info.id)
+                .collect();
+            others.sort();
+            others.dedup();
+            let also = if others.is_empty() {
+                String::new()
+            } else {
+                let names: Vec<String> = others
+                    .iter()
+                    .map(|o| format!("<code>{}</code>", esc_name(&self.display_name_of(o))))
+                    .collect();
+                format!(" (also with {})", names.join(", "))
+            };
+            let lines: Vec<model::SourceLine> = mine
+                .iter()
+                .flat_map(|imp| imp.lines.iter().cloned())
+                .collect();
+            html.push_str(&format!(
+                r#"<div class="src-imports"><div class="export">Imports staged with it{also} · <span class="dim">{}</span></div>{}</div>"#,
+                esc(&f.path),
+                crate::files::diff_html(self, &lines, "rust", &Default::default())
+            ));
+        }
+        (count, html)
+    }
+
     /// What is known about an item outside the analyzed crates.
     pub fn external(&self, id: &str) -> Option<&External> {
         if self.out.items.contains_key(id) {
@@ -547,7 +616,7 @@ impl Data {
 
     /// A name's target by its path, linked when it is an item of the page.
     pub fn ref_link(&self, r: &model::Ref) -> String {
-        let path = esc(self.short_path(&r.path));
+        let path = esc_name(self.short_path(&r.path));
         match r.id.as_deref().and_then(|id| self.item(id)) {
             Some(o) => format!(
                 r#"<a class="ref" data-id="{}" data-kind="{}" data-path="{}"{}>{path}</a>"#,
@@ -560,7 +629,30 @@ impl Data {
         }
     }
 
+    /// An item's name as the views show it: `Parser::parse`, or for an
+    /// item of a trait impl its self type, name and trait, `Token::fmt
+    /// (Display)`, which reads like the call `Token::fmt` and still tells
+    /// the impls of one type apart. [`Self::qualified_name`] gives the
+    /// Rust form, `<Token as Display>::fmt`.
     pub fn display_name(&self, it: &Item) -> String {
+        match self.impl_member_name(it) {
+            Some((name, Some(tr))) => format!("{name} ({tr})"),
+            Some((name, None)) => name,
+            None => self.plain_name(it),
+        }
+    }
+
+    /// A trait impl item's name as a qualified path: `<Token as
+    /// Display>::fmt`. None for other items.
+    pub fn qualified_name(&self, it: &Item) -> Option<String> {
+        let (_, Some(tr)) = self.impl_member_name(it)? else {
+            return None;
+        };
+        let self_name = self.impl_self_name(it)?;
+        Some(format!("<{self_name} as {tr}>::{}", it.info.name))
+    }
+
+    fn plain_name(&self, it: &Item) -> String {
         let i = &it.info;
         if i.kind == Kind::Mod && self.is_root(it) {
             return root_name(&i.id);
@@ -569,26 +661,35 @@ impl Data {
             return i.name.clone();
         }
         if let Some(parent) = i.parent.as_deref().and_then(|p| self.item(p)) {
-            if parent.info.kind == Kind::Impl {
-                // The self type as written in the impl header, so that
-                // `impl<T> Log for Arc<T>` gives `<Arc<T> as Log>::log`.
-                let (trait_text, self_text) = impl_parts(&parent.info.sig);
-                let self_name = self_text.unwrap_or_else(|| {
-                    parent
-                        .info
-                        .self_ty
-                        .as_deref()
-                        .and_then(|t| self.item(t))
-                        .map_or("Self".to_string(), |t| t.info.name.clone())
-                });
-                return match trait_text {
-                    Some(tr) => format!("<{self_name} as {tr}>::{}", i.name),
-                    None => format!("{self_name}::{}", i.name),
-                };
-            }
             return format!("{}::{}", parent.info.name, i.name);
         }
         i.name.clone()
+    }
+
+    /// The self type of the impl that item `it` is a member of, as written
+    /// in the impl header, so that `impl<T> Log for Arc<T>` gives `Arc<T>`.
+    fn impl_self_name(&self, it: &Item) -> Option<String> {
+        let parent = self.item(it.info.parent.as_deref()?)?;
+        if parent.info.kind != Kind::Impl || matches!(it.info.kind, Kind::Mod | Kind::Impl) {
+            return None;
+        }
+        let (_, self_text) = impl_parts(&parent.info.sig);
+        Some(self_text.unwrap_or_else(|| {
+            parent
+                .info
+                .self_ty
+                .as_deref()
+                .and_then(|t| self.item(t))
+                .map_or("Self".to_string(), |t| t.info.name.clone())
+        }))
+    }
+
+    /// For a member of an impl: `Type::name` and the trait, if any.
+    fn impl_member_name(&self, it: &Item) -> Option<(String, Option<String>)> {
+        let self_name = self.impl_self_name(it)?;
+        let parent = self.item(it.info.parent.as_deref()?)?;
+        let (trait_text, _) = impl_parts(&parent.info.sig);
+        Some((format!("{self_name}::{}", it.info.name), trait_text))
     }
 
     pub fn display_name_of(&self, id: &str) -> String {
@@ -617,9 +718,9 @@ impl Data {
         if let Some(e) = self.external(&it.info.id) {
             return format!(
                 r#"<span class="title-name"><span class="dim">{}::</span><span class="k-{}">{}</span></span>"#,
-                esc(&e.module),
+                esc_name(&e.module),
                 it.info.kind.css(),
-                esc(&e.name)
+                esc_name(&e.name)
             );
         }
         let prefix = if with_module
@@ -628,15 +729,25 @@ impl Data {
         {
             format!(
                 r#"<span class="dim">{}::</span>"#,
-                esc(self.short_path(&it.info.module))
+                esc_name(self.short_path(&it.info.module))
             )
         } else {
             String::new()
         };
+        // The trait of a trait impl's item, dimmed after its name, with
+        // the qualified path as the tooltip.
+        let (name, tr, title) = match (self.impl_member_name(it), self.qualified_name(it)) {
+            (Some((name, Some(tr))), Some(q)) => (
+                name,
+                format!(r#" <span class="dim">({})</span>"#, esc_name(&tr)),
+                format!(r#" title="{}""#, esc(&q)),
+            ),
+            _ => (self.display_name(it), String::new(), String::new()),
+        };
         format!(
-            r#"<span class="title-name">{prefix}<span class="k-{}">{}</span></span>"#,
+            r#"<span class="title-name"{title}>{prefix}<span class="k-{}">{}</span>{tr}</span>"#,
             it.info.kind.css(),
-            esc(&self.display_name(it))
+            esc_name(&name)
         )
     }
 
@@ -680,7 +791,7 @@ impl Data {
                     s.push_str(&format!(
                         r#"<span class="st st-changed" title="{}">moved from {}</span>"#,
                         esc(from),
-                        esc(self.short_path(from_mod))
+                        esc_name(self.short_path(from_mod))
                     ));
                 }
                 s
@@ -763,6 +874,11 @@ impl Data {
     /// when there is nothing to add to the title.
     pub fn compared_html(&self) -> String {
         let meta = &self.out.meta;
+        // A `stage` page's title says what it compares, and the header
+        // switches between its two pages (see `stage_switch_html`).
+        if meta.stage.is_some() {
+            return String::new();
+        }
         let Some(pr) = &meta.pr else {
             if meta.title.contains(&meta.base) {
                 return String::new();
@@ -1201,10 +1317,10 @@ impl Data {
             let Some(m) = moved(side, i).filter(|m| m.start as usize == i) else {
                 return String::new();
             };
-            let dir = if side == '-' {
-                "moved to"
-            } else {
-                "moved from"
+            let dir = match side {
+                '-' => "moved to",
+                _ if m.extracted => "extracted from",
+                _ => "moved from",
             };
             let target = match self.item(&m.other) {
                 Some(o) if m.other != it.info.id => format!(
@@ -1213,7 +1329,7 @@ impl Data {
                     o.info.kind.css(),
                     esc(&o.info.id),
                     crate::nav::item_href(&o.info.id),
-                    esc(&self.display_name(o)),
+                    esc_name(&self.display_name(o)),
                     m.other_line
                 ),
                 _ => format!("line {}", m.other_line),
@@ -1657,12 +1773,20 @@ impl Data {
                     + usize::from(n.is_some_and(|b| moved('+', b).is_some()))
             })
             .sum::<usize>();
+        // A new type alias's lines are extracted from a signature rather
+        // than moved as they are.
+        let moved_word = if !it.moved_lines.is_empty() && it.moved_lines.iter().all(|m| m.extracted)
+        {
+            "extracted"
+        } else {
+            "moved"
+        };
         // Names that refer to other items with the same text.
         let retargeted = it.retargeted.len();
         let stats = format!(
             r#"<span class="d-add">+{added}</span> <span class="d-del">−{removed}</span>{}{}{}"#,
             if moved_count > 0 {
-                format!(r#" <span class="d-mv">({moved_count} moved)</span>"#)
+                format!(r#" <span class="d-mv">({moved_count} {moved_word})</span>"#)
             } else {
                 String::new()
             },
@@ -1696,7 +1820,7 @@ impl Data {
             }
             Status::Added | Status::Removed => {
                 let moved = if moved_count > 0 {
-                    format!(r#", <span class="d-mv">{moved_count} moved</span>"#)
+                    format!(r#", <span class="d-mv">{moved_count} {moved_word}</span>"#)
                 } else {
                     String::new()
                 };
@@ -1706,14 +1830,17 @@ impl Data {
                     "Removed source"
                 };
                 let n = it.source.len();
-                ("", format!("{what} · {where_} · {n} lines{moved}"))
+                ("", format!("<b>{what}</b> · {where_} · {n} lines{moved}"))
             }
             _ if it.changes.cosmetic => (
                 "",
-                format!("Source {stats} (formatting, comments or imports only) · {where_}"),
+                format!("<b>Source</b> {stats} (formatting, comments or imports only) · {where_}"),
             ),
-            _ if added + removed > 0 => ("", format!("Source {stats} · {where_}")),
-            _ => ("", format!("Source · {where_} · {} lines", it.source.len())),
+            _ if added + removed > 0 => ("", format!("<b>Source</b> {stats} · {where_}")),
+            _ => (
+                "",
+                format!("<b>Source</b> · {where_} · {} lines", it.source.len()),
+            ),
         };
         // What each retargeted name referred to and does now, above the
         // code: the lines alone look unchanged.
@@ -1734,8 +1861,15 @@ impl Data {
                 )
             })
             .collect();
+        // On a `stage` page, the imports it brings along, in the same fold.
+        let (imports, imports_html) = self.imports_html(it);
+        let summary = match imports {
+            0 => summary,
+            1 => format!("{summary} · 1 import change"),
+            n => format!("{summary} · {n} import changes"),
+        };
         let html = format!(
-            r#"<details class="src {}" {} {}><summary>{summary}</summary>{retarget_notes}{code}</details>"#,
+            r#"<details class="src {}" {} {}><summary>{summary}</summary>{retarget_notes}{code}{imports_html}</details>"#,
             // The marker is drawn around it; this only colors the summary.
             class.replace("m-", "src-"),
             if card {
@@ -1766,7 +1900,16 @@ impl Data {
             };
             format!(
                 r#"<pre class="sig">{}</pre>{note}"#,
-                code_html(self, new, Links::Sig { refs, at, base: 0 })
+                code_html(
+                    self,
+                    new,
+                    Links::Sig {
+                        refs,
+                        at,
+                        base: 0,
+                        diff_of: None,
+                    }
+                )
             )
         };
         if !it.changes.signature {
@@ -1786,7 +1929,7 @@ impl Data {
                     .iter()
                     .any(|s| !matches!(s, model::DiffSpan::Same { .. })) =>
             {
-                crate::code::structured_diff_html(self, diff, refs, at)
+                crate::code::structured_diff_html(self, diff, refs, at, &it.info.id)
             }
             Some(_) if public_view && has_public => plain(
                 "Only private parts of the definition changed; expand the full definition below.",
@@ -1807,7 +1950,7 @@ impl Data {
                     } else {
                         format!(
                             r#"<div class="sig-block"><pre class="sig sig-diff">{}</pre></div>"#,
-                            sig_diff_html(self, old, new, refs, at)
+                            sig_diff_html(self, old, new, refs, at, &it.info.id)
                         )
                     }
                 }
@@ -1935,11 +2078,72 @@ pub fn changed(it: &Item) -> bool {
     it.status != Status::Unchanged && crate::commit_filter::item_in(&it.info.id)
 }
 
+/// The switch between the two pages of `rust-semantic-review stage`, in
+/// the header: the unstaged changes and the staged ones, the current one
+/// pressed. It switches the whole page, so it shows in every view. Empty
+/// on other pages.
+pub fn stage_switch_html(d: &Data) -> String {
+    let Some(stage) = &d.out.meta.stage else {
+        return String::new();
+    };
+    let button = |name: &str, here: bool| match (&stage.other, here) {
+        (_, true) => format!(r#"<button class="on" aria-pressed="true">{name}</button>"#),
+        (Some(file), false) => format!(
+            r#"<button data-stage-page="{}" title="Open the page of the {} changes, in the same view">{name}</button>"#,
+            esc(file),
+            name.to_lowercase()
+        ),
+        // Nothing is staged (or left to stage), so there is no such page.
+        (None, false) => format!(
+            r#"<button disabled title="{}: no page of them. Make the pages again with rust-semantic-review stage once there are.">{name} (none)</button>"#,
+            if stage.staged {
+                "Nothing is left to stage"
+            } else {
+                "Nothing is staged"
+            }
+        ),
+    };
+    format!(
+        r#"<div class="seg" role="group" aria-label="Changes">{}{}</div>"#,
+        button("Unstaged", !stage.staged),
+        button("Staged", stage.staged)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use model::PrMeta;
 
+    #[test]
+    fn stage_pages_switch_in_the_header() {
+        let mut out = data(PrMeta::default()).out;
+        out.meta.pr = None;
+        let mut stage = model::StageMeta {
+            other: Some("review-staged.html".into()),
+            ..Default::default()
+        };
+        out.meta.stage = Some(stage.clone());
+        let d = Data::new(out.clone());
+        assert_eq!(d.compared_html(), "");
+        let html = stage_switch_html(&d);
+        assert!(
+            html.contains(r#"<button class="on" aria-pressed="true">Unstaged</button>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"data-stage-page="review-staged.html""#),
+            "{html}"
+        );
+        // Nothing staged: no other page.
+        stage.other = None;
+        out.meta.stage = Some(stage);
+        let html = stage_switch_html(&Data::new(out.clone()));
+        assert!(html.contains("disabled"), "{html}");
+        assert!(html.contains("Staged (none)"), "{html}");
+        out.meta.stage = None;
+        assert_eq!(stage_switch_html(&Data::new(out)), "");
+    }
     fn data(pr: PrMeta) -> Data {
         Data::new(Output {
             meta: model::Meta {
@@ -2009,6 +2213,76 @@ mod tests {
             "{}",
             d.compared_html()
         );
+    }
+
+    #[test]
+    fn trait_impl_items_are_named_by_type_then_trait() {
+        let item = |id: &str, kind, name: &str, parent: Option<&str>, sig: &str| {
+            let info = ItemInfo {
+                id: id.to_string(),
+                kind,
+                name: name.to_string(),
+                parent: parent.map(str::to_string),
+                sig: sig.to_string(),
+                ..Default::default()
+            };
+            (
+                id.to_string(),
+                Item {
+                    info,
+                    ..Default::default()
+                },
+            )
+        };
+        let d = Data::new(Output {
+            meta: Default::default(),
+            crates: vec!["c".into()],
+            items: [
+                item("c::Key", Kind::Struct, "Key", None, "pub struct Key;"),
+                item(
+                    "c::Key::<impl From<Raw>>",
+                    Kind::Impl,
+                    "impl From<Raw> for Key",
+                    None,
+                    "impl From<Raw> for Key",
+                ),
+                item(
+                    "c::Key::<impl From<Raw>>::from",
+                    Kind::Method,
+                    "from",
+                    Some("c::Key::<impl From<Raw>>"),
+                    "fn from(raw: Raw) -> Self",
+                ),
+                item("c::Key::<impl>", Kind::Impl, "impl Key", None, "impl Key"),
+                item(
+                    "c::Key::<impl>::new",
+                    Kind::Method,
+                    "new",
+                    Some("c::Key::<impl>"),
+                    "fn new() -> Self",
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            files: Vec::new(),
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let from = d.item("c::Key::<impl From<Raw>>::from").unwrap();
+        assert_eq!(d.display_name(from), "Key::from (From<Raw>)");
+        assert_eq!(
+            d.qualified_name(from).as_deref(),
+            Some("<Key as From<Raw>>::from")
+        );
+        let html = d.title_html(from, false);
+        assert!(
+            html.contains(r#"title="&lt;Key as From&lt;Raw&gt;&gt;::from""#),
+            "{html}"
+        );
+        let new = d.item("c::Key::<impl>::new").unwrap();
+        assert_eq!(d.display_name(new), "Key::new");
+        assert_eq!(d.qualified_name(new), None);
     }
 
     #[test]

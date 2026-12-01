@@ -23,6 +23,7 @@ mod js;
 mod keys;
 mod line_notes;
 mod listing;
+mod logos;
 mod map;
 mod nav;
 mod outline;
@@ -32,13 +33,15 @@ mod review;
 mod route;
 mod settings;
 mod sha256;
+mod side_width;
 mod since;
 mod space;
+mod stage;
 mod threads;
 mod unsafety;
 mod yaml;
 
-use code::esc;
+use code::{esc, esc_name};
 use data::{Data, changed};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -180,9 +183,11 @@ pub fn start() {
     review::load(&app.d);
     let title = app.d.header_html();
     dom::set_html("pr-title", &title);
+    dom::set_html("stage-switch", &data::stage_switch_html(&app.d));
     dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
+    side_width::install();
     with_app(nav::start);
 }
 
@@ -326,7 +331,8 @@ fn install_listeners() {
     let doc: web_sys::EventTarget = dom::document().into();
     if let Some(overview) = dom::by_id("view-overview") {
         dom::listen_with(&overview, "scroll", false, true, |_| {
-            pages::sync_header_title()
+            pages::sync_header_title();
+            outline::sync_overview();
         });
     }
     // Not passive: clicks on cross links prevent the default navigation.
@@ -564,6 +570,7 @@ fn install_listeners() {
         let Some(el) = dom::target_element(&ev) else {
             return;
         };
+        files::on_details_toggle(&el);
         with_app(|app| canvas::on_details_toggle(app, &el));
     });
     if let Some(input) = dom::by_id("search") {
@@ -617,7 +624,7 @@ fn install_listeners() {
     dom::listen(&dom::window().into(), "resize", |_| {
         with_app(|app| match app.s.view {
             View::Canvas => canvas::draw_edges(app),
-            View::Space if app.s.space.mode == space::Mode::Map => map::draw_map_edges(app),
+            View::Space => map::draw_map_edges(app),
             _ => {}
         });
     });
@@ -710,9 +717,6 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
     if dom::closest(el, "#view-calls").is_some() && calls::on_click(app, el) {
         return;
     }
-    if dom::closest(el, "#view-space").is_some() && space::on_click(app, el) {
-        return;
-    }
     if let Some(a) = dom::closest(el, "a.ref[data-id]") {
         ev.prevent_default();
         let id = dom::data(&a, "id").unwrap_or_default();
@@ -746,6 +750,34 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
     }
     if let Some(b) = dom::closest(el, "[data-open]") {
         open_item(app, &dom::data(&b, "open").unwrap_or_default());
+        return;
+    }
+    // Focus mode: one section of the overview's diffs at a time.
+    if dom::closest(el, "[data-cgi-focus]").is_some() {
+        listing::toggle_focus();
+        return;
+    }
+    if let Some(b) = dom::closest(el, "[data-cgi-step]") {
+        let delta = dom::data(&b, "cgi-step")
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(0);
+        listing::step(delta);
+        return;
+    }
+    // The sidebar's call graphs on the overview: to a graph's diffs.
+    if let Some(b) = dom::closest(el, "[data-goto-cgi]") {
+        let i = dom::data(&b, "goto-cgi").unwrap_or_default();
+        if let Some(t) = dom::by_id(&format!("cgitems-{i}")) {
+            reveal(&t);
+        }
+        return;
+    }
+    // A reviewed call graph's card of diffs, folded to its heading.
+    if let Some(b) = dom::closest(el, "[data-cgi-toggle]") {
+        if let Some(sec) = dom::closest(&b, ".cgi") {
+            let open = !sec.class_list().contains("cgi-open");
+            dom::toggle_class(&sec, "cgi-open", open);
+        }
         return;
     }
     // The overview's call graphs: from a graph's summary to its items and
@@ -784,6 +816,27 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         match row_on_page(&f, &id) {
             Some(row) => jump_to_row(app, id, &row),
             None => show_on_module_page(app, &id),
+        }
+        return;
+    }
+    if let Some(b) = dom::closest(el, "[data-stage-page]") {
+        // The other page of `stage`, in the same view (not at the same
+        // item or file, which it may not have).
+        let file = dom::data(&b, "stage-page").unwrap_or_default();
+        let hash = dom::window().location().hash().unwrap_or_default();
+        let view: String = hash.split('/').take(2).collect::<Vec<_>>().join("/");
+        let _ = dom::window().location().set_href(&format!("{file}{view}"));
+        return;
+    }
+    if let Some(b) = dom::closest(el, "[data-loose-show]") {
+        // An untracked file's diff, made when first shown.
+        if let Some(det) = dom::closest(&b, ".ientry.loose")
+            .and_then(|row| row.query_selector(".loose-body").ok().flatten())
+            .and_then(|d| d.dyn_into::<web_sys::HtmlDetailsElement>().ok())
+        {
+            files::on_details_toggle(&det);
+            det.set_open(!det.open());
+            dom::toggle_class(&b, "on", det.open());
         }
         return;
     }
@@ -898,8 +951,9 @@ fn on_review_click(app: &mut App, el: &Element) -> bool {
             && let Some(act) =
                 dom::data(&btn, "rv-act").and_then(|a| review::Verdict::from_name(&a))
         {
-            if act == review::Verdict::Approve {
-                // Keeps a comment written earlier.
+            if act == review::Verdict::Approve || review::staging() {
+                // Keeps a comment written earlier. Skipping on a `stage`
+                // page needs none.
                 let text = review::note(&id).text;
                 let all = dom::data(&btn, "rv-all").is_some();
                 save_verdict(app, &id, act, text, all);
@@ -946,6 +1000,15 @@ fn on_review_click(app: &mut App, el: &Element) -> bool {
     }
     if let Some(b) = dom::closest(el, "[data-rv-out]") {
         finish_output(app, &dom::data(&b, "rv-out").unwrap_or_default());
+        return true;
+    }
+    if dom::closest(el, "#rv-finish").is_some() && review::staging() {
+        let title = if review::unstaging() {
+            "Unstage your choices"
+        } else {
+            "Stage your choices"
+        };
+        open_modal(title, &stage::dialog_html(&app.d));
         return true;
     }
     if dom::closest(el, "#rv-finish").is_some() {
@@ -1125,7 +1188,7 @@ fn stay(app: &mut App, unit: &str) {
 /// review order adds a card or opens its call graph on a new canvas.
 fn next_steps_html(app: &App, unit: &str) -> String {
     let d = &app.d;
-    let name = |id: &str| esc(&d.display_name_of(id));
+    let name = |id: &str| esc_name(&d.display_name_of(id));
     // The way back first, so that its ◂ points away from the way on.
     let back = graphs::graph_of(d, unit).map_or(String::new(), |i| {
         format!(
@@ -1310,6 +1373,7 @@ fn finish_output(app: &App, what: &str) {
         .as_ref()
         .map_or("", |p| p.head_commit.as_str());
     let (text, label) = match what {
+        "stage" => (stage::command(&app.d), "The command"),
         "md" => (
             post::review_markdown(&comments, &own, event),
             "The review as Markdown",
@@ -1416,7 +1480,7 @@ fn show_since_review(app: &App, id: &str) {
         None => app
             .d
             .item(id)
-            .map(|it| format!("<code>{}</code>", esc(&app.d.display_name(it))))
+            .map(|it| format!("<code>{}</code>", esc_name(&app.d.display_name(it))))
             .unwrap_or_default(),
     };
     open_modal(
@@ -1657,7 +1721,9 @@ fn mark_current_later() {
 /// Scrolls the row of a review control into view and highlights it.
 fn reveal(control: &Element) {
     open_groups_around(control);
+    listing::focus_around(control);
     let row = keys::row_of(control);
+    clear_stuck_headers(&row);
     let opts = web_sys::ScrollIntoViewOptions::new();
     opts.set_block(web_sys::ScrollLogicalPosition::Start);
     if dom::closest(&row, "#view-overview").is_some() {
@@ -1686,6 +1752,49 @@ fn reveal(control: &Element) {
     });
 }
 
+/// Makes a scroll to `row` stop below the headers that stick to the top
+/// of the page around it, such as a call graph's heading and the name and
+/// buttons of the item or file it is in. Else a change of an item, which
+/// the keys go to one after another, would end up under them.
+fn clear_stuck_headers(row: &Element) {
+    let win = dom::window();
+    let mut cover = 0.0f64;
+    let mut up = row.parent_element();
+    while let Some(a) = up {
+        let mut next = a.first_element_child();
+        while let Some(k) = next {
+            next = k.next_element_sibling();
+            // Headers come before what they head.
+            if k.contains(Some(row)) {
+                break;
+            }
+            let Ok(Some(style)) = win.get_computed_style(&k) else {
+                continue;
+            };
+            let sticky = style.get_property_value("position").ok().as_deref() == Some("sticky");
+            let at_top = style.get_property_value("top").ok().as_deref() != Some("auto");
+            if sticky && at_top {
+                cover = cover.max(k.get_bounding_client_rect().height());
+            }
+        }
+        if a.class_list().contains("page") {
+            break;
+        }
+        up = a.parent_element();
+    }
+    if let Some(row) = row.dyn_ref::<web_sys::HtmlElement>() {
+        // The headers stick at the top of the page's padding, which
+        // scrolling into view leaves out.
+        let margin = if cover > 0.0 { cover + 8.0 } else { 0.0 };
+        let _ = if margin > 0.0 {
+            row.style()
+                .set_property("scroll-margin-top", &format!("{margin}px"))
+        } else {
+            row.style().remove_property("scroll-margin-top").map(|_| ())
+        };
+    }
+}
+
 /// Opens the closed groups (generated files, for example) that `el` is in.
 fn open_groups_around(el: &Element) {
     let mut up = el.parent_element();
@@ -1694,6 +1803,9 @@ fn open_groups_around(el: &Element) {
             && !det.open()
         {
             det.set_open(true);
+            // Made now rather than on the `toggle` event, which comes
+            // later, so that the caller finds what is in it.
+            files::on_details_toggle(&el);
         }
         up = el.parent_element();
     }
@@ -1735,7 +1847,7 @@ fn highlight_diff_group(el: &Element) {
 
 fn on_mouse_over(app: &mut App, el: &Element) {
     highlight_diff_group(el);
-    if app.s.view == View::Space && app.s.space.mode == space::Mode::Map {
+    if app.s.view == View::Space {
         map::hover(el);
     }
     for c in dom::query_all(".card.hover-target") {
@@ -1753,6 +1865,26 @@ fn on_mouse_over(app: &mut App, el: &Element) {
     let d = app.d.clone();
     let mut html = format!(r#"<div class="tp">{}</div>"#, esc(&path));
     match dom::data(&r, "id").and_then(|id| d.item(&id).map(|_| id)) {
+        // A field access: the field's declaration, and whether the PR
+        // added or changed it.
+        Some(id) if dom::data(&r, "member").is_some() => {
+            let it = d.item(&id).unwrap();
+            let field = dom::data(&r, "member").unwrap_or_default();
+            let st = match code::field_tag(&d, &id, &field) {
+                Some("new") => "added",
+                Some(_) => "changed",
+                None => "unchanged",
+            };
+            html.push_str(&format!(
+                r#"<div>field of {} {} · <span class="st st-{st}">{st}</span></div>"#,
+                it.info.kind.label(),
+                esc(&d.display_name(it)),
+            ));
+            if let Some(line) = code::field_line(&it.info.sig, &field) {
+                html.push_str(&format!("<pre>{}</pre>", esc(line.trim())));
+            }
+            canvas::highlight_card_of(app, &id);
+        }
         Some(id) => {
             let it = d.item(&id).unwrap();
             html.push_str(&format!(
@@ -1768,8 +1900,13 @@ fn on_mouse_over(app: &mut App, el: &Element) {
                     false if !it.unsafe_code.is_empty() => " · removes unsafe code",
                     false => "",
                 },
-                if d.external(&id).is_some() {
-                    "outside the analyzed crates · click for its docs".to_string()
+                if let Some(e) = d.external(&id) {
+                    match &e.location {
+                        Some(l) => {
+                            format!("outside the analyzed crates · in <code>{}</code>", esc(l))
+                        }
+                        None => "outside the analyzed crates · click for its docs".to_string(),
+                    }
                 } else {
                     let st = d.status_html(it);
                     if st.is_empty() {
@@ -1793,7 +1930,14 @@ fn on_mouse_over(app: &mut App, el: &Element) {
             }
             canvas::highlight_card_of(app, &id);
         }
-        None => html.push_str(r#"<div class="dim">outside the analyzed crates</div>"#),
+        None => html.push_str(&format!(
+            r#"<div class="dim">outside the analyzed crates{}</div>"#,
+            if code::std_docs_url(&path).is_some() {
+                " · click to search for it on doc.rust-lang.org"
+            } else {
+                ""
+            }
+        )),
     }
     show_tooltip(&html);
 }
@@ -1820,7 +1964,10 @@ fn render_search(app: &mut App) {
     let mut results: Vec<&model::Item> = d
         .items()
         .filter(|it| {
-            it.info.id.to_lowercase().contains(&q) || d.display_name(it).to_lowercase().contains(&q)
+            it.info.id.to_lowercase().contains(&q)
+                || d.display_name(it).to_lowercase().contains(&q)
+                || d.qualified_name(it)
+                    .is_some_and(|n| n.to_lowercase().contains(&q))
         })
         .collect();
     results.sort_by(|a, b| {
@@ -1840,7 +1987,7 @@ fn render_search(app: &mut App) {
                 if i == app.s.search_sel { "sel" } else { "" },
                 it.status.css(),
                 it.info.kind.label(),
-                esc(d.short_path(&it.info.id)),
+                esc_name(d.short_path(&it.info.id)),
                 data::test_tag_of(it),
                 unsafety::tag(it),
             )

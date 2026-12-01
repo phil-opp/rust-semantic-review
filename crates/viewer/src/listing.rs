@@ -15,7 +15,7 @@
 //! `Token`. Every review unit (see `review::is_unit_item`) is placed
 //! somewhere, so that nothing is only reachable through other views.
 
-use crate::code::esc;
+use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
 use crate::graphs::{Graph, Graphs};
 use model::{Item, Kind};
@@ -31,6 +31,8 @@ use web_sys::{Element, IntersectionObserver, IntersectionObserverEntry};
 pub enum Part {
     /// The `i`th changed call graph.
     Graph(usize),
+    /// Changed types and constants that several graphs use.
+    Shared,
     /// Changed tests and test helpers that reach no graph.
     Tests,
     /// Changed types and constants that no graph uses.
@@ -59,6 +61,9 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
         for id in graph_ids(d, g) {
             head(&mut out, &mut at, Part::Graph(i), id);
         }
+    }
+    for id in &gs.shared {
+        head(&mut out, &mut at, Part::Shared, id);
     }
     // The rest: next to what it belongs to, if that is listed.
     let mut rest: Vec<(Part, &str)> = Vec::new();
@@ -122,10 +127,13 @@ fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
         .iter()
         .chain(&g.helpers)
         .filter(|t| d.item(t).is_some_and(changed));
+    // A trait impl's method that the graph lists for its type follows
+    // that type (see `owner`).
     g.rows
         .iter()
+        .filter(|r| r.impl_of.is_none())
         .map(|r| &r.id)
-        .chain(&g.types)
+        .chain(g.own_types())
         .chain(tests)
         .map(String::as_str)
         .collect()
@@ -185,26 +193,81 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     }
     let body: String = secs.iter().map(|s| section_html(d, gs, s)).collect();
     format!(
-        r#"<h2>Changed items {}</h2>{body}"#,
+        r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
         crate::pages::help_html(
-            "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants they use and the tests that reach it. An item that several graphs list is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
+            "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
         )
     )
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
-    let mut groups: String = s.groups.iter().map(|g| group_html(d, g)).collect();
-    // With several graphs, the summaries are far above: the section starts
-    // with its graph's summary again.
-    if let Part::Graph(i) = s.part
-        && gs.graphs.len() > 1
-    {
-        groups = crate::graphs::graph_html(d, i, &gs.graphs[i], true) + &groups;
+    // The module of all of a graph's items: its heading names it with the
+    // roots, so the cards leave it out.
+    let module = match s.part {
+        Part::Graph(_) => shared_module(d, s),
+        _ => None,
+    };
+    // Each function's caller in the graph, named on top of its card.
+    let callers: HashMap<&str, String> = match s.part {
+        Part::Graph(i) => callers_html(d, &gs.graphs[i]),
+        Part::Shared => gs
+            .shared
+            .iter()
+            .map(|id| {
+                (
+                    id.as_str(),
+                    format!(
+                        r#"<div class="cg-caller">{}</div>"#,
+                        crate::graphs::used_by_html(gs, id, "cgitems")
+                    ),
+                )
+            })
+            .collect(),
+        _ => HashMap::new(),
+    };
+    // Where the graph is reached from, as its band says: an item's own
+    // "Reached from the public API" line is left out when it names only
+    // those items.
+    let starts: HashSet<String> = match s.part {
+        Part::Graph(i) => reached_from(d, &gs.graphs[i]),
+        _ => HashSet::new(),
+    };
+    let mut groups: String = s
+        .groups
+        .iter()
+        .map(|g| {
+            let caller = g.first().and_then(|id| callers.get(id.as_str()));
+            let above = !starts.is_empty()
+                && g.first().is_some_and(|id| {
+                    let paths = crate::impact::impact(d, id).paths;
+                    !paths.is_empty() && paths.iter().all(|p| starts.contains(&p[0]))
+                });
+            group_html(
+                d,
+                g,
+                caller.map_or("", String::as_str),
+                module.is_none(),
+                above,
+            )
+        })
+        .collect();
+    // The graph's structure, under the heading, so that the section can be
+    // read without going back to the summaries.
+    if let Part::Graph(i) = s.part {
+        groups = crate::graphs::graph_html(d, i, gs.graphs.len(), &gs.graphs[i], true) + &groups;
     }
     let (id, head) = match s.part {
-        Part::Graph(i) => (format!("cgitems-{i}"), graph_head(d, i, &gs.graphs[i])),
+        Part::Graph(i) => (
+            format!("cgitems-{i}"),
+            graph_head(d, i, gs.graphs.len(), &gs.graphs[i]),
+        ),
         part => {
             let (key, title, what) = match part {
+                Part::Shared => (
+                    "shared",
+                    "Used by several graphs",
+                    "changed types and constants",
+                ),
                 Part::Tests => ("tests", "Other changed tests", "reach no graph"),
                 Part::Types => (
                     "types",
@@ -222,19 +285,134 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
             )
         }
     };
-    format!(r#"<section class="cgi" id="{id}"><div class="cgi-h">{head}</div>{groups}</section>"#)
+    // A section whose items are all reviewed starts folded to its heading
+    // in review mode. Only when the overview is rendered, so that the
+    // last mark doesn't fold the items away under the pointer.
+    let units = s.groups.iter().flatten().map(String::as_str);
+    let reviewed = units.clone().any(|id| crate::review::mark(id).is_some())
+        && crate::review::open_count(units) == 0;
+    let (class, toggle) = if reviewed {
+        (
+            "cgi cgi-done",
+            r#"<a class="btn cgi-toggle" data-cgi-toggle title="All reviewed: show or hide the items"><span class="cgi-show">✓ Show items ▾</span><span class="cgi-hide">Hide items ▴</span></a>"#,
+        )
+    } else {
+        ("cgi", "")
+    };
+    // Shown in focus mode only.
+    let step = r#"<span class="cgi-step"><a class="btn" data-cgi-step="-1" title="The previous section">◂ Previous section</a><a class="btn" data-cgi-step="1" title="The next section">Next section ▸</a></span>"#;
+    // Also at its end, for when its last item is read.
+    let foot = r#"<div class="cgi-foot"><a class="btn" data-cgi-step="1" title="The next section">Next section ▸</a></div>"#;
+    format!(
+        r#"<section class="{class}" id="{id}"><div class="cgi-h">{head}{toggle}{step}</div>{groups}{foot}</section>"#
+    )
+}
+
+thread_local! {
+    /// Focus mode: the id of the one section that the overview shows, if
+    /// it is on.
+    static FOCUS: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The overview's sections.
+fn focus_sections() -> Vec<Element> {
+    crate::dom::by_id("view-overview")
+        .map(|v| crate::dom::query_all_in(&v.into(), "section.cgi"))
+        .unwrap_or_default()
+}
+
+/// Shows only section `sec` in focus mode.
+fn show_only(sec: &Element) {
+    for s in focus_sections() {
+        crate::dom::toggle_class(&s, "cgi-shown", &s == sec);
+    }
+    FOCUS.with(|f| *f.borrow_mut() = Some(sec.id()));
+    // The view may not scroll, so the sidebar wouldn't follow by itself.
+    crate::outline::sync_overview();
+}
+
+/// Turns focus mode on or off. It starts with the section in view.
+pub fn toggle_focus() {
+    let Some(view) = crate::dom::by_id("view-overview") else {
+        return;
+    };
+    let on = !view.class_list().contains("cgi-focus");
+    crate::dom::toggle_class(&view, "cgi-focus", on);
+    if !on {
+        FOCUS.with(|f| *f.borrow_mut() = None);
+        return;
+    }
+    let secs = focus_sections();
+    let top = view.get_bounding_client_rect().top();
+    // The first section that reaches below the top of the view.
+    let cur = secs
+        .iter()
+        .find(|s| s.get_bounding_client_rect().bottom() > top + 80.0)
+        .or(secs.first());
+    if let Some(sec) = cur {
+        show_only(sec);
+        to_top(sec);
+    }
+}
+
+/// Shows the section `delta` steps from the one shown, in focus mode.
+pub fn step(delta: isize) {
+    let secs = focus_sections();
+    let Some(k) = secs
+        .iter()
+        .position(|s| s.class_list().contains("cgi-shown"))
+    else {
+        return;
+    };
+    let Some(sec) = k.checked_add_signed(delta).and_then(|k| secs.get(k)) else {
+        return;
+    };
+    show_only(sec);
+    to_top(sec);
+}
+
+/// In focus mode, shows the section that `el` is in, so that a jump to
+/// `el` can find it.
+pub fn focus_around(el: &Element) {
+    let in_focus =
+        crate::dom::by_id("view-overview").is_some_and(|v| v.class_list().contains("cgi-focus"));
+    if let Some(sec) = crate::dom::closest(el, "section.cgi")
+        && in_focus
+        && !sec.class_list().contains("cgi-shown")
+    {
+        show_only(&sec);
+    }
+}
+
+/// Shows the focused section again after the overview is drawn anew, or
+/// the first if it is gone.
+pub fn restore_focus() {
+    let Some(id) = FOCUS.with(|f| f.borrow().clone()) else {
+        return;
+    };
+    let secs = focus_sections();
+    if let Some(sec) = secs.iter().find(|s| s.id() == id).or(secs.first()) {
+        show_only(sec);
+    }
+}
+
+/// Scrolls section `sec` to the top of the view.
+fn to_top(sec: &Element) {
+    let opts = web_sys::ScrollIntoViewOptions::new();
+    opts.set_block(web_sys::ScrollLogicalPosition::Start);
+    sec.scroll_into_view_with_scroll_into_view_options(&opts);
 }
 
 /// A graph section's heading: its roots, with links to the graph on the
 /// canvas and in the call view, and back to its summary.
-fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
-    let roots: String = g
-        .roots
-        .iter()
-        .take(3)
-        .map(|r| format!("<code>{}</code>", esc(&d.display_name_of(r))))
-        .collect::<Vec<_>>()
-        .join(r#"<span class="dim"> · </span>"#);
+fn graph_head(d: &Data, i: usize, n: usize, g: &Graph) -> String {
+    let number = i + 1;
+    let roots = crate::graphs::roots_html(
+        d,
+        g,
+        |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
+        |_| String::new(),
+    );
     let more = match g.roots.len() {
         n if n > 3 => format!(r#" <span class="dim">+{} more</span>"#, n - 3),
         _ => String::new(),
@@ -257,19 +435,75 @@ fn graph_head(d: &Data, i: usize, g: &Graph) -> String {
         )
     });
     format!(
-        r#"<span class="cgi-title"><span class="dim">Call graph</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
+        r#"<span class="cgi-title"><span class="dim">Graph {number} of {n}</span> {roots}{more}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
     )
 }
 
+/// "↳ called by `f`" for each function of graph `g` but its roots: the
+/// function above it in the graph's call order, one level less deep.
+fn callers_html<'a>(d: &Data, g: &'a Graph) -> HashMap<&'a str, String> {
+    let link = |id: &str| {
+        format!(
+            r#"<a class="ref" data-id="{}"{}><code>{}</code></a>"#,
+            esc(id),
+            crate::nav::item_href(id),
+            esc_name(&d.display_name_of(id))
+        )
+    };
+    let mut out = HashMap::new();
+    for (k, r) in g.rows.iter().enumerate() {
+        let Some(parent) = g.rows[..k].iter().rev().find(|p| p.depth + 1 == r.depth) else {
+            continue;
+        };
+        let via = r.via.as_deref().map_or(String::new(), |v| {
+            format!(r#" <span class="dim">via</span> {}"#, link(v))
+        });
+        out.insert(
+            r.id.as_str(),
+            format!(
+                r#"<div class="cg-caller">↳ called by {}{via}</div>"#,
+                link(&parent.id)
+            ),
+        );
+    }
+    out
+}
+
+/// The items the band of graph `g` says it is reached from: its public
+/// roots and the start of each way to its other roots.
+fn reached_from(d: &Data, g: &Graph) -> HashSet<String> {
+    g.roots
+        .iter()
+        .filter(|r| d.item(r).is_some_and(|it| d.in_public_api(it)))
+        .cloned()
+        .chain(
+            crate::graphs::entries(d, g)
+                .into_iter()
+                .filter_map(|p| p.into_iter().next()),
+        )
+        .collect()
+}
+
 /// An item and what belongs to it, as one card.
-fn group_html(d: &Data, ids: &[String]) -> String {
+fn group_html(
+    d: &Data,
+    ids: &[String],
+    caller: &str,
+    with_module: bool,
+    reach_above: bool,
+) -> String {
     let rows: String = ids
         .iter()
         .enumerate()
         .filter_map(|(k, id)| Some((k, d.item(id)?)))
-        .map(|(k, it)| row_html(d, it, k > 0))
+        .map(|(k, it)| row_html(d, it, k > 0, with_module))
         .collect();
-    format!(r#"<div class="ientry">{rows}</div>"#)
+    let class = if reach_above {
+        "ientry reach-above"
+    } else {
+        "ientry"
+    };
+    format!(r#"<div class="{class}">{caller}{rows}</div>"#)
 }
 
 thread_local! {
@@ -332,6 +566,11 @@ pub fn observe(d: &Rc<Data>) {
     });
 }
 
+/// Runs `f` with the data of the overview's rows, once it was rendered.
+pub fn with_data<R>(f: impl FnOnce(&Data) -> R) -> Option<R> {
+    DATA.with(|x| Some(f(x.borrow().as_ref()?)))
+}
+
 /// Renders the bodies of the rows in `el` (or of `el` itself) that are
 /// still waiting, e.g. before the page scrolls to a row.
 pub fn fill_in(el: &Element) {
@@ -363,11 +602,26 @@ fn fill(placeholder: &Element) {
     placeholder.set_outer_html(&html.unwrap_or_default());
 }
 
-fn row_html(d: &Data, it: &Item, member: bool) -> String {
+fn row_html(d: &Data, it: &Item, member: bool, with_module: bool) -> String {
     if it.info.kind == Kind::Impl {
         return crate::pages::impl_line(d, it, true);
     }
-    crate::pages::overview_row(d, it, member)
+    crate::pages::overview_row(d, it, member, with_module)
+}
+
+/// The module that all items of section `s` are in, if they share one and
+/// it isn't the crate root, which titles leave out anyway.
+fn shared_module<'a>(d: &'a Data, s: &Section) -> Option<&'a str> {
+    let mut items = s.groups.iter().flatten().filter_map(|id| d.item(id));
+    let first = items.next()?;
+    let m = first.info.module.as_str();
+    if d.item(m).is_some_and(|it| d.is_root(it)) {
+        return None;
+    }
+    items
+        .all(|it| it.info.module == m)
+        .then(|| d.item(m).map(|it| it.info.id.as_str()))
+        .flatten()
 }
 
 #[cfg(test)]
@@ -460,12 +714,7 @@ mod tests {
             vec![
                 (
                     Part::Graph(0),
-                    vec![
-                        vec!["c::run"],
-                        vec!["c::step"],
-                        vec!["c::Ty"],
-                        vec!["c::tests::t"]
-                    ]
+                    vec![vec!["c::run"], vec!["c::step"], vec!["c::tests::t"]]
                 ),
                 // `fmt` is a graph of its own (nothing calls it), and the
                 // impl goes with it, since its type isn't listed.
@@ -473,8 +722,9 @@ mod tests {
                     Part::Graph(1),
                     vec![vec!["c::impl-Display-Tok::fmt", "c::impl-Display-Tok"]]
                 ),
-                // `Ty` is shown under the first graph only.
                 (Part::Graph(2), vec![vec!["c::other"]]),
+                // `Ty` is used by two graphs: shown once, after them.
+                (Part::Shared, vec![vec!["c::Ty"]]),
                 (Part::Tests, vec![vec!["c::tests::lone"]]),
                 (Part::Removed, vec![vec!["c::gone"]]),
             ]

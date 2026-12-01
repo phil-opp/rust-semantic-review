@@ -101,6 +101,10 @@ code { font-size: .92em; }
 .top-row.sub { height: 39px; border-top: 1px solid var(--border); gap: 14px; }
 #settings-btn { white-space: nowrap; }
 .brand { font-weight: 700; white-space: nowrap; }
+#stage-switch { flex: none; }
+#stage-switch:empty { display: none; }
+#stage-switch button.on { cursor: default; }
+#stage-switch button:disabled { color: var(--muted); border-style: dashed; cursor: not-allowed; opacity: 1; }
 #pr-title { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; line-height: 1.25; }
 #pr-title > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #pr-title .hd-main { font-size: 15px; color: var(--muted); }
@@ -130,21 +134,28 @@ code { font-size: .92em; }
 /* Opens the sidebar drawer on a narrow screen. */
 #side-btn { display: none; font-size: 16px; padding: 0 9px; line-height: 28px; flex: none; }
 #sidebar {
-  width: 260px; flex: none; overflow: auto; border-right: 1px solid var(--border);
+  width: var(--side-w, 260px); flex: none; overflow: auto; border-right: 1px solid var(--border);
   background: var(--panel); padding: 10px 0; font-size: 14px;
 }
 #main { flex: 1; min-width: 0; position: relative; }
 .view { position: absolute; inset: 0; display: none; }
 .view.active { display: block; }
 .page { overflow: auto; padding: 22px 34px 80px; }
+/* On wide screens, the page's content stays at most 1440px wide, centred:
+   wider, code and diff boxes stretch far past their lines and the review
+   buttons at their right edge end up far from the code. Its own text is
+   narrower still (see .docs). */
+.page { padding-inline: max(34px, calc((100% - 1440px) / 2)); }
 
 /* Sidebar */
 .side-h { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 14px 4px; }
 .tree { list-style: none; margin: 0; padding: 0 0 0 12px; }
 .tree > li { margin: 0; }
 #sidebar > .tree { padding-left: 6px; }
-.tree-row { color: inherit; display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+/* Long names wrap rather than being cut off. */
+.tree-row { color: inherit; display: flex; align-items: baseline; gap: 6px; padding: 2px 8px; border-radius: 4px; cursor: pointer; overflow-wrap: break-word; }
 .tree-row:hover { background: var(--bg-alt); }
+.tree-row > .dot { align-self: flex-start; margin-top: 3px; }
 .tree-row.sel { background: var(--bg-alt); box-shadow: inset 3px 0 0 var(--link); }
 .tree-row .nm { font-family: var(--mono); font-size: 13px; color: var(--mod); }
 .tree-row.priv .nm { color: var(--private); }
@@ -155,7 +166,7 @@ code { font-size: .92em; }
 .legend-dots > span { display: inline-flex; align-items: center; gap: 5px; }
 .side-h-n { text-transform: none; letter-spacing: 0; margin-left: 4px; }
 .tree.files { padding-left: 6px; }
-.file-row .fn { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
+.file-row .fn { font-family: var(--mono); font-size: 12.5px; min-width: 0; }
 .file-row .fdir { color: var(--muted); font-size: 11.5px; margin-left: 6px; }
 .file-row.gen .fn { opacity: .7; }
 .file-row .cnt { flex: none; font-family: var(--mono); }
@@ -176,6 +187,9 @@ code { font-size: .92em; }
 .vis { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
 .vis.pub { color: var(--added); border-color: var(--added-bg); }
 .kind { font: 600 11px var(--sans); text-transform: lowercase; color: var(--muted); }
+/* Centered on the file name's capitals rather than on its line box, which
+   reaches lower for descenders. */
+svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; transform: translateY(-2.5px); }
 /* SemVer labels: differ in border style and icon too, not only in color. */
 .api { display: inline-block; font: 600 11px/16px var(--sans); padding: 0 6px; border-radius: 3px; white-space: nowrap; cursor: help; }
 .api-breaking { color: var(--removed); border: 1.5px solid var(--removed); }
@@ -251,6 +265,8 @@ details.src.src-chg > summary b { color: var(--changed); }
 .ref[data-kind="mod"] { color: var(--mod); }
 .ref[data-kind="macro"] { color: var(--macro); }
 a.ref:hover { text-decoration: underline; }
+.cg-num { color: var(--link); cursor: pointer; }
+.cg-num:hover { text-decoration: underline; }
 /* In source views: names of items the PR adds. */
 .ref.new { font-weight: 700; text-decoration: underline 2px var(--added); text-underline-offset: 3px; }
 .ref.new::after, .ref.chg::after { content: "new"; display: inline-block; font-family: var(--sans); font-size: 9px; font-weight: 700; line-height: 0; vertical-align: super; margin-left: 1px; color: var(--added); }
@@ -260,7 +276,7 @@ a.ref:hover { text-decoration: underline; }
 .reviewing .ref.chg.rv-ok::after { content: "changed ✓"; color: var(--reviewed); }
 .ref.ext { color: inherit; border-bottom: 1px dotted var(--border); cursor: help; }
 .ref.on-canvas { background: var(--highlight); box-shadow: 0 0 0 1px var(--highlight); }
-.title-name { font-family: var(--mono); font-weight: 600; }
+.title-name { font-family: var(--mono); font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
 .title-name .k-struct, .title-name .k-enum, .title-name .k-union, .title-name .k-type_alias { color: var(--type); }
 .title-name .k-trait { color: var(--trait); }
 .title-name .k-fn, .title-name .k-method, .title-name .k-trait_method { color: var(--fn); }
@@ -298,7 +314,7 @@ a.ref:hover { text-decoration: underline; }
 .pr-meta .pm-k { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .pr-meta .pm-ref { color: var(--text); overflow-wrap: anywhere; }
 .pr-meta .pm-at { white-space: nowrap; }
-.page h2 { font: 600 18px var(--sans); border-bottom: 1px solid var(--border); padding-bottom: 4px; margin: 28px 0 10px; }
+.page h2 { font: 600 18px var(--sans); border-bottom: 1px solid var(--border); padding-bottom: 4px; margin: 44px 0 10px; }
 .modbox { border: 1px solid var(--border); border-radius: 8px; margin: 12px 0; background: var(--bg); }
 .modbox > .modbox-h { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel); border-radius: 8px 8px 0 0; }
 .modbox > .modbox-b { padding: 4px 12px 10px; }
@@ -495,7 +511,10 @@ a.ref:hover { text-decoration: underline; }
 .members .mitem { display: flex; align-items: center; gap: 6px; font-family: var(--mono); padding: 1px 0; }
 .members .mitem.private { color: var(--private); }
 .hidden-note { font-size: 12px; color: var(--private); border: 1px dashed var(--border); border-radius: 4px; padding: 3px 8px; }
-.src summary { cursor: pointer; font-size: 12.5px; color: var(--muted); margin: 6px 0 2px; }
+.src summary { cursor: pointer; font-size: 13.5px; margin: 6px 0 2px; }
+.src summary b { font-weight: 600; }
+/* On a `stage` page: the imports an item brings along, after its source. */
+.src-imports { margin-top: 10px; }
 .src pre { margin: 4px 0 0; background: var(--bg-code); border-radius: 4px; overflow-x: auto; padding: 4px 0; }
 .src .ln { display: block; padding: 0 8px 0 4px; white-space: pre; }
 .src .ln::before { content: attr(data-t); display: inline-block; width: 14px; color: var(--muted); }
@@ -532,9 +551,30 @@ a.ref:hover { text-decoration: underline; }
 .sig-notes:empty { display: none; }
 .sig-notes li { margin: 1px 0; border-radius: 3px; cursor: default; }
 .sig-notes code { font-size: 12px; color: var(--text); background: var(--bg-code); padding: 0 3px; border-radius: 3px; }
-.sig-notes .note-docs { color: var(--text); font-size: 13px; margin: 2px 0 6px; }
-.sig-notes .note-docs p { margin: 2px 0; }
-.sig-notes .note-more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+/* A member's doc comment, set apart from the tool's note above it: prose, behind a rule. */
+.sig-notes .note-docs { color: var(--text); font-size: 14px; margin: 3px 0 8px; padding-left: 9px; border-left: 3px solid var(--border); }
+.sig-notes .note-docs p { margin: 3px 0; }
+/* Long docs: their start, fading out, until the toggle below them is opened. */
+.sig-notes .note-docs.folded { max-height: 10em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 40%, transparent); margin-bottom: 0; }
+.sig-notes .note-docs.folded:has(+ .note-unfold[open]) { max-height: none; mask-image: none; }
+.sig-notes .note-unfold { margin: 0 0 8px 12px; }
+.sig-notes .note-unfold summary { cursor: pointer; color: var(--link); font-size: 12.5px; list-style: none; }
+.sig-notes .note-unfold summary::-webkit-details-marker { display: none; }
+.sig-notes .note-unfold summary::before { content: "Show all ▾"; }
+.sig-notes .note-unfold[open] summary::before { content: "Show less ▴"; }
+.sig-notes .note-tdiff { white-space: pre-wrap; }
+/* A doc diff has its own change bars. */
+.sig-notes .note-docs.note-docs-diff { border-left: none; padding-left: 0; }
+/* Notes about added, removed or replaced pieces: their sign in place of the bullet. */
+.sig-notes li.nc-added, .sig-notes li.nc-removed, .sig-notes li.nc-replaced { list-style: none; }
+.sig-notes .nc-sign { display: inline-block; width: 14px; margin: 0 4px 0 -18px; text-align: center; font-family: var(--code-font); font-weight: 700; border-radius: 3px; }
+.sig-notes .nc-word { font-weight: 700; }
+.sig-notes .nc-added .nc-sign { color: var(--added); background: var(--added-bg); }
+.sig-notes .nc-added .nc-word { color: var(--added); }
+.sig-notes .nc-removed .nc-sign { color: var(--removed); background: var(--removed-bg); }
+.sig-notes .nc-removed .nc-word { color: var(--removed); }
+.sig-notes .nc-replaced .nc-sign { color: var(--changed); background: var(--changed-bg); }
+.sig-notes .nc-replaced .nc-word { color: var(--changed); }
 .sig-note { font-size: 12px; color: var(--muted); }
 .legend-bars { display: flex; gap: 10px; margin-top: 6px !important; }
 .legend-bars .lb { padding-left: 5px; }
@@ -694,17 +734,20 @@ details.private-def .sigbox { margin-top: 4px; }
 
 /* Module map. */
 #space-alt { position: absolute; top: 40px; left: 0; right: 0; bottom: 0; overflow: auto; background: var(--bg-alt); }
-/* Dragged by its background to pan, like the canvas; links and matrix cells
-   keep their own cursor. */
+/* Dragged by its background to pan, like the canvas; links keep their own
+   cursor. */
 #space-alt { cursor: grab; }
 #space-alt.panning { cursor: grabbing; user-select: none; }
-#space-alt :is(a, button, input, select, label, [data-mx-a], .mm-more) { cursor: pointer; }
-.mm-wrap { position: relative; display: inline-block; min-width: 100%; padding: 32px 40px 60px; box-sizing: border-box; }
+#space-alt :is(a, button, input, select, label, .mm-more) { cursor: pointer; }
+.mm-wrap { position: relative; padding: 32px 40px 60px; box-sizing: border-box; }
 #mm-edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 2; }
-/* Centered when it fits; otherwise it starts at the left edge and scrolls. */
-.mm-tree { display: flex; gap: 48px; justify-content: safe center; position: relative; width: max-content; min-width: 100%; }
-.mm-node { display: flex; flex-direction: column; align-items: center; }
-.mm-kids { display: flex; gap: 40px; margin-top: 56px; align-items: flex-start; }
+/* An indented tree that wraps to the width of the view: a module's
+   submodules sit below it, shifted right, and fill as many rows as they
+   need. The tree lines run down the left of each module's submodules, in
+   the space the shift leaves free, and across the gap above each row. */
+.mm-tree { display: flex; flex-wrap: wrap; gap: 48px; align-items: flex-start; position: relative; }
+.mm-node { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.mm-kids { display: flex; flex-wrap: wrap; gap: 40px 32px; margin: 40px 0 0 40px; align-items: flex-start; }
 .mm-box { background: var(--bg); border: 1.5px solid var(--mod); border-radius: 8px; padding: 8px 10px; min-width: 150px; max-width: 340px; position: relative; z-index: 1; overflow: hidden; }
 .mm-box.priv { border-style: dashed; }
 .mm-box.added { background: color-mix(in srgb, var(--added-bg) 55%, var(--bg)); }
@@ -725,19 +768,6 @@ details.private-def .sigbox { margin-top: 4px; }
 .mm-flow.hot path { opacity: 1; }
 .mm-flow.dim { opacity: .15; }
 
-/* Matrix. */
-.mx-wrap { padding: 20px 32px 60px; }
-.mx { border-collapse: collapse; font-size: 13px; }
-.mx th, .mx td { border: 1px solid var(--border); }
-.mx-col { width: 36px; height: 30px; font: 600 12px var(--mono); color: var(--muted); background: var(--panel); }
-.mx-row { text-align: left; font: 13px var(--mono); white-space: nowrap; padding: 4px 12px 4px 8px; background: var(--panel); }
-.mx-row a { color: var(--mod); cursor: pointer; }
-.mx-row.priv a { font-style: italic; }
-.mx-i { display: inline-block; min-width: 18px; color: var(--muted); }
-.mx-cell { width: 36px; height: 30px; text-align: center; font: 600 12px var(--mono); }
-.mx-cell.diag { box-shadow: inset 0 0 0 1px var(--border); background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--border) 50%, transparent) 5px 6px); }
-.mx-cell.hit { cursor: pointer; }
-.mx-cell.hit:hover { outline: 2px solid var(--link); }
 .mm-more { font-size: 12px; color: var(--link); cursor: pointer; padding: 1px 4px; }
 .mm-wrap.busy .mm-flow:not(.hot) { opacity: .25; }
 .mm-wrap.busy .mm-flow:not(.hot) text { display: none; }
@@ -847,7 +877,7 @@ body:not(.reviewing) .rv-edit, .card-rv .rv-fold { display: none; }
    `next_steps_html` in lib.rs): on its own line below the buttons. */
 .rvc:has(.rv-next) { flex-wrap: wrap; }
 .rv-next { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 4px; font-size: 12px; }
-.rv-next .rv-go-btn { text-align: left; overflow-wrap: anywhere; }
+.rv-next .rv-go-btn { text-align: left; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
 .rv-next .rv-go-btn code { font-size: 12px; }
 .rvc .rv-go-btn { color: var(--link); }
 body:not(.reviewing) .rv-next { display: none; }
@@ -864,6 +894,13 @@ body:not(.reviewing) .rv-group { display: none; }
 .irow:has(> .iacts .rvc.done), .impl-line:has(.rvc.done) { box-shadow: inset 3px 0 0 var(--reviewed); padding-left: 10px !important; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > :not(.ihead, .iacts) { display: none; }
 .irow:has(> .iacts .rvc.done:not(.unfold)) > .ihead, .impl-line:has(.rvc.done:not(.unfold)) > code { opacity: .6; }
+/* Its ▾ Expand sits at its bottom, where the hidden details would
+   appear, rather than among the buttons at its top. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) { position: relative; padding-bottom: 32px; }
+.irow > .iacts .rvc.done:not(.unfold) .rv-fold { position: absolute; left: 10px; right: 0; bottom: 4px; text-align: left; }
+/* A folded row is short: its buttons need not stick, and so place the
+   button against the row. */
+.irow:has(> .iacts .rvc.done:not(.unfold)) > :is(.ihead, .iacts) { position: static; }
 /* A reviewed file keeps only its header row; its parts (YAML keys, Python
    and JavaScript functions) are rows too, but fold with the rest. */
 .ientry.file:has(> .irow:not(.part) .rvc.done:not(.unfold)) > :not(.irow:not(.part)) { display: none; }
@@ -1120,6 +1157,10 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   .top-row.sub { height: auto; min-height: 39px; flex-wrap: wrap; gap: 6px 10px; padding-top: 4px; padding-bottom: 4px; }
   .top-row.sub > * { flex: none; }
   #commit-menu:empty { display: none; }
+  /* A long commit subject shortens the commit picker instead of pushing
+     it past the right edge. */
+  #commit-menu { flex: 0 1 auto; min-width: 0; }
+  .commit-pick select { min-width: 0; flex: 0 1 auto; }
   #views { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   #views::-webkit-scrollbar { display: none; }
   #views a.btn { flex: none; padding: 4px 10px; }
@@ -1136,7 +1177,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   .page h1 { font-size: 20px; overflow-wrap: anywhere; }
   .page h1 .title-name { font-size: 19px; }
   .page .sub { overflow-wrap: anywhere; }
-  .page h2 { font-size: 17px; margin-top: 22px; }
+  .page h2 { font-size: 17px; margin-top: 34px; }
   .ientry { padding: 10px; }
   /* Review buttons go below the item's name instead of beside it. */
   .irow { grid-template-columns: minmax(0, 1fr); }
@@ -1201,28 +1242,64 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   .irow > .iacts .rv-scope, .cg-focus .card-rv .rv-scope { display: none; }
 }
 
-/* Changed items (overview): a section per call graph, its heading kept
-   in view while its items scroll past (at the top of the page's padding,
-   which sticky positioning leaves out). */
-.cgi { margin: 0 0 24px; }
+/* Changed items (overview): a card per call graph, its items nested in
+   it, its heading kept in view while its items scroll past (at the top
+   of the page's padding, which sticky positioning leaves out). The card
+   stays inside the page's column, below the section's h2. */
+.cgi { --cgi-pad: 12px; margin: 0 0 32px; padding: 0 var(--cgi-pad) 2px; border: 1px solid var(--border); border-radius: 10px;
+  background: color-mix(in srgb, var(--border) 14%, var(--bg)); }
 /* A row body that is rendered once it comes near the view. */
 .irow > .lazy-body { grid-column: 1 / -1; min-height: 48px; }
 .cgi-h { position: sticky; top: -22px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
-  margin: 0 -34px; padding: 8px 34px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  margin: 0 calc(-1 * var(--cgi-pad)); padding: 8px var(--cgi-pad); border-radius: 9px 9px 0 0;
+  background: color-mix(in srgb, var(--border) 40%, var(--bg)); border-bottom: 1px solid var(--border); }
+/* The graph's structure, as part of the heading, but scrolling away. */
+.cgi-h:has(+ .cgi-sum) { border-bottom-color: transparent; }
+.irow.cgraph.cgi-sum { margin: 0 calc(-1 * var(--cgi-pad)) 12px; padding: 0 var(--cgi-pad) 10px; border: none; border-bottom: 1px solid var(--border); border-radius: 0;
+  background: color-mix(in srgb, var(--border) 40%, var(--bg)); }
+/* Links on the heading's gray: the light theme's link color falls below
+   the WCAG AA contrast ratio there ("3 more" of a long call tree). */
+.cgi-h, .irow.cgraph.cgi-sum { --link: light-dark(#225380, #6fb3f2); }
 .cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .cgi-title code { font: 600 15px var(--mono); }
 .cgi-acts { display: flex; gap: 4px; }
+/* In review mode, a card whose items are all reviewed starts folded. */
+.cgi-toggle { display: none; }
+.reviewing .cgi-done .cgi-toggle { display: inline-block; }
+.cgi-toggle .cgi-hide, .cgi-open .cgi-toggle .cgi-show { display: none; }
+.cgi-open .cgi-toggle .cgi-hide { display: inline; }
+.reviewing .cgi-done:not(.cgi-open) > :not(.cgi-h) { display: none; }
+.reviewing .cgi-done:not(.cgi-open) { padding-bottom: 0; }
+.reviewing .cgi-done:not(.cgi-open) > .cgi-h { border-bottom: none; border-radius: 9px; }
+.cgi-title .cgi-mod code, .cgraph .cg-roots .cgi-mod code { font: 400 14px var(--mono); color: var(--muted); }
+/* "↳ called by f" on top of a function's card. */
+.cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
+/* Reached from the same public items as the graph's band says. */
+.ientry.reach-above > .irow:not(.member) .impact { display: none; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }
+/* Focus mode: one section of the diffs at a time, with buttons to step. */
+.cgi-focus-btn { margin-left: 8px; font: 400 13px var(--sans); vertical-align: middle; }
+.cgi-focus-off, .cgi-step, .cgi-foot { display: none; }
+#view-overview.cgi-focus .cgi-focus-on { display: none; }
+#view-overview.cgi-focus .cgi-focus-off { display: inline; }
+#view-overview.cgi-focus section.cgi:not(.cgi-shown) { display: none; }
+#view-overview.cgi-focus .cgi-step { display: flex; align-items: center; gap: 6px; }
+#view-overview.cgi-focus .cgi-foot { display: flex; justify-content: flex-end; padding: 4px 0 10px; }
+.cgi-step .dim { font: 13px var(--sans); white-space: nowrap; }
+.cgi-shown:first-of-type .cgi-step [data-cgi-step="-1"], .cgi-shown:last-of-type [data-cgi-step="1"] { display: none; }
 @media (max-width: 760px) {
-  .cgi-h { top: -14px; margin: 0 -12px; padding: 8px 12px; }
+  .cgi { --cgi-pad: 6px; }
+  .cgi-h { top: -14px; }
 }
 
 /* Changed call graphs (overview): one card per graph, its parts
    labeled on the left (stacked on a phone). */
 .irow.cgraph { padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--border) 55%, transparent); border-radius: 8px; }
-.irow.cgraph + .irow.cgraph { margin-top: 12px; }
-.irow.cgraph.cg-again { margin: 12px 0; }
-.cgraph .cg-roots { display: inline-flex; flex-wrap: wrap; gap: 0 4px; }
+.irow.cgraph + .irow.cgraph { margin-top: 20px; }
+.cgraph .cg-roots { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
+/* A graph of one function: its link as the heading, in the text color. */
+.cgraph .cg-roots a.ref { color: inherit; }
+.cg-sub > .rv-group:first-child { margin-left: 0; }
 .cgraph .cg-roots code { font: 600 15px var(--mono); }
 .cgraph .cg-title { font: 600 15px var(--sans); }
 .cgraph > .cg-sub, .cgraph > .cg-facts { grid-column: 1 / -1; }
@@ -1277,11 +1354,11 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    graphs. */
 .ol-g-h { display: flex; align-items: baseline; gap: 6px; padding: 6px 14px 2px; font-family: var(--mono); font-size: 12.5px; font-weight: 600; }
 .ol-g-h .cnt, .ol-graph .cnt { margin-left: auto; font: 11px var(--sans); color: var(--muted); }
-.ol-g-nm { overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
+.ol-g-nm { min-width: 0; overflow-wrap: break-word; }
 .tree.ol { padding-left: 6px; }
 .tree.ol > li { padding-left: calc(var(--depth, 0) * 14px);
   background: repeating-linear-gradient(to right, transparent 0 7px, color-mix(in srgb, var(--border) 60%, transparent) 7px 8px, transparent 8px 14px) no-repeat 0 0 / calc(var(--depth, 0) * 14px) 100%; }
-.ol-nm { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ol-nm { font-family: var(--mono); font-size: 12.5px; min-width: 0; }
 .ol-nm[data-kind="fn"], .ol-nm[data-kind="method"], .ol-nm[data-kind="trait_method"] { color: var(--fn); }
 .ol-nm[data-kind="struct"], .ol-nm[data-kind="enum"], .ol-nm[data-kind="union"], .ol-nm[data-kind="type_alias"] { color: var(--type); }
 .ol-nm[data-kind="trait"] { color: var(--trait); }
@@ -1294,14 +1371,32 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ol-chg { color: var(--removed); font-weight: 700; }
 .ol-cmt, .ol-stale { color: var(--changed); font-weight: 700; }
 .ol-graph .ol-g-nm { font-family: var(--mono); font-size: 12.5px; }
+/* The overview's call graphs: the tree of the graph in view unfolds. */
+.ol-og-tree { display: none; padding: 2px 0 4px 22px; }
+/* Space between the graphs, so that each reads as a group. */
+.ol-og + .ol-og { margin-top: 6px; }
+.ol-og.cur { margin-bottom: 10px; }
+.ol-og.cur > .ol-og-tree { display: block; }
+.ol-og.cur > .ol-graph { background: var(--bg-alt); font-weight: 600; }
+.ol-num { flex: none; min-width: 1.4em; font: 11px var(--sans); color: var(--muted); text-align: right; }
 /* Collapsing the sidebar, per view: « at its top right hides it, and a
    thin strip with » in its place shows it again. On a narrow screen the
    sidebar is a drawer instead. */
-#side-hide, #side-show { display: none; }
+#side-hide, #side-show, #side-resize { display: none; }
 @media (min-width: 761px) {
   .side-closed #sidebar { display: none; }
-  #side-hide { position: absolute; top: 6px; left: 226px; z-index: 5; padding: 0 6px; line-height: 22px; font-size: 14px; }
+  #side-hide { position: absolute; top: 6px; left: calc(var(--side-w, 260px) - 34px); z-index: 5; padding: 0 6px; line-height: 22px; font-size: 14px; }
   body:not(.side-closed) #sidebar:not(.hidden) ~ #side-hide { display: block; }
   .side-closed #sidebar:not(.hidden) ~ #side-show { display: block; }
+  /* Its right edge: drag to change its width. */
+  body:not(.side-closed) #sidebar:not(.hidden) ~ #side-resize { display: block; }
+  #side-resize { position: absolute; top: 0; bottom: 0; left: calc(var(--side-w, 260px) - 4px); width: 8px; z-index: 4; cursor: col-resize; touch-action: none; }
+  #side-resize:hover, #side-resize.on { background: linear-gradient(to right, transparent 3px, var(--link) 3px 5px, transparent 5px); }
   #side-show { flex: none; width: 22px; padding: 8px 0 0; border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--panel); font-size: 14px; line-height: 1; vertical-align: top; text-align: center; align-self: stretch; }
 }
+/* Untracked files outside the analysis on a `stage` page: one line each. */
+.loose-list { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.loose-list .ientry.loose { border: 0; border-radius: 0; padding: 4px 14px; margin: 0; }
+.loose-list .ientry.loose + .ientry.loose { border-top: 1px solid var(--border); }
+.loose-list .loose-body > summary { display: none; }
+.loose-list .ientry.loose .irow { padding: 0; }
