@@ -1100,6 +1100,10 @@ a.gh-link, a.perma-link { font: 12px var(--sans); color: var(--muted); white-spa
 a.gh-link:hover, a.perma-link:hover { color: var(--link); }
 /* Octicons (icons.rs), as tall as the text around them. */
 svg.icon { width: 14px; height: 14px; fill: currentColor; flex: none; }
+/* In a button, on the text's middle. */
+button > svg.icon { vertical-align: -2px; }
+#side-btn > svg.icon { width: 16px; height: 16px; vertical-align: -3px; }
+#cv-undo > svg.icon { margin-right: 5px; }
 /* An item's GitHub link and permalink. */
 .item-links { display: inline-flex; align-items: center; gap: 8px; }
 .iacts .item-links { align-self: center; margin: 0 4px 0 6px; }
