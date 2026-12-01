@@ -1977,13 +1977,15 @@ fn load_offer() -> String {
 }
 
 /// The progress and the review actions in the header: "Next" while
-/// something is left, then "Finish review…" as the main action. "Clear"
-/// and "Exit review" sit apart.
+/// something is left, then "Finish review…" as the main action. "Marks…",
+/// the shortcut help and "Exit review" sit apart, in `.rv-aside`.
 pub fn update_progress() {
     update_groups();
     let (done, total) = progress();
     let html = match (done * 100).checked_div(total) {
-        None => format!(r#"<span class="dim">Nothing to review</span>{EXIT}"#),
+        None => format!(
+            r#"<span class="dim">Nothing to review</span><span class="rv-aside">{EXIT}</span>"#
+        ),
         Some(percent) => {
             let all = done == total;
             let did = if staging() { "decided" } else { "reviewed" };
@@ -1999,7 +2001,7 @@ pub fn update_progress() {
                     .to_string()
             };
             format!(
-                r#"<span class="rv-progress{}" title="Reviewed items and files"><span class="rv-count">{count}</span><span class="rv-meter"><span style="width:{percent}%"></span></span></span>{next}{finish}{load}<button id="rv-marks" title="Take your marks to another page, or clear them">Marks…</button>{EXIT}"#,
+                r#"<span class="rv-progress{}" title="Reviewed items and files"><span class="rv-count">{count}</span><span class="rv-meter"><span style="width:{percent}%"></span></span></span>{next}{finish}{load}<span class="rv-aside"><button id="rv-marks" title="Take your marks to another page, or clear them">Marks…</button>{EXIT}</span>"#,
                 if all { " all" } else { "" },
                 load = load_offer(),
                 finish = if staging() {
