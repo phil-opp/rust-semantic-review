@@ -298,6 +298,8 @@ fn function(old: &str, new: &str, kind: Kind, notes: Vec<String>, v: &mut Verdic
     ns.constness = None;
     os.safety = syn::Safety::Default;
     ns.safety = syn::Safety::Default;
+    unbind_mut(&mut os);
+    unbind_mut(&mut ns);
     let rest_same = os.to_token_stream().to_string() == ns.to_token_stream().to_string()
         && o.vis.to_token_stream().to_string() == n.vis.to_token_stream().to_string();
     match const_change {
@@ -321,6 +323,22 @@ fn function(old: &str, new: &str, kind: Kind, notes: Vec<String>, v: &mut Verdic
         } else {
             for n in notes {
                 v.breaking(n);
+            }
+        }
+    }
+}
+
+/// Drops the `mut` of by-value bindings (`mut self`, `mut a: u8`): it is
+/// local to the function's body, not part of its interface.
+fn unbind_mut(sig: &mut syn::Signature) {
+    for arg in &mut sig.inputs {
+        match arg {
+            // A reference's `mut` is in `kind`.
+            syn::FnArg::Receiver(r) => r.mutability = None,
+            syn::FnArg::Typed(pt) => {
+                if let syn::Pat::Ident(p) = &mut *pt.pat {
+                    p.mutability = None;
+                }
             }
         }
     }
@@ -808,6 +826,29 @@ mod tests {
         assert_eq!(
             level(Kind::Fn, "pub fn f()", "#[must_use]\npub fn f()"),
             Compatible
+        );
+        // A binding's `mut` is not part of the interface.
+        for (old, new) in [
+            ("pub fn f(mut self) -> Self", "pub fn f(self) -> Self"),
+            ("pub fn f(self: Box<Self>)", "pub fn f(mut self: Box<Self>)"),
+            ("pub fn f(mut a: u8)", "pub fn f(a: u8)"),
+        ] {
+            let base_public = HashSet::new();
+            let ctx = Context {
+                base_public: &base_public,
+            };
+            let b = item("t::f", Kind::Method, old, old, None);
+            let h = item("t::f", Kind::Method, new, new, None);
+            let c = classify(&ctx, Some(&b), Some(&h), &[], &[], None);
+            assert!(c.is_none(), "{old} → {new}: {:?}", c.map(|c| c.reasons));
+        }
+        assert_eq!(
+            level(Kind::Method, "pub fn f(&self)", "pub fn f(&mut self)"),
+            Breaking
+        );
+        assert_eq!(
+            level(Kind::Method, "pub fn f(mut self)", "pub fn f(&mut self)"),
+            Breaking
         );
         assert_eq!(
             level(Kind::Const, "pub const X: u8 = 1;", "pub const X: u8 = 2;"),
