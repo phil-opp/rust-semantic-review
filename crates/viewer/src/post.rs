@@ -1093,8 +1093,7 @@ fn head_check(api: &str, commit: &str, rev: &str) -> String {
     }
     format!(
         "head=$(gh api {api} --jq .head.sha 2>/dev/null)
-[ -z \"$head\" ] || [ \"$head\" = {commit} ] ||
-  echo \"Note: the pull request has commits that the page of this review does not show (it shows {rev}, the pull request is at $head). Look at the page of the latest Rust Semantic Review comment for what changed.\" >&2
+[ \"${{head:-{commit}}}\" = {commit} ] || echo \"Note: this review is of {rev}, but the pull request is now at $head.\" >&2
 "
     )
 }
@@ -1924,7 +1923,7 @@ mod tests {
     fn command_checks_the_head_first() {
         let check = head_check("repos/o/r/pulls/7", "abc123", "abc");
         assert!(check.starts_with(
-            "head=$(gh api repos/o/r/pulls/7 --jq .head.sha 2>/dev/null)\n[ -z \"$head\" ] || [ \"$head\" = abc123 ] ||\n  echo \"Note: "
+            "head=$(gh api repos/o/r/pulls/7 --jq .head.sha 2>/dev/null)\n[ \"${head:-abc123}\" = abc123 ] || echo \"Note: "
         ));
         // It is inside the command's single quotes.
         assert!(!check.contains(['\'', '\\']) && check.ends_with(" >&2\n"));
