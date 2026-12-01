@@ -717,35 +717,57 @@ fn main_target(d: &Data, k: &str) -> bool {
 }
 
 /// Whether the graphs of crate `k` get a heading of their own under
-/// their package's: when the package has graphs in other targets too, or
-/// when `k` isn't the target the package is named for.
+/// their box's: when its package has graphs in other targets too, so
+/// that the box is the package's.
 pub fn names_target(d: &Data, gs: &Graphs, k: &str) -> bool {
     let package = package_of(d, k);
-    !main_target(d, k)
-        || gs
-            .graphs
-            .iter()
-            .any(|g| home(g) != k && package_of(d, home(g)) == package)
+    gs.graphs
+        .iter()
+        .any(|g| home(g) != k && package_of(d, home(g)) == package)
 }
 
-/// A package's heading: its name, "example" for an example package, and
-/// where its manifest is.
-pub fn package_html(d: &Data, k: &str) -> String {
+/// The title of the box of crate `k`'s package, by what it holds. A
+/// package is a "crate" as in common usage and on crates.io, by its
+/// package name: "crate `dora-cli`" for a library, or for a package with
+/// graphs in several targets, which then get a heading each inside. A
+/// package under `examples/` is "example `filter`"; a binary-only
+/// package "binary `tool`"; a lone integration test, example or bench
+/// of a package is titled by that target, "test `e2e`".
+pub fn box_title_html(d: &Data, gs: &Graphs, k: &str) -> String {
     let t = d.target(k);
-    let tag = if example_package(&t) {
-        r#" <span class="cg-tag" title="A workspace member under examples/: example code, though Cargo builds it as an ordinary package">example</span>"#
-    } else {
-        ""
-    };
     let at = match package_dir(&t) {
         "" if t.manifest.is_empty() => String::new(),
         "" => r#" <span class="cg-at">Cargo.toml</span>"#.to_string(),
         dir => format!(r#" <span class="cg-at">{}</span>"#, esc(dir)),
     };
-    format!(
-        r#"<span class="dim">package</span> <code>{}</code>{tag}{at}"#,
-        esc_name(&t.package)
-    )
+    let example = example_package(&t);
+    if names_target(d, gs, k) {
+        let tag = if example {
+            r#" <span class="cg-tag" title="A workspace member under examples/: example code, though Cargo builds it as an ordinary package">example</span>"#
+        } else {
+            ""
+        };
+        format!(
+            r#"<span class="dim">crate</span> <code>{}</code>{tag}{at}"#,
+            esc_name(&t.package)
+        )
+    } else if example && main_target(d, k) {
+        format!(
+            r#"<span class="dim" title="A workspace member under examples/: example code, though Cargo builds it as an ordinary package">example</span> <code>{}</code>{at}"#,
+            esc_name(&t.package)
+        )
+    } else if main_target(d, k) && t.kind == "lib" {
+        format!(
+            r#"<span class="dim">crate</span> <code>{}</code>{at}"#,
+            esc_name(&t.package)
+        )
+    } else if main_target(d, k) {
+        format!("{}{at}", crate_html(d, k))
+    } else {
+        // An integration test, an example of a package, …: by its own
+        // root file, since the package's directory doesn't locate it.
+        target_html(d, k)
+    }
 }
 
 /// A target's heading under its package's: its kind and name, and its
@@ -1281,7 +1303,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             }
             graphs.push_str(&format!(
                 r#"<section class="cg-pkg"><div class="cg-pkg-h">{}</div>"#,
-                package_html(d, h)
+                box_title_html(d, gs, h)
             ));
         }
         if let (true, Some(h)) = (target, home) {
@@ -1838,14 +1860,15 @@ mod tests {
             homes,
             vec!["bin:filter", "bin:core_cli", "core", "test:e2e"]
         );
-        // A package's first graph starts it; `core`'s targets are named,
-        // since it has graphs in several of them, the example package's
-        // binary isn't.
+        // A package's first graph starts its box; `core`'s targets are
+        // named, since it has graphs in several of them, the example
+        // package's binary isn't: its box is titled by it.
         assert_eq!(heads(&d, &gs, 0, None), (true, false));
         assert_eq!(heads(&d, &gs, 1, Some(0)), (true, true));
         assert_eq!(heads(&d, &gs, 2, Some(1)), (false, true));
-        assert!(package_html(&d, "bin:filter").contains("example"));
-        assert!(!package_html(&d, "core").contains("example"));
+        assert!(box_title_html(&d, &gs, "bin:filter").contains("example"));
+        assert!(box_title_html(&d, &gs, "core").contains("crate"));
+        assert!(!box_title_html(&d, &gs, "core").contains("example"));
         assert_eq!(d.target_label("test:e2e"), "test e2e");
         assert_eq!(d.target_label("bin:core_cli"), "binary core-cli");
     }

@@ -128,7 +128,7 @@ fn crate_head(app: &App, gs: &Graphs, i: usize, prev: Option<usize>) -> String {
         out.push_str(&format!(
             r#"<div class="ol-crate" title="{}">{}</div>"#,
             esc(&d.target(h).manifest),
-            graphs::package_html(d, h)
+            graphs::box_title_html(d, gs, h)
         ));
     }
     if target {
