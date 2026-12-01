@@ -935,6 +935,9 @@ body:not(.reviewing) .card-rv:has(.rvc.open) { display: none; }
 .rv-editor textarea, .rv-finish textarea { width: 100%; box-sizing: border-box; font: 14px var(--sans); padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); resize: vertical; }
 .rv-finish #rv-out { font: 12px var(--mono); margin-top: 8px; }
 .rv-finish .rv-fallback { margin: 6px 0; font-size: 13px; }
+/* The marks don't fit into the review: more than a side note. */
+.rv-finish .rv-warn { color: var(--text); border-left: 3px solid var(--changed); background: var(--changed-bg); padding: 6px 10px; border-radius: 4px; }
+.rv-finish #rv-posted { margin-top: 12px; border-top: 1px solid var(--border); }
 .rv-finish .rv-quick { margin: 10px 0 4px; }
 .rv-finish .rv-fallback > summary { cursor: pointer; color: var(--link); width: fit-content; }
 .rv-editor .sub, .rv-finish .sub { color: var(--muted); font-size: 13px; margin: 6px 0; }
