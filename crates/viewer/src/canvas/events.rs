@@ -118,6 +118,12 @@ pub fn on_click(app: &mut App, el: &Element) -> bool {
             render(app);
         }
         Some("cv-fit") => fit_view(),
+        Some("cv-zoom-in") => super::zoom::zoom_by(app, super::zoom::BUTTON_STEP),
+        Some("cv-zoom-out") => super::zoom::zoom_by(app, 1.0 / super::zoom::BUTTON_STEP),
+        Some("cv-zoom-reset") => {
+            let k = app.s.canvas.pan.k;
+            super::zoom::zoom_by(app, 1.0 / k);
+        }
         Some("cv-clear") => {
             app.s.canvas.groups.clear();
             app.s.canvas.links.clear();
@@ -653,10 +659,7 @@ pub fn on_wheel(app: &mut App, el: &Element, ev: &WheelEvent) {
             ev.client_x() as f64 - r.left(),
             ev.client_y() as f64 - r.top(),
         );
-        let k = (c.pan.k * (-dy * 0.0015).exp()).clamp(0.2, 2.0);
-        c.pan.x = mx - (mx - c.pan.x) * k / c.pan.k;
-        c.pan.y = my - (my - c.pan.y) * k / c.pan.k;
-        c.pan.k = k;
+        c.pan = super::zoom::zoomed(c.pan, (-dy * 0.0015).exp(), mx, my);
         apply_pan(c);
         return;
     }
