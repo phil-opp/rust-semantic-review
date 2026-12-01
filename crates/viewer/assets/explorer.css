@@ -1,15 +1,17 @@
 /* Colors: each is `light-dark(<light>, <dark>)`, picked by `color-scheme`.
    That follows the system theme unless a theme is chosen in the settings,
-   which sets `data-theme` on the root element. */
+   which sets `data-theme` on the root element. The neutrals, the link
+   color and the shapes of controls follow GitHub's Primer, since reviewers
+   come to the page from a pull request. */
 :root {
-  --bg: light-dark(#ffffff, #1b1b1f);
-  --bg-alt: light-dark(#f5f5f5, #232328);
-  --bg-code: light-dark(#f6f6f6, #26262c);
-  --panel: light-dark(#fafafa, #202025);
-  --border: light-dark(#a8a8a8, #686874);
-  --text: light-dark(#111111, #f0f0f0);
-  --muted: light-dark(#444444, #c6c6ce);
-  --link: light-dark(#2a6fb0, #6fb3f2);
+  --bg: light-dark(#ffffff, #0d1117);
+  --bg-alt: light-dark(#eff2f5, #212830);
+  --bg-code: light-dark(#f6f8fa, #151b23);
+  --panel: light-dark(#f6f8fa, #151b23);
+  --border: light-dark(#d1d9e0, #3d444d);
+  --text: light-dark(#1f2328, #f0f6fc);
+  --muted: light-dark(#59636e, #9198a1);
+  --link: light-dark(#0969da, #58a6ff);
   --type: light-dark(#ad378a, #e48fd0);
   --trait: light-dark(#6e4fc4, #b79cff);
   --fn: light-dark(#8f6529, #e0b27a);
@@ -42,8 +44,11 @@
   --reviewed-bg: light-dark(#e3f4f7, #12343a);
   --unsafe: #ffd33d;
   --hazard: repeating-linear-gradient(-45deg, #f2c200 0 6px, #111111 6px 12px);
-  --shadow: 0 1px 3px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.5)),
-    0 4px 14px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.35));
+  --shadow: 0 1px 2px light-dark(rgba(31, 35, 40, 0.06), rgba(1, 4, 9, 0.6)),
+    0 4px 12px light-dark(rgba(31, 35, 40, 0.08), rgba(1, 4, 9, 0.4));
+  /* Buttons: a quiet fill and a hairline shadow, as on GitHub. */
+  --btn-bg: light-dark(#f6f8fa, #212830);
+  --btn-hover: light-dark(#eff2f5, #262c36);
   --code-font: "Iosevka", var(--mono);
   --code-size: 13px;
   --mono: "Source Code Pro", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
@@ -58,7 +63,7 @@ html, body { margin: 0; height: 100%; }
 body {
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.45 var(--sans);
+  font: 14px/1.5 var(--sans);
   overflow: hidden;
   /* The header takes its height (two rows, more on a narrow screen), the
      layout below the rest. */
@@ -70,15 +75,17 @@ body {
 button, a.btn {
   font: inherit;
   font-size: 13px;
+  font-weight: 500;
   color: inherit;
-  background: var(--bg-alt);
+  background: var(--btn-bg);
   border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 2px 8px;
+  border-radius: 6px;
+  box-shadow: 0 1px 0 light-dark(rgba(31, 35, 40, 0.04), transparent);
+  padding: 2px 10px;
   cursor: pointer;
 }
 a.btn { display: inline-block; line-height: normal; white-space: nowrap; }
-button:hover, a.btn:hover { border-color: var(--link); }
+button:hover, a.btn:hover { background: var(--btn-hover); }
 button.on, a.btn.on { background: var(--link); color: var(--bg); border-color: var(--link); }
 a { color: var(--link); text-decoration: none; cursor: pointer; }
 /* The code font and size are viewer settings (see settings.rs). */
@@ -98,7 +105,7 @@ code { font-size: .92em; }
   background: var(--panel);
 }
 .top-row { height: 44px; display: flex; align-items: center; gap: 18px; padding: 0 14px; }
-.top-row.sub { height: 39px; border-top: 1px solid var(--border); gap: 14px; }
+.top-row.sub { height: 39px; gap: 14px; }
 #settings-btn { white-space: nowrap; }
 .brand { font-weight: 700; white-space: nowrap; }
 #stage-switch { flex: none; }
@@ -118,10 +125,13 @@ code { font-size: .92em; }
 /* Hidden while the overview's own heading shows the title. */
 #pr-title { transition: opacity .15s; }
 #pr-title.on-page { opacity: 0; visibility: hidden; }
-#views { display: flex; gap: 4px; }
-#views a.btn { padding: 4px 12px; }
+/* The views are tabs, underlined when selected, as on a pull request. */
+#views { display: flex; gap: 4px; align-self: stretch; }
+#views a.btn { display: flex; align-items: center; padding: 0 10px; border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; box-shadow: none; color: var(--text); }
+#views a.btn:hover { border-bottom-color: var(--border); }
+#views a.btn.on { background: none; color: var(--text); font-weight: 600; border-bottom-color: light-dark(#fd8c73, #f78166); }
 .search { position: relative; }
-#search { font: inherit; font-size: 13px; padding: 4px 8px; width: 220px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); }
+#search { font: inherit; font-size: 13px; padding: 4px 10px; width: 220px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
 #search-results {
   position: absolute; right: 0; top: 32px; width: 420px; max-height: 60vh; overflow: auto;
   background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); z-index: 50; display: none;
@@ -184,19 +194,19 @@ code { font-size: .92em; }
 .st-test { color: var(--muted); background: transparent; border: 1px solid var(--border); }
 .st-testfn { color: var(--text); background: var(--bg-alt); }
 .st-inner { color: var(--changed); background: transparent; border: 1px solid var(--changed-bg); }
-.vis { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
-.vis.pub { color: var(--added); border-color: var(--added-bg); }
+.vis { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
+.vis.pub { color: var(--added); background: var(--added-bg); border-color: color-mix(in srgb, var(--added) 30%, transparent); }
 .kind { font: 600 11px var(--sans); text-transform: lowercase; color: var(--muted); }
 /* Centered on the file name's capitals rather than on its line box, which
    reaches lower for descenders. */
 svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; transform: translateY(-2.5px); }
 /* SemVer labels: differ in border style and icon too, not only in color. */
-.api { display: inline-block; font: 600 11px/16px var(--sans); padding: 0 6px; border-radius: 3px; white-space: nowrap; cursor: help; }
-.api-breaking { color: var(--removed); border: 1.5px solid var(--removed); }
-.api-unknown { color: var(--changed); border: 1.5px dashed var(--changed); }
+.api { display: inline-block; font: 600 11px/16px var(--sans); padding: 0 7px; border-radius: 8px; white-space: nowrap; cursor: help; }
+.api-breaking { color: var(--removed); background: var(--removed-bg); border: 1px solid var(--removed); }
+.api-unknown { color: var(--changed); background: var(--changed-bg); border: 1px dashed var(--changed); }
 .api-compatible { color: var(--muted); border: 1px dotted var(--muted); }
 .api-why { margin: 0; padding-left: 18px; font-size: 13px; }
-.api-why.api-breaking, .api-why.api-unknown, .api-why.api-compatible { border: none; padding: 0 0 0 18px; display: block; cursor: auto; font: 13px var(--sans); color: var(--text); }
+.api-why.api-breaking, .api-why.api-unknown, .api-why.api-compatible { border: none; background: none; padding: 0 0 0 18px; display: block; cursor: auto; font: 13px var(--sans); color: var(--text); }
 .api-why.api-breaking li::marker { color: var(--removed); }
 .api-why.api-compatible { color: var(--muted); }
 .api-why .api-confirmed { color: var(--muted); list-style: none; margin-left: -14px; }
@@ -699,9 +709,9 @@ details.private-def .sigbox { margin-top: 4px; }
 /* Added and removed items: every part is new (or gone), so the item as a
    whole is marked: a badge, and a tinted, bordered background around it
    (solid for added, dashed for removed). */
-.st.badge { font-weight: 700; text-transform: uppercase; letter-spacing: .05em; font-size: 10.5px; padding: 1px 7px; }
-.st-added.badge { background: var(--added); color: var(--bg); }
-.st-removed.badge { background: var(--removed); color: var(--bg); }
+.st.badge { padding: 0 7px; }
+.st-added.badge { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--added) 40%, transparent); }
+.st-removed.badge { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--removed) 40%, transparent); }
 .card.cs-added { background: color-mix(in srgb, var(--added-bg) 55%, var(--bg)); border: 1px solid color-mix(in srgb, var(--added) 70%, transparent); border-top: 4px solid var(--added); }
 .card.cs-removed { background: color-mix(in srgb, var(--removed-bg) 55%, var(--bg)); border: 1px dashed var(--removed); border-top: 4px dashed var(--removed); }
 .whole, .irow.added, .irow.removed { border-radius: 6px; padding: 8px 10px; margin: 0 -10px; }
