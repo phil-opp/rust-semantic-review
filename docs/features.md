@@ -197,8 +197,6 @@ The call graph one item at a time, made for phones, where the canvas needs a lot
 
 ## Structure view
 
-How the change spreads over the modules, in two modes:
-- **Module map** (default): the module tree as boxes, each module's submodules below it and shifted to the right, wrapping into as many rows as the view's width needs, so the map scrolls down rather than sideways. Each box lists its changed items, exposed ones first and private ones below a dashed line; private modules have a dashed border. One arrow per pair of modules whose items call each other, labeled with the number of calls. Arrows run horizontally and vertically around the boxes, never through them, and leave and enter boxes at right angles; hovering a module highlights its arrows. With many arrows they stay faint until hovered. Long lists are cut after 8 items, with a link to the module page.
-- **Matrix**: modules against modules; each cell counts the calls from the row's module into the column's that involve a change. Hovering a cell lists the calls, clicking it opens them on the canvas.
+How the change spreads over the modules, as a **module map**: the module tree as boxes, each module's submodules below it and shifted to the right, wrapping into as many rows as the view's width needs, so the map scrolls down rather than sideways. Each box lists its changed items, exposed ones first and private ones below a dashed line; private modules have a dashed border. One arrow per pair of modules whose items call each other, labeled with the number of calls. Arrows run horizontally and vertically around the boxes, never through them, and leave and enter boxes at right angles; hovering a module highlights its arrows. With many arrows they stay faint until hovered. Long lists are cut after 8 items, with a link to the module page.
 
 "uses" adds type uses to the calls, "all items" includes unchanged items. Drag the background to pan the view, as on the canvas; the mouse wheel scrolls it.
