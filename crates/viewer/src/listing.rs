@@ -232,23 +232,44 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
         Part::Graph(i) => reached_from(d, &gs.graphs[i]),
         _ => HashSet::new(),
     };
+    // Tests that reach no graph are under the heading of their module or
+    // integration test, so their cards leave the module out.
+    let by_module = s.part == Part::Tests;
+    let mut last_module: Option<String> = None;
     let mut groups: String = s
         .groups
         .iter()
         .map(|g| {
+            let heading = match g.first().filter(|_| by_module) {
+                Some(id) => {
+                    let m = crate::graphs::test_group(d, id);
+                    if last_module.as_ref() == Some(&m) {
+                        String::new()
+                    } else {
+                        let h = format!(
+                            r#"<div class="cg-mod-h cgi-mod-h">{}</div>"#,
+                            crate::graphs::module_heading_html(d, &m, gs.by_crate)
+                        );
+                        last_module = Some(m);
+                        h
+                    }
+                }
+                None => String::new(),
+            };
             let caller = g.first().and_then(|id| callers.get(id.as_str()));
             let above = !starts.is_empty()
                 && g.first().is_some_and(|id| {
                     let paths = crate::impact::impact(d, id).paths;
                     !paths.is_empty() && paths.iter().all(|p| starts.contains(&p[0]))
                 });
-            group_html(
-                d,
-                g,
-                caller.map_or("", String::as_str),
-                module.is_none(),
-                above,
-            )
+            heading
+                + &group_html(
+                    d,
+                    g,
+                    caller.map_or("", String::as_str),
+                    module.is_none() && !by_module,
+                    above,
+                )
         })
         .collect();
     // The graph's structure, under the heading, so that the section can be

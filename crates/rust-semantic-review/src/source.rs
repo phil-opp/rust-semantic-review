@@ -43,6 +43,12 @@ pub struct CrateSrc {
     /// `[package.metadata.rust-semantic-review]`, for crates that don't follow
     /// SemVer on purpose (internal crates).
     pub allow_breaking: bool,
+    /// The Cargo package's name, as in its manifest.
+    pub package: String,
+    /// The Cargo target: its kind (`lib`, `bin`, `example`, `test`,
+    /// `bench`, `build`) and its name as in the manifest (dashes kept).
+    pub kind: &'static str,
+    pub target: String,
 }
 
 /// Where the two trees of a checkout come from in a git repository.
@@ -1140,6 +1146,13 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
                 version: version.clone(),
                 publish,
                 allow_breaking,
+                package: name.to_string(),
+                kind: "lib",
+                target: lib
+                    .and_then(|l| l.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or(name)
+                    .to_string(),
             });
             // The other targets use the library by its name.
             deps.push(lib_name.clone());
@@ -1147,6 +1160,7 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
         // Binaries, the build script, examples, tests and benches: each is
         // a crate of its own, named `kind:name` (a name no path can use).
         let mut seen: BTreeSet<PathBuf> = crates.iter().map(|c| c.root_file.clone()).collect();
+        let package_name = name;
         for (kind, name, file) in targets(&value, dir, package, name) {
             if !file.is_file() || !seen.insert(file.clone()) {
                 continue;
@@ -1164,6 +1178,9 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
                 version: version.clone(),
                 publish,
                 allow_breaking,
+                package: package_name.to_string(),
+                kind,
+                target: name.clone(),
             });
         }
     }
@@ -1196,6 +1213,31 @@ fn rename_duplicate_libs(crates: &mut [CrateSrc], libs: &[(usize, String)]) {
             }
         }
     }
+}
+
+/// Each crate's Cargo target, by crate id: the head's, and the base's for
+/// a crate the head no longer has.
+pub fn crate_targets(base: &Path, head: &Path) -> BTreeMap<String, model::CrateTarget> {
+    let mut targets = BTreeMap::new();
+    for root in [head, base] {
+        for c in find_crates(root) {
+            let manifest = c
+                .manifest_dir
+                .join("Cargo.toml")
+                .strip_prefix(root)
+                .map_or_else(
+                    |_| "Cargo.toml".into(),
+                    |p| p.to_string_lossy().replace('\\', "/"),
+                );
+            targets.entry(c.name).or_insert(model::CrateTarget {
+                package: c.package,
+                kind: c.kind.to_string(),
+                name: c.target,
+                manifest,
+            });
+        }
+    }
+    targets
 }
 
 /// The library crates' versions in both trees, by crate name.

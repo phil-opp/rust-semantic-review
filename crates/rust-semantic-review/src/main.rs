@@ -453,6 +453,7 @@ fn analyze_all(
         project: checkout.project.clone(),
         commits: Vec::new(),
         versions: Default::default(),
+        targets: Default::default(),
         run_url: None,
         stage: checkout.stage.clone(),
     };
@@ -558,12 +559,14 @@ fn compare(
         format!("base: {base_note}; head: {head_note}")
     };
     let versions = source::crate_versions(base_dir, head_dir);
+    let targets = source::crate_targets(base_dir, head_dir);
     let mut output = merge::merge(
         base,
         head,
         model::Meta {
             resolution,
             versions,
+            targets,
             ..meta
         },
     );

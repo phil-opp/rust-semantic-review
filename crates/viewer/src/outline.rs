@@ -114,21 +114,31 @@ fn graph_name(app: &App, g: &Graph) -> String {
     name
 }
 
-/// The crate heading before the `i`th graph, when the graphs are grouped
-/// by crate and it starts a crate (`prev`: the graph listed before it).
+/// The package and target headings before the `i`th graph, when the
+/// graphs are grouped (`prev`: the graph listed before it); see
+/// [`graphs::heads`].
 fn crate_head(app: &App, gs: &Graphs, i: usize, prev: Option<usize>) -> String {
+    let d = &app.d;
+    let (package, target) = graphs::heads(d, gs, i, prev);
     let Some(h) = gs.home(i) else {
         return String::new();
     };
-    if prev.is_some_and(|p| gs.home(p) == Some(h)) {
-        return String::new();
+    let mut out = String::new();
+    if package {
+        out.push_str(&format!(
+            r#"<div class="ol-crate" title="{}">{}</div>"#,
+            esc(&d.target(h).manifest),
+            graphs::package_html(d, h)
+        ));
     }
-    format!(
-        r#"<div class="ol-crate"{}>{}</div>"#,
-        graphs::crate_dir(&app.d, h)
-            .map_or(String::new(), |dir| format!(r#" title="{}""#, esc(&dir))),
-        graphs::crate_html(h)
-    )
+    if target {
+        out.push_str(&format!(
+            r#"<div class="ol-crate ol-tgt" title="{}">{}</div>"#,
+            esc(&d.item(h).map_or(String::new(), |it| it.info.file.clone())),
+            graphs::crate_html(d, h)
+        ));
+    }
+    out
 }
 
 /// One item's row. `from` is the card a new card opens next to.

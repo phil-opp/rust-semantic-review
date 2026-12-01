@@ -22,6 +22,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             project: None,
             commits: Vec::new(),
             versions: Default::default(),
+            targets: Default::default(),
             run_url: None,
             stage: None,
         },
@@ -2308,4 +2309,50 @@ impl Crate {
         }]
     );
     assert!(out.items["t::Num"].moved_lines.is_empty());
+}
+
+#[test]
+fn crate_targets_name_the_package_and_target() {
+    let dir = write_crate(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"my-tool\"\nversion = \"1.0.0\"\n[workspace]\nmembers = [\"examples/pipe/filter\"]\n",
+        ),
+        ("src/lib.rs", ""),
+        ("src/main.rs", "fn main() {}\n"),
+        ("tests/end-to-end.rs", "fn run() {}\n"),
+        ("examples/pipe/filter/src/main.rs", "fn main() {}\n"),
+        (
+            "examples/pipe/filter/Cargo.toml",
+            "[package]\nname = \"pipe-filter\"\nversion = \"0.1.0\"\n",
+        ),
+    ]);
+    let targets = crate::source::crate_targets(dir.path(), dir.path());
+    let t = |k: &str| {
+        let t = &targets[k];
+        (
+            t.package.as_str(),
+            t.kind.as_str(),
+            t.name.as_str(),
+            t.manifest.as_str(),
+        )
+    };
+    assert_eq!(t("my_tool"), ("my-tool", "lib", "my-tool", "Cargo.toml"));
+    assert_eq!(
+        t("bin:my_tool"),
+        ("my-tool", "bin", "my-tool", "Cargo.toml")
+    );
+    assert_eq!(
+        t("test:end_to_end"),
+        ("my-tool", "test", "end-to-end", "Cargo.toml")
+    );
+    assert_eq!(
+        t("bin:pipe_filter"),
+        (
+            "pipe-filter",
+            "bin",
+            "pipe-filter",
+            "examples/pipe/filter/Cargo.toml"
+        )
+    );
 }

@@ -314,16 +314,18 @@ pub fn graphs(d: &Data) -> Graphs {
         })
         .collect();
     graphs.sort_by_key(|g| std::cmp::Reverse(g.rows.len()));
-    // The graphs of a crate together, the crates in the order of their
-    // largest graph, so that the graph numbers count up through the
-    // groups.
-    let mut rank: HashMap<&str, usize> = HashMap::new();
+    // The graphs of a package together, and within it those of each of
+    // its targets, both in the order of their largest graph, so that the
+    // graph numbers count up through the groups.
+    let mut packages: HashMap<String, usize> = HashMap::new();
+    let mut targets: HashMap<String, usize> = HashMap::new();
     for g in &graphs {
-        let n = rank.len();
-        rank.entry(home(g)).or_insert(n);
+        let n = packages.len();
+        packages.entry(package_of(d, home(g))).or_insert(n);
+        let n = targets.len();
+        targets.entry(home(g).to_string()).or_insert(n);
     }
-    let rank: HashMap<String, usize> = rank.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-    graphs.sort_by_key(|g| rank[home(g)]);
+    graphs.sort_by_key(|g| (packages[&package_of(d, home(g))], targets[home(g)]));
 
     // Types and constants, of every graph that uses them.
     let mut used = HashSet::new();
@@ -448,6 +450,14 @@ pub fn graphs(d: &Data) -> Graphs {
             out.other.push(id);
         }
     }
+    // The tests of a module (or integration test) together, in the order
+    // of their first test, as the lists group them.
+    let mut first: HashMap<String, usize> = HashMap::new();
+    for id in &out.tests {
+        let n = first.len();
+        first.entry(test_group(d, id)).or_insert(n);
+    }
+    out.tests.sort_by_key(|id| first[&test_group(d, id)]);
     out
 }
 
@@ -655,62 +665,179 @@ fn by_crate(d: &Data, graphs: &[Graph]) -> bool {
     homes.len() > 1 || (libraries > 1 && !homes.is_empty())
 }
 
-/// A crate's kind and name: ("binary", "tool") for `bin:tool`.
-fn kind_and_name(k: &str) -> (&str, &str) {
-    match k.split_once(':') {
-        None => ("crate", k),
-        Some(("bin", name)) => ("binary", name),
-        Some(("build", name)) => ("build script of", name),
-        Some((kind, name)) => (kind, name),
-    }
-}
-
-/// A crate's kind and name: "crate `core`", "binary `tool`", "example
-/// `demo`", "test `e2e`".
-pub fn crate_html(k: &str) -> String {
-    let (kind, name) = kind_and_name(k);
+/// A crate's Cargo target: "crate `core`" for a library, "binary
+/// `tool`", "example `demo`", "test `e2e`".
+pub fn crate_html(d: &Data, k: &str) -> String {
+    let (kind, name) = d.target_kind_and_name(k);
     format!(
         r#"<span class="dim">{}</span> <code>{}</code>"#,
         esc(kind),
-        esc_name(name)
+        esc_name(&name)
     )
 }
 
-/// Where crate `k` is in the repository: its package's directory for a
-/// `src/lib.rs` or `src/main.rs`, else its root file (an example, a test
-/// in `tests/`). `None` at the top of the repository.
-pub fn crate_dir(d: &Data, k: &str) -> Option<String> {
-    let file = d.item(k)?.info.file.as_str();
-    let dir = ["src/lib.rs", "src/main.rs"]
-        .iter()
-        .find_map(|f| file.strip_suffix(f))
-        .map_or(file, |dir| dir.trim_end_matches('/'));
-    (!dir.is_empty()).then(|| dir.to_string())
+/// The package that crate `k` is built from, by its manifest: the key
+/// that the graphs are grouped by.
+pub fn package_of(d: &Data, k: &str) -> String {
+    let t = d.target(k);
+    if t.manifest.is_empty() {
+        t.package
+    } else {
+        t.manifest
+    }
 }
 
-/// Module `m`'s path with its crate: "`core::parser`", or with the kind
-/// of a crate that isn't a library, "binary `tool::cli`".
-fn crate_path_html(m: &str) -> String {
+/// The directory of a package's manifest, `""` at the top.
+fn package_dir(t: &model::CrateTarget) -> &str {
+    t.manifest
+        .strip_suffix("Cargo.toml")
+        .unwrap_or("")
+        .trim_end_matches('/')
+}
+
+/// A package that is a workspace member under an `examples/` directory,
+/// like dora's example nodes. Cargo builds them as ordinary packages
+/// (their `main` is a binary), but by the same convention by which it
+/// finds a package's own examples in `examples/`, they are example code.
+fn example_package(t: &model::CrateTarget) -> bool {
+    package_dir(t).split('/').any(|c| c == "examples")
+}
+
+/// Whether crate `k` is what its package is named for: its library, or
+/// the binary of a package without one (`src/main.rs`), so that the
+/// package's heading says it already.
+fn main_target(d: &Data, k: &str) -> bool {
+    let t = d.target(k);
+    t.kind == "lib"
+        || (t.kind == "bin"
+            && t.name == t.package
+            && !d.roots().iter().any(|r| {
+                r != k && d.target(r).kind == "lib" && package_of(d, r) == package_of(d, k)
+            }))
+}
+
+/// Whether the graphs of crate `k` get a heading of their own under
+/// their package's: when the package has graphs in other targets too, or
+/// when `k` isn't the target the package is named for.
+pub fn names_target(d: &Data, gs: &Graphs, k: &str) -> bool {
+    let package = package_of(d, k);
+    !main_target(d, k)
+        || gs
+            .graphs
+            .iter()
+            .any(|g| home(g) != k && package_of(d, home(g)) == package)
+}
+
+/// A package's heading: its name, "example" for an example package, and
+/// where its manifest is.
+pub fn package_html(d: &Data, k: &str) -> String {
+    let t = d.target(k);
+    let tag = if example_package(&t) {
+        r#" <span class="cg-tag" title="A workspace member under examples/: example code, though Cargo builds it as an ordinary package">example</span>"#
+    } else {
+        ""
+    };
+    let at = match package_dir(&t) {
+        "" if t.manifest.is_empty() => String::new(),
+        "" => r#" <span class="cg-at">Cargo.toml</span>"#.to_string(),
+        dir => format!(r#" <span class="cg-at">{}</span>"#, esc(dir)),
+    };
+    format!(
+        r#"<span class="dim">package</span> <code>{}</code>{tag}{at}"#,
+        esc_name(&t.package)
+    )
+}
+
+/// A target's heading under its package's: its kind and name, and its
+/// root file.
+pub fn target_html(d: &Data, k: &str) -> String {
+    let file = d.item(k).map_or(String::new(), |it| {
+        format!(r#" <span class="cg-at">{}</span>"#, esc(&it.info.file))
+    });
+    format!("{}{file}", crate_html(d, k))
+}
+
+/// Which headings start before the `i`th graph, when the graphs are
+/// grouped (`prev`: the graph listed before it): its package's, and its
+/// target's if [`names_target`].
+pub fn heads(d: &Data, gs: &Graphs, i: usize, prev: Option<usize>) -> (bool, bool) {
+    let Some(h) = gs.home(i) else {
+        return (false, false);
+    };
+    let prev = prev.and_then(|p| gs.home(p));
+    let package = prev.is_none_or(|p| package_of(d, p) != package_of(d, h));
+    let target = prev != Some(h) && names_target(d, gs, h);
+    (package, target)
+}
+
+/// The heading of the changed tests of module `m`, which the lists of
+/// tests group them by: an integration test (or other crate root) by its
+/// target, "test `e2e`"; a module by its path, "`parser::tests`". A
+/// module of a binary, example, … is followed by its target ("`cli::tests`
+/// in binary `tool`"), and one of a library has its crate when the graphs
+/// are `grouped`, as a library's path names it.
+pub fn module_heading_html(d: &Data, m: &str, grouped: bool) -> String {
+    if d.item(m).is_some_and(|it| d.is_root(it)) {
+        return crate_html(d, m);
+    }
+    let k = crate_of(m);
+    match m.strip_prefix(k).and_then(|r| r.strip_prefix("::")) {
+        // A binary's, test's, … path starts with an id like `bin:tool`,
+        // which no code can name, so its target is named apart.
+        Some(rest) if k.contains(':') => format!(
+            r#"<code>{}</code> <span class="dim">in</span> {}"#,
+            esc_name(rest),
+            crate_html(d, k)
+        ),
+        _ if grouped => format!("<code>{}</code>", esc_name(m)),
+        _ => format!("<code>{}</code>", esc_name(d.short_path(m))),
+    }
+}
+
+/// The module that the lists of tests group item `id` under: its own.
+pub fn test_group(d: &Data, id: &str) -> String {
+    d.item(id)
+        .map_or_else(|| crate_of(id).to_string(), |it| it.info.module.clone())
+}
+
+/// Changed tests, by their module or integration test, each module's
+/// tests under its heading (see [`module_heading_html`]).
+fn tests_by_module_html(d: &Data, ids: &[String], grouped: bool) -> String {
+    let mut order: Vec<String> = Vec::new();
+    let mut by: HashMap<String, Vec<String>> = HashMap::new();
+    for id in ids {
+        let m = test_group(d, id);
+        if !by.contains_key(&m) {
+            order.push(m.clone());
+        }
+        by.entry(m).or_default().push(id.clone());
+    }
+    order
+        .iter()
+        .map(|m| {
+            format!(
+                r#"<div class="cg-mod-h">{}</div>{}"#,
+                module_heading_html(d, m, grouped),
+                bullets(changed_links(d, &by[m], None), usize::MAX, "")
+            )
+        })
+        .collect()
+}
+
+/// Module `m`'s path with its crate: "`core::parser`", or with the
+/// target of a crate that isn't a library, "binary `tool::cli`".
+fn crate_path_html(d: &Data, m: &str) -> String {
     let k = crate_of(m);
     if !k.contains(':') {
         return format!("<code>{}</code>", esc_name(m));
     }
-    let (kind, name) = kind_and_name(k);
+    let (kind, name) = d.target_kind_and_name(k);
     format!(
         r#"<span class="dim">{}</span> <code>{}{}</code>"#,
         esc(kind),
-        esc_name(name),
+        esc_name(&name),
         esc_name(&m[k.len()..])
     )
-}
-
-/// The heading of crate `k`'s graphs: its kind and name, and where it
-/// is.
-fn crate_heading_html(d: &Data, k: &str) -> String {
-    let dir = crate_dir(d, k).map_or(String::new(), |dir| {
-        format!(r#" <span class="h-note">{}</span>"#, esc(&dir))
-    });
-    format!(r#"<h3 class="cg-crate">{}{dir}</h3>"#, crate_html(k))
 }
 
 /// " in `m`", to follow the name of an item of module `m`. Nothing for
@@ -723,7 +850,7 @@ pub fn in_module(d: &Data, m: &str, home: Option<&str>) -> String {
         return String::new();
     }
     let path = match home {
-        Some(h) if crate_of(m) != h => crate_path_html(m),
+        Some(h) if crate_of(m) != h => crate_path_html(d, m),
         Some(h) => match m.strip_prefix(h).and_then(|r| r.strip_prefix("::")) {
             Some(rest) => format!("<code>{}</code>", esc_name(rest)),
             None => return String::new(),
@@ -1142,18 +1269,33 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             }
         ),
     };
+    // When grouped, each package's graphs are in a box of their own, under
+    // its name, and those of each of its targets under the target's.
     let mut graphs = String::new();
     for (i, g) in gs.graphs.iter().enumerate() {
+        let (package, target) = heads(d, gs, i, i.checked_sub(1));
         let home = gs.home(i);
-        if let Some(h) = home
-            && (i == 0 || gs.home(i - 1) != home)
-        {
-            graphs.push_str(&crate_heading_html(d, h));
+        if let (true, Some(h)) = (package, home) {
+            if i > 0 {
+                graphs.push_str("</section>");
+            }
+            graphs.push_str(&format!(
+                r#"<section class="cg-pkg"><div class="cg-pkg-h">{}</div>"#,
+                package_html(d, h)
+            ));
+        }
+        if let (true, Some(h)) = (target, home) {
+            graphs.push_str(&format!(
+                r#"<div class="cg-tgt">{}</div>"#,
+                target_html(d, h)
+            ));
         }
         graphs.push_str(&graph_html(d, i, gs.graphs.len(), g, home, false));
     }
-    // Under the crate headings, the lists after the graphs name each
-    // item's crate.
+    if gs.by_crate && !gs.graphs.is_empty() {
+        graphs.push_str("</section>");
+    }
+    // When grouped, the lists after the graphs name each item's crate.
     let place = gs.by_crate.then_some("");
     let extra = |label: &str, ids: &[String], what: &str| {
         if ids.is_empty() {
@@ -1165,24 +1307,27 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             bullets(changed_links(d, ids, place), usize::MAX, "")
         )
     };
+    let tests = if gs.tests.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="irow cgraph cg-extra"><div class="ihead"><span class="cg-title">Other changed tests</span><span class="dim">reach no graph</span></div><div class="cg-sub"><span class="rv-group">{}</span></div><div class="cg-facts">{}</div></div>"#,
+            crate::review::group_html(gs.tests.iter().map(String::as_str)),
+            tests_by_module_html(d, &gs.tests, gs.by_crate)
+        )
+    };
     let extras = shared_html(d, gs)
-        + &extra("Other changed tests", &gs.tests, "reach no graph")
+        + &tests
         + &extra(
             "Other changed types and constants",
             &gs.other,
             "used by no graph",
         )
         + &extra("Removed", &gs.removed, "");
-    // Out from under the last crate's heading.
-    let extras = if gs.by_crate && !extras.is_empty() && !gs.graphs.is_empty() {
-        format!(r#"<h3 class="cg-crate">Other changes</h3>{extras}"#)
-    } else {
-        extras
-    };
     format!(
         r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
         crate::pages::help_html(if gs.by_crate {
-            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. The graphs are grouped by the crate of the function they start at; a function of another crate is named with its crate."
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
         } else {
             "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
         }),
@@ -1649,5 +1794,88 @@ mod tests {
         // Not grouped: as before.
         assert_eq!(text("core", None), "");
         assert_eq!(text("bin:tool", None), "");
+    }
+
+    #[test]
+    fn graphs_are_grouped_by_package_then_target() {
+        use Status::*;
+        let mut d = workspace(
+            &["core", "test:e2e", "bin:filter", "bin:core_cli"],
+            vec![
+                f("bin:filter::main", Changed, &["bin:filter::run"]),
+                f("bin:filter::run", Changed, &[]),
+                f("test:e2e::run_all", Changed, &[]),
+                f("core::a", Changed, &[]),
+                f("bin:core_cli::main", Changed, &[]),
+            ],
+        );
+        let target = |package: &str, kind: &str, name: &str, manifest: &str| model::CrateTarget {
+            package: package.into(),
+            kind: kind.into(),
+            name: name.into(),
+            manifest: manifest.into(),
+        };
+        d.out.meta.targets = [
+            ("core", target("core", "lib", "core", "Cargo.toml")),
+            ("test:e2e", target("core", "test", "e2e", "Cargo.toml")),
+            (
+                "bin:core_cli",
+                target("core", "bin", "core-cli", "Cargo.toml"),
+            ),
+            (
+                "bin:filter",
+                target("filter", "bin", "filter", "examples/pipe/filter/Cargo.toml"),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, t)| (k.to_string(), t))
+        .collect();
+        let gs = graphs(&d);
+        // The largest graph's package first; then `core`'s targets, in the
+        // order of their graphs (of one function each: reading order).
+        let homes: Vec<&str> = (0..gs.graphs.len()).map(|i| home(&gs.graphs[i])).collect();
+        assert_eq!(
+            homes,
+            vec!["bin:filter", "bin:core_cli", "core", "test:e2e"]
+        );
+        // A package's first graph starts it; `core`'s targets are named,
+        // since it has graphs in several of them, the example package's
+        // binary isn't.
+        assert_eq!(heads(&d, &gs, 0, None), (true, false));
+        assert_eq!(heads(&d, &gs, 1, Some(0)), (true, true));
+        assert_eq!(heads(&d, &gs, 2, Some(1)), (false, true));
+        assert!(package_html(&d, "bin:filter").contains("example"));
+        assert!(!package_html(&d, "core").contains("example"));
+        assert_eq!(d.target_label("test:e2e"), "test e2e");
+        assert_eq!(d.target_label("bin:core_cli"), "binary core-cli");
+    }
+
+    #[test]
+    fn other_tests_are_listed_by_module() {
+        use Status::*;
+        let test = |id: &str, module: &str| {
+            let mut t = f(id, Changed, &[]);
+            t.1.info.test = true;
+            t.1.info.module = module.into();
+            t
+        };
+        let mut d = data(vec![
+            test("c::a::tests::one", "c::a::tests"),
+            test("c::b::tests::two", "c::b::tests"),
+            test("c::a::tests::three", "c::a::tests"),
+        ]);
+        // Reading order would put `three` last.
+        for (id, line) in [
+            ("c::a::tests::one", 1),
+            ("c::b::tests::two", 2),
+            ("c::a::tests::three", 3),
+        ] {
+            d.out.items.get_mut(id).unwrap().info.line = line;
+        }
+        let gs = graphs(&d);
+        assert_eq!(
+            gs.tests,
+            vec!["c::a::tests::one", "c::a::tests::three", "c::b::tests::two"]
+        );
     }
 }
