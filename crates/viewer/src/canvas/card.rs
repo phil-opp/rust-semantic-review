@@ -72,6 +72,42 @@ fn gh_link(d: &Data, it: &Item) -> String {
     crate::post::item_links(d, it)
 }
 
+/// A card's name for the label it shows while zoomed out: the type before
+/// the last `::`, the name itself, and the trait in parentheses, each in
+/// a part of its own. Only the name is set in bold, and a label that
+/// needs several lines breaks between the parts before it breaks inside
+/// one: `Echo::` / `execute` / `(Executable)`.
+fn far_name_html(name: &str) -> String {
+    use crate::code::esc_name;
+    let (path, of_trait) = match name.rsplit_once(" (") {
+        Some((path, tr)) if tr.ends_with(')') => (path, Some(tr)),
+        _ => (name, None),
+    };
+    // Not inside generics or an impl's header (`impl From<a::B> for C`).
+    let (owner, own) = match path.rsplit_once("::") {
+        Some((owner, own)) if !own.contains(['>', ' ']) => (Some(owner), own),
+        _ => (None, path),
+    };
+    let mut html = String::new();
+    if let Some(owner) = owner {
+        html.push_str(&format!(
+            r#"<span class="cf-owner">{}::</span>"#,
+            esc_name(owner)
+        ));
+    }
+    html.push_str(&format!(
+        r#"<span class="cf-name">{}</span>"#,
+        esc_name(own)
+    ));
+    if let Some(tr) = of_trait {
+        html.push_str(&format!(
+            r#" <span class="cf-trait">({}</span>"#,
+            esc_name(tr)
+        ));
+    }
+    html
+}
+
 pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     let Some(it) = d.item(&g.active) else {
         return String::new();
@@ -323,12 +359,19 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         (true, false) => "context",
         (true, true) => "context folded",
     };
+    // The name alone, shown over the card while the canvas is zoomed out
+    // too far to read it (see `zoom::far`). The header has it already.
+    let far = format!(
+        r#"<div class="card-far" aria-hidden="true"><span class="kind">{}</span> {}</div>"#,
+        it.info.kind.label(),
+        far_name_html(&d.display_name(it))
+    );
     format!(
         r#"<div class="card cs-{} {context}" data-gid="{}" style="left:{}px;top:{}px">
         {tabs}
         <div class="card-h"><span class="kind">{}</span>{} {}{}<span class="grow"></span>{}{}<span class="x" data-close="{}" title="Close">×</span></div>
         <div class="card-loc">{}</div>
-        <div class="card-b">{impl_header}{unsafe_lines}{body}{}</div>{members}{}{}<div class="card-rs" title="Drag to resize. Double-click to fit the code again."></div></div>"#,
+        <div class="card-b">{impl_header}{unsafe_lines}{body}{}</div>{members}{}{}<div class="card-rs" title="Drag to resize. Double-click to fit the code again."></div>{far}</div>"#,
         it.status.css(),
         g.gid,
         g.x,
@@ -398,4 +441,26 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
             c => format!(r#"<div class="card-rv">{c}</div>"#),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_far_label_sets_the_name_apart_from_its_type_and_trait() {
+        assert_eq!(
+            far_name_html("Echo::execute (Executable)"),
+            r#"<span class="cf-owner">Echo::</span><span class="cf-name">execute</span> <span class="cf-trait">(Executable)</span>"#
+        );
+        assert_eq!(
+            far_name_html("open_sources"),
+            r#"<span class="cf-name">open_<wbr>sources</span>"#
+        );
+        // A path inside generics is not the name's owner.
+        assert_eq!(
+            far_name_html("impl From<a::B> for C"),
+            r#"<span class="cf-name">impl From&lt;a::<wbr>B&gt; for C</span>"#
+        );
+    }
 }
