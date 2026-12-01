@@ -1182,16 +1182,18 @@ fn draw_frames(app: &App, rects: &HashMap<u32, Rect>) {
     } in frame_boxes(d, c, rects)
     {
         let Some(it) = d.item(&m) else { continue };
+        let label = d.mod_label(&m);
         let mut s = format!(
-            r#"<g class="frame"><rect class="frame-bg" x="{x}" y="{y}" width="{w}" height="{h}" rx="12"/><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="12"/><rect class="frame-grip" data-frame="{m}" x="{x}" y="{y}" width="{w}" height="{h}" rx="12"><title>Drag to move this module's cards</title></rect><text data-frame="{m}" x="{}" y="{}">{}{}</text>"#,
+            r#"<g class="frame"><rect class="frame-bg" x="{x}" y="{y}" width="{w}" height="{h}" rx="12"/><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="12"/><rect class="frame-grip" data-frame="{m}" x="{x}" y="{y}" width="{w}" height="{h}" rx="12"><title>Drag to move this module's cards</title></rect><text data-frame="{m}" x="{}" y="{}"><tspan class="fr-full">{}{}</tspan><tspan class="fr-short">{}</tspan></text>"#,
             b.x + 12.0,
             b.y + 20.0,
-            esc(&d.mod_label(&m)),
+            esc(&label),
             if it.info.vis_scope.is_some() {
                 format!("  ({})", esc(&it.info.vis_label))
             } else {
                 String::new()
             },
+            esc(&short_label(&label)),
             m = esc(&m),
             x = b.x,
             y = b.y,
@@ -1218,9 +1220,27 @@ fn draw_frames(app: &App, rects: &HashMap<u32, Rect>) {
     dom::set_html("frames", &out.concat());
 }
 
+/// A module frame's label while the canvas is zoomed out, where labels
+/// are larger and whole paths would run into each other: the module's own
+/// name, `mod echo` for `mod cli::command::echo`. The frames around it
+/// name the rest.
+fn short_label(label: &str) -> String {
+    match label.split_once(' ') {
+        Some((kind, path)) => format!("{kind} {}", path.rsplit("::").next().unwrap_or(path)),
+        None => label.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_far_away_is_labeled_with_the_modules_own_name() {
+        assert_eq!(short_label("mod cli::command::echo"), "mod echo");
+        assert_eq!(short_label("crate dora_cli"), "crate dora_cli");
+        assert_eq!(short_label("binary tool"), "binary tool");
+    }
 
     fn rect(x: f64, y: f64, h: f64) -> Rect {
         Rect { x, y, w: 580.0, h }

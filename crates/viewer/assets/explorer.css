@@ -436,6 +436,28 @@ a.ref:hover { text-decoration: underline; }
 /* The right edge resizes the card (the viewer sets its width: as wide as
    its code by default). A bar shows on hover; on a touch screen a grip
    shows near the top, and the edge is wider. */
+/* Zoomed out too far to read (`#world.far`, see canvas/zoom.rs), a card
+   shows its name over its top at 15 pixels on screen, whatever the zoom
+   (`--k`), so that a whole call graph can still be read by its names. */
+.card-far { display: none; }
+#world.far .card-far {
+  display: block; position: absolute; left: 0; right: 0; top: 0; z-index: 2; pointer-events: none;
+  padding: calc(5px / var(--k)) calc(7px / var(--k)); border-radius: 7px 7px 0 0;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  font: 600 calc(15px / var(--k)) / 1.25 var(--mono); color: var(--text); overflow-wrap: anywhere;
+}
+#world.far .card-far .kind { font-weight: 400; color: var(--muted); }
+#world.far .card.cs-removed .card-far { text-decoration: line-through; text-decoration-color: var(--removed); }
+/* Module frames' names too, at 12 pixels on screen, with a halo where
+   they cross the frame's edge. */
+#world.far .frame text { font-size: min(calc(12px / var(--k)), 30px); paint-order: stroke; stroke: var(--bg); stroke-width: 8px; stroke-linejoin: round; }
+#world.far .frame text.priv { font-size: min(calc(10px / var(--k)), 22px); }
+/* There a frame is labeled with its module's own name: whole paths at
+   this size would run into each other. The size is limited to what fits
+   between a frame's top and that of a frame inside it. */
+.frame .fr-short, #world.far .frame .fr-full { display: none; }
+#world.far .frame .fr-short { display: inline; }
+#world.far .card-far .kind { font-size: .7em; }
 .card-rs { position: absolute; top: 0; bottom: 0; right: -5px; width: 10px; cursor: ew-resize; z-index: 1; }
 .card-rs::after { content: ""; position: absolute; top: 8px; bottom: 8px; left: 4px; width: 2px; border-radius: 1px; background: var(--link); opacity: 0; transition: opacity .15s; }
 .card-rs:hover::after { opacity: .6; }

@@ -323,12 +323,19 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         (true, false) => "context",
         (true, true) => "context folded",
     };
+    // The name alone, shown over the card while the canvas is zoomed out
+    // too far to read it (see `zoom::far`). The header has it already.
+    let far = format!(
+        r#"<div class="card-far" aria-hidden="true"><span class="kind">{}</span> {}</div>"#,
+        it.info.kind.label(),
+        crate::code::esc_name(&d.display_name(it))
+    );
     format!(
         r#"<div class="card cs-{} {context}" data-gid="{}" style="left:{}px;top:{}px">
         {tabs}
         <div class="card-h"><span class="kind">{}</span>{} {}{}<span class="grow"></span>{}{}<span class="x" data-close="{}" title="Close">×</span></div>
         <div class="card-loc">{}</div>
-        <div class="card-b">{impl_header}{unsafe_lines}{body}{}</div>{members}{}{}<div class="card-rs" title="Drag to resize. Double-click to fit the code again."></div></div>"#,
+        <div class="card-b">{impl_header}{unsafe_lines}{body}{}</div>{members}{}{}<div class="card-rs" title="Drag to resize. Double-click to fit the code again."></div>{far}</div>"#,
         it.status.css(),
         g.gid,
         g.x,
