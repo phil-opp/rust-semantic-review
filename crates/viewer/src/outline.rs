@@ -6,7 +6,7 @@
 //!
 //! Also whether the sidebar is collapsed, which is remembered per view.
 
-use crate::code::esc;
+use crate::code::{esc, esc_name};
 use crate::graphs::{self, Graph, Graphs};
 use crate::review::{self, Mark, Verdict};
 use crate::{App, View, dom};
@@ -105,7 +105,7 @@ fn graph_name(app: &App, g: &Graph) -> String {
         .roots
         .iter()
         .take(3)
-        .map(|r| esc(&app.d.display_name_of(r)))
+        .map(|r| esc_name(&app.d.display_name_of(r)))
         .collect::<Vec<_>>()
         .join(" · ");
     if g.roots.len() > 3 {
@@ -149,7 +149,7 @@ fn row_html(app: &App, id: &str, depth: usize, from: Option<&str>, on: &[String]
         from.map_or(String::new(), |f| format!(r#" data-ol-from="{}""#, esc(f))),
         esc(id),
         it.info.kind.css(),
-        esc(&d.display_name(it)),
+        esc_name(&d.display_name(it)),
         state_html(id),
     )
 }
@@ -291,7 +291,7 @@ pub fn overview_html(app: &App) -> String {
             crate::nav::row_href(id),
             esc(id),
             it.info.kind.css(),
-            esc(&d.display_name(it)),
+            esc_name(&d.display_name(it)),
             state_html(id),
         )
     };
