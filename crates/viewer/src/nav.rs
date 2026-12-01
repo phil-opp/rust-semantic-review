@@ -537,7 +537,7 @@ fn show(app: &mut App, wanted: Route, first: bool) {
             crate::set_view(app, View::Canvas);
         }
         Route::Canvas(Some(shows)) => crate::show_on_canvas(app, &shows),
-        Route::Canvas(None) => crate::set_view(app, View::Canvas),
+        Route::Canvas(None) => crate::show_canvas(app),
         Route::Calls(Some(id)) => crate::calls::focus(app, &id),
         Route::Calls(None) => {
             app.s.calls = Default::default();
