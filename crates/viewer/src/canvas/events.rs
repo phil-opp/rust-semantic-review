@@ -177,6 +177,13 @@ pub fn on_pointer_down(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
             return true;
         }
     }
+    // The middle mouse button moves the view from anywhere, also from text
+    // (but not from a link, which it opens in a new tab).
+    if ev.pointer_type() == "mouse" && ev.button() == 1 && dom::closest(el, "a").is_none() {
+        ev.prevent_default();
+        start_pan(c, x, y);
+        return true;
+    }
     if let Some(card) = dom::closest(el, ".card-rs").and_then(|h| dom::closest(&h, ".card"))
         && let Some(gid) = dom::data(&card, "gid").and_then(|g| g.parse::<u32>().ok())
     {
@@ -210,11 +217,13 @@ pub fn on_pointer_down(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
         match gid {
             Some(gid) if handle && !control => Some(Lift::Card(gid)),
             // On a touch screen, a finger on the rest of a card (its code,
-            // a button) pans the view; with a mouse, that selects text or
-            // clicks, except next to code (after the end of a line, on the
-            // line numbers), which pans the view like the background.
+            // a button) pans the view; with a mouse, a press on text
+            // selects it and a press on a control clicks it, and a press
+            // anywhere else (next to a paragraph, after the end of a line
+            // of code, on the line numbers) pans the view like the
+            // background.
             _ if ev.pointer_type() == "touch" => None,
-            _ if beside_code(el, x, y) => None,
+            _ if spot_at(el, x, y) == Some(Spot::Pan) => None,
             _ => return false,
         }
     } else {
@@ -260,6 +269,44 @@ pub fn on_pointer_down(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
     true
 }
 
+/// What a mouse press on a card's content does, where it does neither
+/// lift the card nor press a control.
+#[derive(Clone, Copy, PartialEq)]
+enum Spot {
+    /// On text: selects it.
+    Text,
+    /// Next to text: moves the view.
+    Pan,
+}
+
+/// What can be pressed in a card: a press there is left to it.
+const CONTROLS: &str =
+    "[data-close], button, a, input, textarea, select, summary, label, [data-unfold], .hunk-rv";
+
+/// What a mouse press at `x`, `y` on `el` does, if `el` is a card's
+/// content and not one of its controls or a scroll bar.
+fn spot_at(el: &Element, x: f64, y: f64) -> Option<Spot> {
+    if code_block(el).is_some() {
+        return Some(if beside_code(el, x, y) {
+            Spot::Pan
+        } else {
+            Spot::Text
+        });
+    }
+    dom::closest(el, ".card")?;
+    if dom::closest(el, CONTROLS).is_some() || on_scrollbar(el, x, y) {
+        return None;
+    }
+    // The pointer is on `el` itself and not on an element in it, so only
+    // `el`'s own text can be under it.
+    let kids = el.child_nodes();
+    let own_text = (0..kids.length())
+        .filter_map(|i| kids.get(i))
+        .filter(|n| n.node_type() == web_sys::Node::TEXT_NODE)
+        .any(|n| text_node_at(&n, x, y));
+    Some(if own_text { Spot::Text } else { Spot::Pan })
+}
+
 /// The code block (signature, source, side-by-side diff) around `el` in a
 /// card, if `el` is one of its lines or line numbers, or the block itself.
 fn code_block(el: &Element) -> Option<Element> {
@@ -298,29 +345,11 @@ fn on_scrollbar(el: &Element, x: f64, y: f64) -> bool {
 /// Whether text of `el` (not its line numbers or sign) is at `x`, `y`,
 /// give or take a few pixels.
 fn text_at(el: &Element, x: f64, y: f64) -> bool {
-    const SLACK: f64 = 3.0;
-    let doc = dom::document();
-    let Ok(range) = doc.create_range() else {
-        return true;
-    };
     let mut stack: Vec<web_sys::Node> = vec![el.clone().into()];
     while let Some(n) = stack.pop() {
         if n.node_type() == web_sys::Node::TEXT_NODE {
-            if range.select_node_contents(&n).is_err() {
-                continue;
-            }
-            let Some(rects) = range.get_client_rects() else {
-                continue;
-            };
-            for i in 0..rects.length() {
-                if let Some(r) = rects.get(i)
-                    && x >= r.left() - SLACK
-                    && x <= r.right() + SLACK
-                    && y >= r.top()
-                    && y <= r.bottom()
-                {
-                    return true;
-                }
+            if text_node_at(&n, x, y) {
+                return true;
             }
             continue;
         }
@@ -337,23 +366,51 @@ fn text_at(el: &Element, x: f64, y: f64) -> bool {
     false
 }
 
-/// With a mouse over a code block: the cursor shows whether a press there
-/// selects text or moves the view.
-fn hover_code(el: &Element, x: f64, y: f64) {
-    thread_local! {
-        static SPOT: std::cell::RefCell<Option<Element>> = const { std::cell::RefCell::new(None) };
+/// Whether the text node `n` is at `x`, `y`, give or take a few pixels.
+fn text_node_at(n: &web_sys::Node, x: f64, y: f64) -> bool {
+    const SLACK: f64 = 3.0;
+    let Ok(range) = dom::document().create_range() else {
+        return true;
+    };
+    if range.select_node_contents(n).is_err() {
+        return false;
     }
-    let block = code_block(el).filter(|_| beside_code(el, x, y));
+    let Some(rects) = range.get_client_rects() else {
+        return false;
+    };
+    (0..rects.length())
+        .filter_map(|i| rects.get(i))
+        .any(|r| x >= r.left() - SLACK && x <= r.right() + SLACK && y >= r.top() && y <= r.bottom())
+}
+
+/// With a mouse over a card's content: the cursor shows whether a press
+/// there selects text or moves the view.
+fn hover_spot(el: &Element, x: f64, y: f64) {
+    thread_local! {
+        static SPOT: std::cell::RefCell<Option<(Element, Spot)>> = const { std::cell::RefCell::new(None) };
+    }
+    // A code block has the text cursor from the style sheet, and is marked
+    // as a whole where a press moves the view. Other content is marked
+    // either way, on the element under the pointer.
+    let block = code_block(el);
+    let spot = spot_at(el, x, y)
+        .filter(|s| block.is_none() || *s == Spot::Pan)
+        .map(|s| (block.unwrap_or_else(|| el.clone()), s));
     SPOT.with(|s| {
         let mut s = s.borrow_mut();
-        if *s != block {
-            if let Some(old) = s.take() {
+        if *s != spot {
+            if let Some((old, _)) = s.take() {
                 dom::toggle_class(&old, "pan-spot", false);
+                dom::toggle_class(&old, "text-spot", false);
             }
-            if let Some(b) = &block {
-                dom::toggle_class(b, "pan-spot", true);
+            if let Some((e, kind)) = &spot {
+                let class = match kind {
+                    Spot::Pan => "pan-spot",
+                    Spot::Text => "text-spot",
+                };
+                dom::toggle_class(e, class, true);
             }
-            *s = block;
+            *s = spot;
         }
     });
 }
@@ -585,7 +642,7 @@ pub fn on_pointer_move(app: &mut App, ev: &PointerEvent) {
                 && ev.buttons() == 0
                 && let Some(el) = dom::target_element(ev)
             {
-                hover_code(&el, x, y);
+                hover_spot(&el, x, y);
             }
         }
     }
