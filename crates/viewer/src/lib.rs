@@ -1248,10 +1248,16 @@ fn next_steps_html(app: &App, unit: &str) -> String {
                 r#"<button class="rv-go-btn" data-rv-go-next title="Every card on the canvas is reviewed, and the next item that needs a review isn't connected to them: opens its call graph on a new canvas, in place of these cards (Ctrl+Z brings them back) (j)">Next call graph on a new canvas: <code>{}</code> ▸</button>"#,
                 name(&next)
             ),
-            CanvasNext::File(next) => format!(
-                r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. Changed files that are not Rust code have no card: opens the overview at the next file that needs a review (j)">Next file on the overview: <code>{}</code> ▸</button>"#,
-                esc(next.strip_prefix("file:").unwrap_or(&next))
-            ),
+            CanvasNext::Overview(next) => match next.strip_prefix("file:") {
+                Some(path) => format!(
+                    r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. Changed files that are not Rust code have no card: opens the overview at the next file that needs a review (j)">Next file on the overview: <code>{}</code> ▸</button>"#,
+                    esc(path)
+                ),
+                None => format!(
+                    r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. A module's changed documentation has no card: opens the overview at the next one that needs a review (j)">Next module docs on the overview: <code>{}</code> ▸</button>"#,
+                    name(&next)
+                ),
+            },
             CanvasNext::Done => String::new(),
         }
     } else {
@@ -1283,9 +1289,10 @@ enum CanvasNext {
     /// Every card is reviewed, and the next unit in review order isn't
     /// connected to them: its call graph replaces them.
     NewCanvas(String),
-    /// Every item is reviewed, and a changed file is left. Files have no
-    /// card: they are reviewed on the overview.
-    File(String),
+    /// Every item with a card is reviewed, and a changed file or a
+    /// module's changed documentation is left. Those have no card: they
+    /// are reviewed on the overview.
+    Overview(String),
     /// Nothing needs a review.
     Done,
 }
@@ -1294,13 +1301,21 @@ fn canvas_next(d: &Data, cards: &HashSet<String>, from: Option<&str>) -> CanvasN
     if let Some(next) = review::next_open_where(from, |u| cards.contains(u)) {
         return CanvasNext::Card(next);
     }
-    // Items before files, wherever `from` is in the review order: a file
-    // would leave the canvas.
-    match review::next_open_where(from, |u| !u.starts_with("file:")) {
+    // Items with a card before the rest, wherever `from` is in the review
+    // order: a file or a module's documentation would leave the canvas.
+    match review::next_open_where(from, |u| !only_on_overview(d, u)) {
         Some(next) if connected(d, cards, &next) => CanvasNext::Add(next),
         Some(next) => CanvasNext::NewCanvas(next),
-        None => review::next_open(from).map_or(CanvasNext::Done, CanvasNext::File),
+        None => review::next_open(from).map_or(CanvasNext::Done, CanvasNext::Overview),
     }
+}
+
+/// Whether a review unit has no card on the canvas: a changed file, or a
+/// module whose documentation changed. The overview lists it.
+fn only_on_overview(d: &Data, unit: &str) -> bool {
+    unit.starts_with("file:")
+        || d.item(unit)
+            .is_some_and(|it| it.info.kind == model::Kind::Mod)
 }
 
 /// The items that have a card on the canvas (in any of its tabs), if the
@@ -1562,8 +1577,8 @@ fn go_next(app: &mut App, from: Option<String>, stay: bool) {
             }
             CanvasNext::Add(next) => show_unit(app, &next, from.as_deref()),
             CanvasNext::NewCanvas(next) => new_canvas_for(app, &next),
-            // Opens the overview, which lists the file.
-            CanvasNext::File(next) => show_unit(app, &next, from.as_deref()),
+            // Opens the overview, which lists it.
+            CanvasNext::Overview(next) => show_unit(app, &next, from.as_deref()),
             CanvasNext::Done => toast(&all_reviewed()),
         }
         return;
@@ -1673,7 +1688,7 @@ fn show_unit_now(app: &mut App, unit: &str, from: Option<&str>) {
     {
         return;
     }
-    if unit.starts_with("file:") {
+    if only_on_overview(&app.d, unit) {
         set_view(app, View::Overview);
         reveal_unit("view-overview", unit);
         return;

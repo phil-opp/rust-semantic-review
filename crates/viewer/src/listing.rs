@@ -139,12 +139,9 @@ fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
         .collect()
 }
 
-/// Whether the overview shows an item in full: every review unit, and
-/// modules whose docs changed.
+/// Whether the overview shows an item in full: every review unit (which
+/// includes the modules whose docs changed).
 fn shown(it: &Item) -> bool {
-    if it.info.kind == Kind::Mod {
-        return changed(it) && it.changes.docs;
-    }
     crate::review::is_unit_item(it)
 }
 

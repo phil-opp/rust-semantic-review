@@ -444,9 +444,10 @@ pub fn file_unit(path: &str) -> String {
 }
 
 /// Whether an item gets its own mark: everything added, changed or
-/// removed except modules, whose items are marked one by one.
+/// removed. Of a module only its own documentation is marked, if that
+/// changed, since its items are marked one by one.
 pub fn is_unit_item(it: &Item) -> bool {
-    changed(it) && it.info.kind != Kind::Mod
+    changed(it) && (it.info.kind != Kind::Mod || it.changes.docs)
 }
 
 /// Files that get a mark: the ones the overview lists under "Changed
@@ -2347,6 +2348,21 @@ mod tests {
         assert_eq!(units[1], "c::a::new_fn");
     }
 
+    /// A module is a unit only for its own documentation: its items are
+    /// marked one by one.
+    #[test]
+    fn a_module_is_a_unit_only_when_its_docs_changed() {
+        let mut out = data().out;
+        let b = out.items.get_mut("c::b").unwrap();
+        assert!(!is_unit_item(b));
+        b.changes.docs = true;
+        assert!(is_unit_item(b));
+        let d = Data::new(out);
+        let units: Vec<String> = units_in_order(&d).into_iter().map(|(id, _)| id).collect();
+        assert!(units.contains(&"c::b".to_string()));
+        assert!(!units.contains(&"c".to_string()));
+    }
+
     #[test]
     fn next_on_the_canvas_skips_reviewed_cards() {
         use crate::CanvasNext;
@@ -2391,7 +2407,7 @@ mod tests {
         set(&d, &done(&items));
         assert_eq!(
             next(&["c::root_fn"], "c::root_fn"),
-            CanvasNext::File("file:README.md".into())
+            CanvasNext::Overview("file:README.md".into())
         );
         set(&d, &done(&all));
         assert_eq!(next(&["c::root_fn"], "c::root_fn"), CanvasNext::Done);

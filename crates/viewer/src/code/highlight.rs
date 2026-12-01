@@ -129,7 +129,10 @@ fn mark_class(d: &Data, r: &Ref, of: &str) -> &'static str {
 /// recursive call) is not tagged either.
 pub fn ref_tag(d: &Data, id: &str, of: &str) -> Option<&'static str> {
     let it = d.item(id).filter(|_| id != of)?;
-    if d.external(id).is_some() || !crate::review::is_unit_item(it) {
+    if d.external(id).is_some()
+        || !crate::review::is_unit_item(it)
+        || it.info.kind == model::Kind::Mod
+    {
         return None;
     }
     match it.status {
