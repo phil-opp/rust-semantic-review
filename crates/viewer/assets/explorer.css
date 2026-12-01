@@ -926,10 +926,13 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 #rv-bar #rv-finish { background: light-dark(#1f883d, #238636); border-color: light-dark(rgba(31, 35, 40, 0.15), rgba(240, 246, 252, 0.1)); color: #ffffff; }
 #rv-bar #rv-finish:hover { background: light-dark(#1c8139, #29903b); }
 #rv-bar #rv-finish.primary { font-weight: 600; }
-/* Removes every mark: kept apart from the other actions, and quiet. */
-#rv-bar #rv-marks { margin-left: 6px; border-color: transparent; background: none; color: var(--muted); }
-#rv-bar #rv-marks:hover { color: var(--text); border-color: var(--border); }
-#rv-bar #rv-exit { color: var(--muted); }
+/* The review controls sit on the right, apart from the view tabs. */
+#rv-mode, #rv-bar { margin-left: auto; }
+/* "Marks…", the shortcut help and "Exit review": kept apart from the main
+   actions by a divider, and quiet. */
+.rv-aside { display: flex; align-items: center; gap: 2px; margin-left: 4px; padding-left: 10px; border-left: 1px solid var(--border); }
+#rv-bar .rv-aside button { border-color: transparent; background: none; box-shadow: none; color: var(--muted); }
+#rv-bar .rv-aside button:hover { color: var(--text); background: var(--bg-alt); }
 .rv-meter { width: 70px; height: 6px; border-radius: 3px; background: var(--bg-alt); border: 1px solid var(--border); overflow: hidden; }
 .rv-meter span { display: block; height: 100%; background: var(--reviewed); }
 .rvc { display: inline-flex; gap: 4px; align-items: center; }
@@ -1145,7 +1148,7 @@ body.reviewing .hunk.fhunk > .irow.member, .hunk.fhunk:has(> .hunk-rv .rvc.done,
 .rt-where { white-space: nowrap; }
 .rt-snippet { flex: 1; min-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-rest-h { margin: 12px 0 4px; color: var(--muted); font-size: 13px; }
-#rv-bar #rv-keys { margin-left: 6px; min-width: 26px; color: var(--muted); }
+#rv-bar #rv-keys { min-width: 26px; }
 /* The shortcuts need a keyboard, which a touch screen usually lacks. */
 @media (hover: none) and (pointer: coarse) { #rv-bar #rv-keys { display: none; } }
 .keys { border-collapse: collapse; margin-top: 8px; }
@@ -1242,6 +1245,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   #views::-webkit-scrollbar { display: none; }
   #views a.btn { flex: none; padding: 4px 10px; }
   .reviewing #rv-bar { flex: 1 1 100%; flex-wrap: wrap; row-gap: 6px; }
+  #rv-mode, #rv-bar { margin-left: 0; }
+  .rv-aside { margin-left: auto; }
   #sidebar {
     display: none; position: absolute; top: 0; bottom: 0; left: 0; z-index: 40;
     width: min(320px, 86vw);
