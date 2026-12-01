@@ -181,8 +181,12 @@ code { font-size: .92em; }
 .tree-row .nm { font-family: var(--mono); font-size: 13px; color: var(--mod); min-width: 0; }
 .tree-row.priv .nm { color: var(--private); }
 .tree-row .cnt { margin-left: auto; font-size: 11px; color: var(--muted); }
-.side-legend { padding: 14px; font-size: 12px; color: var(--muted); }
+.side-legend { padding: 10px 14px 14px; font-size: 12px; color: var(--muted); }
 .side-legend div { margin: 3px 0; }
+/* Closed by default: a small link-like line at the foot of the sidebar. */
+.side-legend > summary { cursor: pointer; width: fit-content; }
+.side-legend > summary:hover { color: var(--text); }
+.side-legend[open] > summary { margin-bottom: 6px; }
 .legend-dots { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .legend-dots > span { display: inline-flex; align-items: center; gap: 5px; }
 .side-h-n { text-transform: none; letter-spacing: 0; margin-left: 4px; }
@@ -304,6 +308,10 @@ a.ref:hover { text-decoration: underline; }
 .ref.ext { color: inherit; border-bottom: 1px dotted var(--border); cursor: help; }
 .ref.on-canvas { background: var(--highlight); box-shadow: 0 0 0 1px var(--highlight); }
 .title-name { font-family: var(--mono); font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+/* A row's title that doesn't fit on one line breaks between its parts first
+   (module path, name, trait), and inside a part only when the part alone
+   is too long. */
+.ihead .title-name > span { display: inline-block; max-width: 100%; }
 .title-name .k-struct, .title-name .k-enum, .title-name .k-union, .title-name .k-type_alias { color: var(--type); }
 .title-name .k-trait { color: var(--trait); }
 .title-name .k-fn, .title-name .k-method, .title-name .k-trait_method { color: var(--fn); }
@@ -924,6 +932,14 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 .css-props tr.css-same td:first-child, .css-props tr.css-noop td:first-child { padding-left: 11px; }
 .css-props tr.css-noop .note { font-size: 12px; margin-top: 2px; }
 .css-more { margin-top: 4px; font-size: 13px; }
+/* YAML keys: their child keys or items as a table, above the source. */
+.yaml-sum .mf-new { padding-left: 16px; }
+.yaml-sum .mf-name code { white-space: nowrap; }
+.yaml-sum td > div > .dim { font-size: 12px; }
+.yaml-sum .ys-add { color: var(--added); font-weight: 600; }
+.yaml-sum .ys-del { color: var(--removed); font-weight: 600; }
+.yaml-sum .ys-chg { color: var(--changed); font-weight: 600; }
+.yaml-sum del { color: var(--muted); text-decoration-color: var(--removed); }
 .css-more > summary { cursor: pointer; color: var(--muted); }
 .ientry > .ihead { display: flex; align-items: center; gap: 8px; }
 #panic { position: fixed; top: 0; left: 0; right: 0; z-index: 1000; background: var(--removed); color: #fff; padding: 10px 16px; font-size: 14px; }
@@ -946,10 +962,13 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 #rv-bar #rv-finish { background: light-dark(#1f883d, #238636); border-color: light-dark(rgba(31, 35, 40, 0.15), rgba(240, 246, 252, 0.1)); color: #ffffff; }
 #rv-bar #rv-finish:hover { background: light-dark(#1c8139, #29903b); }
 #rv-bar #rv-finish.primary { font-weight: 600; }
-/* Removes every mark: kept apart from the other actions, and quiet. */
-#rv-bar #rv-marks { margin-left: 6px; border-color: transparent; background: none; color: var(--muted); }
-#rv-bar #rv-marks:hover { color: var(--text); border-color: var(--border); }
-#rv-bar #rv-exit { color: var(--muted); }
+/* The review controls sit on the right, apart from the view tabs. */
+#rv-mode, #rv-bar { margin-left: auto; }
+/* "Marks…", the shortcut help and "Exit review": kept apart from the main
+   actions by a divider, and quiet. */
+.rv-aside { display: flex; align-items: center; gap: 2px; margin-left: 4px; padding-left: 10px; border-left: 1px solid var(--border); }
+#rv-bar .rv-aside button { border-color: transparent; background: none; box-shadow: none; color: var(--muted); }
+#rv-bar .rv-aside button:hover { color: var(--text); background: var(--bg-alt); }
 .rv-meter { width: 70px; height: 6px; border-radius: 3px; background: var(--bg-alt); border: 1px solid var(--border); overflow: hidden; }
 .rv-meter span { display: block; height: 100%; background: var(--reviewed); }
 .rvc { display: inline-flex; gap: 4px; align-items: center; }
@@ -1101,6 +1120,10 @@ a.gh-link, a.perma-link { font: 12px var(--sans); color: var(--muted); white-spa
 a.gh-link:hover, a.perma-link:hover { color: var(--link); }
 /* Octicons (icons.rs), as tall as the text around them. */
 svg.icon { width: 14px; height: 14px; fill: currentColor; flex: none; }
+/* In a button, on the text's middle. */
+button > svg.icon { vertical-align: -2px; }
+#side-btn > svg.icon { width: 16px; height: 16px; vertical-align: -3px; }
+#cv-undo > svg.icon { margin-right: 5px; }
 /* An item's GitHub link and permalink. */
 .item-links { display: inline-flex; align-items: center; gap: 8px; }
 .iacts .item-links { align-self: center; margin: 0 4px 0 6px; }
@@ -1165,7 +1188,7 @@ body.reviewing .hunk.fhunk > .irow.member, .hunk.fhunk:has(> .hunk-rv .rvc.done,
 .rt-where { white-space: nowrap; }
 .rt-snippet { flex: 1; min-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-rest-h { margin: 12px 0 4px; color: var(--muted); font-size: 13px; }
-#rv-bar #rv-keys { margin-left: 6px; min-width: 26px; color: var(--muted); }
+#rv-bar #rv-keys { min-width: 26px; }
 /* The shortcuts need a keyboard, which a touch screen usually lacks. */
 @media (hover: none) and (pointer: coarse) { #rv-bar #rv-keys { display: none; } }
 .keys { border-collapse: collapse; margin-top: 8px; }
@@ -1262,6 +1285,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   #views::-webkit-scrollbar { display: none; }
   #views a.btn { flex: none; padding: 4px 10px; }
   .reviewing #rv-bar { flex: 1 1 100%; flex-wrap: wrap; row-gap: 6px; }
+  #rv-mode, #rv-bar { margin-left: 0; }
+  .rv-aside { margin-left: auto; }
   #sidebar {
     display: none; position: absolute; top: 0; bottom: 0; left: 0; z-index: 40;
     width: min(320px, 86vw);
@@ -1340,6 +1365,15 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    buttons at the bottom of the screen (past the page's bottom padding). */
 .cg-focus .card-h { position: sticky; top: 32px; z-index: 2; background: inherit; border-radius: 8px 8px 0 0; }
 .cg-focus .card-rv { position: sticky; bottom: -80px; z-index: 2; background: inherit; border-radius: 0 0 8px 8px; }
+/* In a narrow entry (a small window, next to the sidebar), the buttons go
+   on their own line under the name, which would otherwise be squeezed
+   into a narrow column next to them. Only the buttons stick then. */
+.ientry { container: ientry / inline-size; }
+@container ientry (max-width: 760px) {
+  .irow { grid-template-columns: minmax(0, 1fr); }
+  .irow .iacts, .rvc { flex-wrap: wrap; }
+  .irow:has(> .iacts) > .ihead { position: static; box-shadow: none; }
+}
 /* On a phone the buttons are on their own line under the name, and only
    they stick, which keeps the stuck part small. */
 @media (max-width: 760px) {
@@ -1434,8 +1468,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-label { color: var(--muted); padding-top: 1px; }
 .cg-val { min-width: 0; overflow-wrap: anywhere; }
 .cg-bul { margin: 0; padding-left: 18px; }
-.cg-bul li { margin: 2px 0; }
-.cg-extra .cg-bul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22em, 100%), 1fr)); column-gap: 32px; }
+/* One name per line; a name longer than the line wraps. */
+.cg-bul li { margin: 2px 0; overflow-wrap: anywhere; }
 /* Calls: one guide line per level of depth. */
 .cg-tree { list-style: none; margin: 0; padding: 0; }
 .cg-tree li { margin: 0; padding: 1px 0 1px calc(var(--depth, 0) * 18px);

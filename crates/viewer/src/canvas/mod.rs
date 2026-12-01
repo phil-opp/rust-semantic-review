@@ -490,7 +490,7 @@ pub fn render(app: &mut App) {
     let c = &app.s.canvas;
     let hidden = c.groups.iter().filter(|g| !visible(&d, c, g)).count();
     let bar = format!(
-        r#"<button id="cv-undo" title="Undo the last change to the cards (Ctrl+Z)"{undo}>↶ Undo</button>{}{}
+        r#"<button id="cv-undo" title="Undo the last change to the cards (Ctrl+Z)"{undo}>{}Undo</button>{}{}
         <span class="sep"></span>
         <button id="cv-arrange-calls" title="Lay cards out by calls: callers left of what they call">Arrange by calls</button>
         <button id="cv-arrange" title="Lay cards out inside their modules">Arrange by module</button>
@@ -498,6 +498,7 @@ pub fn render(app: &mut App) {
         <span class="cv-zoom"><button id="cv-zoom-out" title="Zoom out (Ctrl+wheel, or pinch)" aria-label="Zoom out">−</button><button id="cv-zoom-reset" title="The zoom of the canvas. Click for 100%"></button><button id="cv-zoom-in" title="Zoom in (Ctrl+wheel, or pinch)" aria-label="Zoom in">+</button></span>
         <button id="cv-fit" title="Zoom out until every card is in view">Fit</button>
         <button id="cv-clear">Clear</button>"#,
+        crate::icons::UNDO,
         privacy_picker(&d, c),
         if hidden > 0 {
             format!(

@@ -57,15 +57,23 @@ pub fn line_html(state: &mut State, line: &str) -> String {
         out.push(':');
         i = end + 1;
     }
-    if value_html(&chars, i, &mut out) {
+    if value_html_at(&chars, i, &mut out) {
         state.block = Some(node);
     }
     out
 }
 
+/// Highlights a value on its own, as it would be after a key.
+pub fn value_html(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::new();
+    value_html_at(&chars, 0, &mut out);
+    out
+}
+
 /// Highlights a value and what follows it on the line. Returns whether it
 /// opens a block scalar.
-fn value_html(chars: &[char], mut i: usize, out: &mut String) -> bool {
+fn value_html_at(chars: &[char], mut i: usize, out: &mut String) -> bool {
     loop {
         i = skip_spaces(chars, i, out);
         let Some(&c) = chars.get(i) else {

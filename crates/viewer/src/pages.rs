@@ -265,13 +265,13 @@ pub fn render_sidebar(app: &App) {
         "sidebar",
         &format!(
             r#"{}<div class="side-h">Modules</div>{note}<ul class="tree">{roots}</ul>{toggle}{files}
-            <div class="side-legend">
+            <details class="side-legend"{open}><summary>Legend</summary>
               <div class="legend-dots"><span><span class="dot added"></span> added</span><span><span class="dot changed"></span> changed</span><span><span class="dot removed"></span> removed</span></div>
               <div>No symbol: unchanged.</div>
               <div class="legend-bars"><span class="lb m-add">added</span><span class="lb m-chg">changed</span><span class="lb m-del">removed</span></div>
               <div>{}</div>
               <div>Calls resolved with: {}</div>
-            </div>{warnings}"#,
+            </details>{warnings}"#,
             if app.s.view == crate::View::Overview {
                 crate::outline::overview_html(app)
             } else {
@@ -282,7 +282,8 @@ pub fn render_sidebar(app: &App) {
             } else {
                 "Numbers: changed items defined directly in the module."
             },
-            esc(&d.out.meta.resolution)
+            esc(&d.out.meta.resolution),
+            open = if app.s.side_legend { " open" } else { "" },
         ),
     );
     crate::outline::reset_overview();

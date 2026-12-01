@@ -40,6 +40,7 @@ mod stage;
 mod threads;
 mod unsafety;
 mod yaml;
+mod yaml_summary;
 
 use code::{esc, esc_name};
 use data::{Data, changed};
@@ -90,6 +91,8 @@ pub struct State {
     pub show_unchanged: bool,
     /// Whether the sidebar lists unchanged modules too.
     pub side_all: bool,
+    /// Whether the legend at the foot of the sidebar is open.
+    pub side_legend: bool,
     pub canvas: canvas::Canvas,
     /// What the canvas was last asked to show from outside it, for the
     /// history entry (see [`nav`]).
@@ -166,6 +169,7 @@ pub fn start() {
             module: root.clone(),
             show_unchanged: false,
             side_all: false,
+            side_legend: false,
             canvas: canvas::Canvas::new(None),
             canvas_focus: None,
             canvas_graph: None,
@@ -652,6 +656,12 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         if app.s.view == View::Canvas {
             canvas::draw_edges(app);
         }
+        return;
+    }
+    // The sidebar's legend stays open or closed when the sidebar is drawn
+    // again; the browser opens or closes it.
+    if dom::closest(el, ".side-legend > summary").is_some() {
+        app.s.side_legend = !app.s.side_legend;
         return;
     }
     // On a narrow screen the sidebar is a drawer over the view, opened by
