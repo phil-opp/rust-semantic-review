@@ -678,7 +678,7 @@ impl Data {
     fn plain_name(&self, it: &Item) -> String {
         let i = &it.info;
         if i.kind == Kind::Mod && self.is_root(it) {
-            return root_name(&i.id);
+            return self.root_name(&i.id);
         }
         if matches!(i.kind, Kind::Mod | Kind::Impl) {
             return i.name.clone();
@@ -715,6 +715,56 @@ impl Data {
         Some((format!("{self_name}::{}", it.info.name), trait_text))
     }
 
+    /// The Cargo target that crate `k` is built from. For a page without
+    /// that information (an older analysis), what the crate's id says:
+    /// `bin:tool` is binary `tool`, in a package of that name.
+    pub fn target(&self, k: &str) -> model::CrateTarget {
+        if let Some(t) = self.out.meta.targets.get(k) {
+            return t.clone();
+        }
+        let (kind, name) = match k.split_once(':') {
+            None => ("lib", k),
+            Some((kind, name)) => (kind, name.rsplit(':').next().unwrap_or(name)),
+        };
+        model::CrateTarget {
+            package: name.to_string(),
+            kind: kind.to_string(),
+            name: name.to_string(),
+            manifest: String::new(),
+        }
+    }
+
+    /// A crate root's label: "crate `core`" for a library (as code names
+    /// it), else its Cargo target: "binary `tool`", "example `demo`",
+    /// "test `e2e`", "bench `parse`", "build script of `tool`".
+    pub fn target_label(&self, k: &str) -> String {
+        let (kind, name) = self.target_kind_and_name(k);
+        format!("{kind} {name}")
+    }
+
+    /// The parts of [`Self::target_label`].
+    pub fn target_kind_and_name(&self, k: &str) -> (&'static str, String) {
+        let t = self.target(k);
+        match t.kind.as_str() {
+            // Code names a library by its crate name (`-` as `_`).
+            "lib" => ("crate", k.to_string()),
+            "bin" => ("binary", t.name),
+            "example" => ("example", t.name),
+            "test" => ("test", t.name),
+            "bench" => ("bench", t.name),
+            "build" => ("build script of", t.package),
+            _ => ("crate", t.name),
+        }
+    }
+
+    /// The name a crate root is listed under (the label without "crate").
+    pub fn root_name(&self, k: &str) -> String {
+        let label = self.target_label(k);
+        label
+            .strip_prefix("crate ")
+            .map_or(label.clone(), str::to_string)
+    }
+
     pub fn display_name_of(&self, id: &str) -> String {
         self.item(id)
             .map_or_else(|| id.to_string(), |it| self.display_name(it))
@@ -722,7 +772,7 @@ impl Data {
 
     pub fn mod_label(&self, m: &str) -> String {
         match self.item(m) {
-            Some(it) if self.is_root(it) => target_label(&it.info.id),
+            Some(it) if self.is_root(it) => self.target_label(&it.info.id),
             Some(_) => format!("mod {}", self.short_path(m)),
             None => m.to_string(),
         }
@@ -730,6 +780,10 @@ impl Data {
 
     /// [`Self::mod_label`] with the path as code: "mod <code>parser::lexer</code>".
     pub fn mod_label_html(&self, m: &str) -> String {
+        if self.item(m).is_some_and(|it| self.is_root(it)) {
+            let (kind, name) = self.target_kind_and_name(m);
+            return format!("{kind} <code>{}</code>", esc(&name));
+        }
         let label = self.mod_label(m);
         match label.split_once(' ') {
             Some((kind, path)) => format!("{} <code>{}</code>", esc(kind), esc(path)),
@@ -2050,30 +2104,6 @@ pub fn impl_parts(header: &str) -> (Option<String>, Option<String>) {
         None if rest.is_empty() => (None, None),
         None => (None, Some(rest.to_string())),
     }
-}
-
-/// How a crate root is called: `crate tinycalc`, `binary tool`, `test it`,
-/// `build script`, …
-pub fn target_label(id: &str) -> String {
-    match id.split_once(':') {
-        None => format!("crate {id}"),
-        Some(("build", _)) => "build script".to_string(),
-        Some((kind, name)) => {
-            let kind = match kind {
-                "bin" => "binary",
-                other => other,
-            };
-            format!("{kind} {name}")
-        }
-    }
-}
-
-/// The name a crate root is listed under (the label without "crate").
-pub fn root_name(id: &str) -> String {
-    let label = target_label(id);
-    label
-        .strip_prefix("crate ")
-        .map_or(label.clone(), str::to_string)
 }
 
 /// Sort order of items in listings: by kind (as rustdoc does), then name.

@@ -18,6 +18,7 @@ fn empty() -> Data {
             project: None,
             commits: Vec::new(),
             versions: Default::default(),
+            targets: Default::default(),
             run_url: None,
             stage: None,
         },
@@ -366,7 +367,7 @@ fn docs_diff_marks_blocks() {
     // The link definition applies to the block that uses it, and the
     // two added blocks share one marker.
     assert!(
-        html.contains(r#"<div class="mark m-add"><div class="docs"><div class="dblk"><p>Added, see <a href="https://example.com""#),
+        html.contains(r#"<div class="mark m-add"><div class="docs added"><div class="dblk"><p>Added, see <a href="https://example.com""#),
         "{html}"
     );
     assert!(
@@ -374,6 +375,25 @@ fn docs_diff_marks_blocks() {
         "{html}"
     );
     assert_eq!(html.matches("mark m-add").count(), 1);
+}
+
+#[test]
+fn docs_diff_tints_an_added_paragraph() {
+    let d = empty();
+    let html = docs_diff_html(
+        &d,
+        "Whether two shapes overlap.\n\nTouching edges count.",
+        "Whether two shapes overlap.\n\nTouching edges count.\n\nExposed for tests only.",
+        &BTreeMap::new(),
+    );
+    assert!(
+        html.contains(
+            r#"<div class="mark m-add"><div class="docs added"><div class="dblk"><p>Exposed for tests only."#
+        ),
+        "{html}"
+    );
+    // Only the added paragraph is tinted.
+    assert_eq!(html.matches("docs added").count(), 1, "{html}");
 }
 
 #[test]

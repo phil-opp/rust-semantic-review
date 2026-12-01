@@ -213,7 +213,7 @@ pub fn render_sidebar(app: &App) {
             esc(&it.info.vis_label),
             esc(m),
             esc(&if d.is_root(it) {
-                crate::data::root_name(&it.info.id)
+                d.root_name(&it.info.id)
             } else {
                 it.info.name.clone()
             }),
@@ -1081,7 +1081,13 @@ pub fn render_module_page(app: &App) {
         if module.info.docs.is_empty() && !module.changes.docs {
             String::new()
         } else {
-            d.docs_block_html(module, true)
+            // With the review control of the module's docs, if they
+            // changed (see `review::is_unit_item`).
+            format!(
+                r#"{}<div class="mod-rv">{}</div>"#,
+                d.docs_block_html(module, true),
+                crate::review::control_html(m)
+            )
         },
     );
     dom::set_html("view-module", &html);

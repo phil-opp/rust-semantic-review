@@ -701,6 +701,10 @@ pub struct Meta {
     /// The library crates' versions in `Cargo.toml`, by crate name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub versions: BTreeMap<String, CrateVersion>,
+    /// Each crate's Cargo target, by crate id (`core`, `bin:tool`,
+    /// `example:demo`): which package and manifest it comes from.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub targets: BTreeMap<String, CrateTarget>,
     /// The GitHub Actions run that built the page
     /// (`https://github.com/OWNER/REPO/actions/runs/N`), whose artifact
     /// holds it. The page's permalinks point at that artifact.
@@ -785,6 +789,22 @@ pub struct StageFile {
     /// for unstaging, which puts removed lines back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after_old: Vec<Option<u32>>,
+}
+
+/// The Cargo target that a crate is built from.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct CrateTarget {
+    /// The package's name, as in its manifest, e.g. `dora-daemon`.
+    pub package: String,
+    /// `lib`, `bin`, `example`, `test`, `bench` or `build` (the build
+    /// script).
+    pub kind: String,
+    /// The target's name as in the manifest (dashes kept), e.g.
+    /// `node-lifecycle-e2e`.
+    pub name: String,
+    /// The package's manifest, relative to the analyzed directory, e.g.
+    /// `binaries/daemon/Cargo.toml`.
+    pub manifest: String,
 }
 
 /// A library crate's version on both sides.

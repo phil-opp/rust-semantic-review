@@ -87,8 +87,11 @@ fn diff_segs(
                 )
             }
         } else {
+            // An added paragraph is tinted, like added words: the bar alone
+            // is easy to miss next to the word marks of changed ones.
+            let class = if bar == "m-add" { "docs added" } else { "docs" };
             format!(
-                r#"<div class="docs"><div class="dblk">{}</div></div>"#,
+                r#"<div class="{class}"><div class="dblk">{}</div></div>"#,
                 render_markdown(d, &format!("{text}\n{defs}"), refs, doc_comment)
             )
         };

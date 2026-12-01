@@ -85,6 +85,8 @@ pub struct Graphs {
     pub other: Vec<String>,
     /// Removed items outside tests.
     pub removed: Vec<String>,
+    /// Whether the graphs are grouped by crate (see [`by_crate`]).
+    pub by_crate: bool,
 }
 
 impl Graph {
@@ -95,6 +97,12 @@ impl Graph {
 }
 
 impl Graphs {
+    /// The crate that the `i`th graph is listed under, when the graphs
+    /// are grouped by crate.
+    pub fn home(&self, i: usize) -> Option<&str> {
+        self.by_crate.then(|| home(&self.graphs[i]))
+    }
+
     /// The indices of the graphs that use shared type `id`.
     pub fn users(&self, id: &str) -> Vec<usize> {
         (0..self.graphs.len())
@@ -306,6 +314,18 @@ pub fn graphs(d: &Data) -> Graphs {
         })
         .collect();
     graphs.sort_by_key(|g| std::cmp::Reverse(g.rows.len()));
+    // The graphs of a package together, and within it those of each of
+    // its targets, both in the order of their largest graph, so that the
+    // graph numbers count up through the groups.
+    let mut packages: HashMap<String, usize> = HashMap::new();
+    let mut targets: HashMap<String, usize> = HashMap::new();
+    for g in &graphs {
+        let n = packages.len();
+        packages.entry(package_of(d, home(g))).or_insert(n);
+        let n = targets.len();
+        targets.entry(home(g).to_string()).or_insert(n);
+    }
+    graphs.sort_by_key(|g| (packages[&package_of(d, home(g))], targets[home(g)]));
 
     // Types and constants, of every graph that uses them.
     let mut used = HashSet::new();
@@ -411,9 +431,11 @@ pub fn graphs(d: &Data) -> Graphs {
         .filter(|it| !nodes.contains(it.info.id.as_str()))
         .collect();
     rest.sort_by(|a, b| d.reading_order(a, b));
+    let by_crate = by_crate(d, &graphs);
     let mut out = Graphs {
         graphs,
         shared,
+        by_crate,
         ..Default::default()
     };
     for it in rest {
@@ -428,6 +450,14 @@ pub fn graphs(d: &Data) -> Graphs {
             out.other.push(id);
         }
     }
+    // The tests of a module (or integration test) together, in the order
+    // of their first test, as the lists group them.
+    let mut first: HashMap<String, usize> = HashMap::new();
+    for id in &out.tests {
+        let n = first.len();
+        first.entry(test_group(d, id)).or_insert(n);
+    }
+    out.tests.sort_by_key(|id| first[&test_group(d, id)]);
     out
 }
 
@@ -613,16 +643,254 @@ fn item_link(d: &Data, id: &str) -> String {
     )
 }
 
+/// The crate that item or module `id` is in: its id up to the first
+/// `::`, e.g. `bin:tool` for `bin:tool::main`.
+pub fn crate_of(id: &str) -> &str {
+    id.split_once("::").map_or(id, |(c, _)| c)
+}
+
+/// The crate that graph `g` is listed under: that of its first root.
+pub fn home(g: &Graph) -> &str {
+    g.roots.first().map_or("", |r| crate_of(r))
+}
+
+/// Whether the overview groups the graphs by crate: when they start in
+/// several crates (a library and its binary, examples, tests), or when
+/// the workspace has several libraries, so that a graph's name alone
+/// doesn't say which crate it is in. A PR that changes only one crate of
+/// a package keeps a flat list.
+fn by_crate(d: &Data, graphs: &[Graph]) -> bool {
+    let homes: HashSet<&str> = graphs.iter().map(home).collect();
+    let libraries = d.roots().iter().filter(|c| !c.contains(':')).count();
+    homes.len() > 1 || (libraries > 1 && !homes.is_empty())
+}
+
+/// A crate's Cargo target: "crate `core`" for a library, "binary
+/// `tool`", "example `demo`", "test `e2e`".
+pub fn crate_html(d: &Data, k: &str) -> String {
+    let (kind, name) = d.target_kind_and_name(k);
+    format!(
+        r#"<span class="dim">{}</span> <code>{}</code>"#,
+        esc(kind),
+        esc_name(&name)
+    )
+}
+
+/// The package that crate `k` is built from, by its manifest: the key
+/// that the graphs are grouped by.
+pub fn package_of(d: &Data, k: &str) -> String {
+    let t = d.target(k);
+    if t.manifest.is_empty() {
+        t.package
+    } else {
+        t.manifest
+    }
+}
+
+/// The directory of a package's manifest, `""` at the top.
+fn package_dir(t: &model::CrateTarget) -> &str {
+    t.manifest
+        .strip_suffix("Cargo.toml")
+        .unwrap_or("")
+        .trim_end_matches('/')
+}
+
+/// A package that is a workspace member under an `examples/` directory,
+/// like dora's example nodes. Cargo builds them as ordinary packages
+/// (their `main` is a binary), but by the same convention by which it
+/// finds a package's own examples in `examples/`, they are example code.
+fn example_package(t: &model::CrateTarget) -> bool {
+    package_dir(t).split('/').any(|c| c == "examples")
+}
+
+/// Whether crate `k` is what its package is named for: its library, or
+/// the binary of a package without one (`src/main.rs`), so that the
+/// package's heading says it already.
+fn main_target(d: &Data, k: &str) -> bool {
+    let t = d.target(k);
+    t.kind == "lib"
+        || (t.kind == "bin"
+            && t.name == t.package
+            && !d.roots().iter().any(|r| {
+                r != k && d.target(r).kind == "lib" && package_of(d, r) == package_of(d, k)
+            }))
+}
+
+/// Whether the graphs of crate `k` get a heading of their own under
+/// their box's: when its package has graphs in other targets too, so
+/// that the box is the package's.
+pub fn names_target(d: &Data, gs: &Graphs, k: &str) -> bool {
+    let package = package_of(d, k);
+    gs.graphs
+        .iter()
+        .any(|g| home(g) != k && package_of(d, home(g)) == package)
+}
+
+/// The title of the box of crate `k`'s package, by what it holds. A
+/// package is a "crate" as in common usage and on crates.io, by its
+/// package name: "crate `dora-cli`" for a library, or for a package with
+/// graphs in several targets, which then get a heading each inside. A
+/// package under `examples/` is "example `filter`"; a binary-only
+/// package "binary `tool`"; a lone integration test, example or bench
+/// of a package is titled by that target, "test `e2e`".
+pub fn box_title_html(d: &Data, gs: &Graphs, k: &str) -> String {
+    let t = d.target(k);
+    let at = match package_dir(&t) {
+        "" if t.manifest.is_empty() => String::new(),
+        "" => r#" <span class="cg-at">Cargo.toml</span>"#.to_string(),
+        dir => format!(r#" <span class="cg-at">{}</span>"#, esc(dir)),
+    };
+    let example = example_package(&t);
+    if names_target(d, gs, k) {
+        let tag = if example {
+            r#" <span class="cg-tag" title="A workspace member under examples/: example code, though Cargo builds it as an ordinary package">example</span>"#
+        } else {
+            ""
+        };
+        format!(
+            r#"<span class="dim">crate</span> <code>{}</code>{tag}{at}"#,
+            esc_name(&t.package)
+        )
+    } else if example && main_target(d, k) {
+        format!(
+            r#"<span class="dim" title="A workspace member under examples/: example code, though Cargo builds it as an ordinary package">example</span> <code>{}</code>{at}"#,
+            esc_name(&t.package)
+        )
+    } else if main_target(d, k) && t.kind == "lib" {
+        format!(
+            r#"<span class="dim">crate</span> <code>{}</code>{at}"#,
+            esc_name(&t.package)
+        )
+    } else if main_target(d, k) {
+        format!("{}{at}", crate_html(d, k))
+    } else {
+        // An integration test, an example of a package, …: by its own
+        // root file, since the package's directory doesn't locate it.
+        target_html(d, k)
+    }
+}
+
+/// A target's heading under its package's: its kind and name, and its
+/// root file.
+pub fn target_html(d: &Data, k: &str) -> String {
+    let file = d.item(k).map_or(String::new(), |it| {
+        format!(r#" <span class="cg-at">{}</span>"#, esc(&it.info.file))
+    });
+    format!("{}{file}", crate_html(d, k))
+}
+
+/// Which headings start before the `i`th graph, when the graphs are
+/// grouped (`prev`: the graph listed before it): its package's, and its
+/// target's if [`names_target`].
+pub fn heads(d: &Data, gs: &Graphs, i: usize, prev: Option<usize>) -> (bool, bool) {
+    let Some(h) = gs.home(i) else {
+        return (false, false);
+    };
+    let prev = prev.and_then(|p| gs.home(p));
+    let package = prev.is_none_or(|p| package_of(d, p) != package_of(d, h));
+    let target = prev != Some(h) && names_target(d, gs, h);
+    (package, target)
+}
+
+/// The heading of the changed tests of module `m`, which the lists of
+/// tests group them by: an integration test (or other crate root) by its
+/// target, "test `e2e`"; a module by its path, "`parser::tests`". A
+/// module of a binary, example, … is followed by its target ("`cli::tests`
+/// in binary `tool`"), and one of a library has its crate when the graphs
+/// are `grouped`, as a library's path names it.
+pub fn module_heading_html(d: &Data, m: &str, grouped: bool) -> String {
+    if d.item(m).is_some_and(|it| d.is_root(it)) {
+        return crate_html(d, m);
+    }
+    let k = crate_of(m);
+    match m.strip_prefix(k).and_then(|r| r.strip_prefix("::")) {
+        // A binary's, test's, … path starts with an id like `bin:tool`,
+        // which no code can name, so its target is named apart.
+        Some(rest) if k.contains(':') => format!(
+            r#"<code>{}</code> <span class="dim">in</span> {}"#,
+            esc_name(rest),
+            crate_html(d, k)
+        ),
+        _ if grouped => format!("<code>{}</code>", esc_name(m)),
+        _ => format!("<code>{}</code>", esc_name(d.short_path(m))),
+    }
+}
+
+/// The module that the lists of tests group item `id` under: its own.
+pub fn test_group(d: &Data, id: &str) -> String {
+    d.item(id)
+        .map_or_else(|| crate_of(id).to_string(), |it| it.info.module.clone())
+}
+
+/// Changed tests, by their module or integration test, each module's
+/// tests under its heading (see [`module_heading_html`]).
+fn tests_by_module_html(d: &Data, ids: &[String], grouped: bool) -> String {
+    let mut order: Vec<String> = Vec::new();
+    let mut by: HashMap<String, Vec<String>> = HashMap::new();
+    for id in ids {
+        let m = test_group(d, id);
+        if !by.contains_key(&m) {
+            order.push(m.clone());
+        }
+        by.entry(m).or_default().push(id.clone());
+    }
+    order
+        .iter()
+        .map(|m| {
+            format!(
+                r#"<div class="cg-mod-h">{}</div>{}"#,
+                module_heading_html(d, m, grouped),
+                bullets(changed_links(d, &by[m], None), usize::MAX, "")
+            )
+        })
+        .collect()
+}
+
+/// Module `m`'s path with its crate: "`core::parser`", or with the
+/// target of a crate that isn't a library, "binary `tool::cli`".
+fn crate_path_html(d: &Data, m: &str) -> String {
+    let k = crate_of(m);
+    if !k.contains(':') {
+        return format!("<code>{}</code>", esc_name(m));
+    }
+    let (kind, name) = d.target_kind_and_name(k);
+    format!(
+        r#"<span class="dim">{}</span> <code>{}{}</code>"#,
+        esc(kind),
+        esc_name(&name),
+        esc_name(&m[k.len()..])
+    )
+}
+
 /// " in `m`", to follow the name of an item of module `m`. Nothing for
-/// the crate root, which every path starts from.
-pub fn in_module(d: &Data, m: &str) -> String {
-    if m.is_empty() || d.item(m).is_some_and(|it| d.is_root(it)) {
+/// the crate root, which every path starts from. With `home`, the crate
+/// that the graph is listed under, the path leaves out that crate, and
+/// a module of another crate is named with its crate; an empty `home`
+/// names every module's crate.
+pub fn in_module(d: &Data, m: &str, home: Option<&str>) -> String {
+    if m.is_empty() {
         return String::new();
     }
-    format!(
-        r#" <span class="cgi-mod"><span class="dim">in</span> <code>{}</code></span>"#,
-        esc_name(d.short_path(m))
-    )
+    let path = match home {
+        Some(h) if crate_of(m) != h => crate_path_html(d, m),
+        Some(h) => match m.strip_prefix(h).and_then(|r| r.strip_prefix("::")) {
+            Some(rest) => format!("<code>{}</code>", esc_name(rest)),
+            None => return String::new(),
+        },
+        None if d.item(m).is_some_and(|it| d.is_root(it)) => return String::new(),
+        None => format!("<code>{}</code>", esc_name(d.short_path(m))),
+    };
+    format!(r#" <span class="cgi-mod"><span class="dim">in</span> {path}</span>"#)
+}
+
+/// " in `crate`" for an item of graph-group `home` that is in another
+/// crate (a test in `tests/`, a library function that a binary's graph
+/// calls). Nothing when the graphs aren't grouped by crate.
+fn elsewhere(d: &Data, id: &str, home: Option<&str>) -> String {
+    match (home, d.item(id)) {
+        (Some(h), Some(it)) if crate_of(id) != h => in_module(d, &it.info.module, home),
+        _ => String::new(),
+    }
 }
 
 /// The first roots of graph `g`, each written by `name` and followed by
@@ -631,6 +899,7 @@ pub fn in_module(d: &Data, m: &str) -> String {
 pub fn roots_html(
     d: &Data,
     g: &Graph,
+    home: Option<&str>,
     name: impl Fn(&str) -> String,
     tags: impl Fn(&str) -> String,
 ) -> String {
@@ -648,11 +917,11 @@ pub fn roots_html(
                 .map(|r| name(r) + &tags(r))
                 .collect::<Vec<_>>()
                 .join(sep)
-                + &in_module(d, m)
+                + &in_module(d, m, home)
         }
         None => shown
             .iter()
-            .map(|r| name(r) + &in_module(d, module(r)) + &tags(r))
+            .map(|r| name(r) + &in_module(d, module(r), home) + &tags(r))
             .collect::<Vec<_>>()
             .join(sep),
     }
@@ -728,15 +997,16 @@ fn fact(label: &str, body: &str) -> String {
     format!(r#"<div class="cg-label">{label}</div><div class="cg-val">{body}</div>"#)
 }
 
-/// Links to changed items, with their new or removed badge.
-fn changed_links(d: &Data, ids: &[String]) -> Vec<String> {
+/// Links to changed items, with their new or removed badge, and their
+/// crate when it isn't `home` (see [`elsewhere`]).
+fn changed_links(d: &Data, ids: &[String], home: Option<&str>) -> Vec<String> {
     ids.iter()
         .map(|id| {
             let (b, api) = d
                 .item(id)
                 .filter(|it| changed(it))
                 .map_or(("", String::new()), |it| (badge(it), api_tag(d, it)));
-            format!("{} {b} {api}", item_link(d, id))
+            format!("{}{} {b} {api}", item_link(d, id), elsewhere(d, id, home))
                 .trim_end()
                 .to_string()
         })
@@ -745,7 +1015,7 @@ fn changed_links(d: &Data, ids: &[String]) -> Vec<String> {
 
 /// The graph's public roots, and where its other roots are reached
 /// from: "`start` via `load`".
-fn entries_html(d: &Data, g: &Graph) -> String {
+fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
     // The roots in the heading are marked there.
     let public: Vec<String> = g
         .roots
@@ -764,7 +1034,7 @@ fn entries_html(d: &Data, g: &Graph) -> String {
                 .map(|id| d.display_name_of(id))
                 .collect::<Vec<_>>()
                 .join(" → ");
-            let mut s = plain_link(d, &path[0], &title);
+            let mut s = plain_link(d, &path[0], &title) + &elsewhere(d, &path[0], home);
             // The items in between, without the root itself.
             if let Some(first) = path[1..path.len() - 1].first() {
                 s.push_str(&format!(
@@ -792,7 +1062,16 @@ fn entries_html(d: &Data, g: &Graph) -> String {
 /// that function as its heading, without the count and the "Calls" list,
 /// which would only repeat it. Repeated at the start of the graph's
 /// section of changed items (`in_section`), as its structure only.
-pub fn graph_html(d: &Data, i: usize, n: usize, g: &Graph, in_section: bool) -> String {
+/// `home`: the crate it is listed under, when the graphs are grouped
+/// by crate.
+pub fn graph_html(
+    d: &Data,
+    i: usize,
+    n: usize,
+    g: &Graph,
+    home: Option<&str>,
+    in_section: bool,
+) -> String {
     let single = match (g.rows.as_slice(), g.roots.as_slice()) {
         ([row], [root]) if row.id == *root => d.item(root),
         _ => None,
@@ -821,7 +1100,7 @@ pub fn graph_html(d: &Data, i: usize, n: usize, g: &Graph, in_section: bool) -> 
         Some(it) => format!(
             "{}{}{} {} {}",
             item_link(d, &it.info.id),
-            in_module(d, &it.info.module),
+            in_module(d, &it.info.module, home),
             public(&it.info.id),
             badge(it),
             api_tag(d, it)
@@ -831,6 +1110,7 @@ pub fn graph_html(d: &Data, i: usize, n: usize, g: &Graph, in_section: bool) -> 
         None => roots_html(
             d,
             g,
+            home,
             |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
             |r| public(r).to_string(),
         ),
@@ -857,9 +1137,10 @@ pub fn graph_html(d: &Data, i: usize, n: usize, g: &Graph, in_section: bool) -> 
             None => via,
         };
         format!(
-            r#"<li style="--depth:{}">{}{via} {} {}</li>"#,
+            r#"<li style="--depth:{}">{}{}{via} {} {}</li>"#,
             r.depth.min(MAX_INDENT),
             item_link(d, &r.id),
+            elsewhere(d, &r.id, home),
             badge(it),
             api_tag(d, it),
         )
@@ -913,7 +1194,7 @@ pub fn graph_html(d: &Data, i: usize, n: usize, g: &Graph, in_section: bool) -> 
         return format!(
             r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}<span class="rv-group">{}</span></div><div class="cg-facts">{}{calls}</div></div>"#,
             crate::review::group_html(ids),
-            entries_html(d, g),
+            entries_html(d, g, home),
         );
     }
     format!(
@@ -935,23 +1216,23 @@ pub fn graph_html(d: &Data, i: usize, n: usize, g: &Graph, in_section: bool) -> 
             "Canvas ▸"
         },
         crate::review::group_html(ids),
-        entries_html(d, g),
+        entries_html(d, g, home),
         fact(
             "Types and constants",
             &bullets(
-                changed_links(d, &g.own_types().cloned().collect::<Vec<_>>()),
+                changed_links(d, &g.own_types().cloned().collect::<Vec<_>>(), home),
                 usize::MAX,
                 ""
             )
         ),
-        fact("Tests", &tests_html(d, &g.tests, &g.helpers)),
+        fact("Tests", &tests_html(d, &g.tests, &g.helpers, home)),
     )
 }
 
 /// The tests that reach a graph: the changed ones and the changed test
 /// helpers they call by name, the unchanged ones folded, since a widely
 /// used function can be reached by dozens of them.
-fn tests_html(d: &Data, tests: &[String], helpers: &[String]) -> String {
+fn tests_html(d: &Data, tests: &[String], helpers: &[String], home: Option<&str>) -> String {
     if tests.is_empty() {
         return String::new();
     }
@@ -959,9 +1240,9 @@ fn tests_html(d: &Data, tests: &[String], helpers: &[String]) -> String {
         .iter()
         .cloned()
         .partition(|id| d.item(id).is_some_and(changed));
-    let mut entries = changed_links(d, &changed_tests);
+    let mut entries = changed_links(d, &changed_tests, home);
     entries.extend(
-        changed_links(d, helpers)
+        changed_links(d, helpers, home)
             .into_iter()
             .map(|l| format!(r#"{l} <span class="dim">helper</span>"#)),
     );
@@ -969,7 +1250,7 @@ fn tests_html(d: &Data, tests: &[String], helpers: &[String]) -> String {
     entries.extend(
         unchanged
             .iter()
-            .map(|id| plain_link(d, id, "Unchanged test function")),
+            .map(|id| plain_link(d, id, "Unchanged test function") + &elsewhere(d, id, home)),
     );
     let more = if shown == 0 {
         "tests, all unchanged"
@@ -1010,12 +1291,34 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             }
         ),
     };
-    let graphs: String = gs
-        .graphs
-        .iter()
-        .enumerate()
-        .map(|(i, g)| graph_html(d, i, gs.graphs.len(), g, false))
-        .collect();
+    // When grouped, each package's graphs are in a box of their own, under
+    // its name, and those of each of its targets under the target's.
+    let mut graphs = String::new();
+    for (i, g) in gs.graphs.iter().enumerate() {
+        let (package, target) = heads(d, gs, i, i.checked_sub(1));
+        let home = gs.home(i);
+        if let (true, Some(h)) = (package, home) {
+            if i > 0 {
+                graphs.push_str("</section>");
+            }
+            graphs.push_str(&format!(
+                r#"<section class="cg-pkg"><div class="cg-pkg-h">{}</div>"#,
+                box_title_html(d, gs, h)
+            ));
+        }
+        if let (true, Some(h)) = (target, home) {
+            graphs.push_str(&format!(
+                r#"<div class="cg-tgt">{}</div>"#,
+                target_html(d, h)
+            ));
+        }
+        graphs.push_str(&graph_html(d, i, gs.graphs.len(), g, home, false));
+    }
+    if gs.by_crate && !gs.graphs.is_empty() {
+        graphs.push_str("</section>");
+    }
+    // When grouped, the lists after the graphs name each item's crate.
+    let place = gs.by_crate.then_some("");
     let extra = |label: &str, ids: &[String], what: &str| {
         if ids.is_empty() {
             return String::new();
@@ -1023,22 +1326,33 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         format!(
             r#"<div class="irow cgraph cg-extra"><div class="ihead"><span class="cg-title">{label}</span><span class="dim">{what}</span></div><div class="cg-sub"><span class="rv-group">{}</span></div><div class="cg-facts">{}</div></div>"#,
             crate::review::group_html(ids.iter().map(String::as_str)),
-            bullets(changed_links(d, ids), usize::MAX, "")
+            bullets(changed_links(d, ids, place), usize::MAX, "")
         )
     };
-    format!(
-        r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{}{}{}{}"#,
-        crate::pages::help_html(
-            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
-        ),
-        shared_html(d, gs),
-        extra("Other changed tests", &gs.tests, "reach no graph"),
-        extra(
+    let tests = if gs.tests.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="irow cgraph cg-extra"><div class="ihead"><span class="cg-title">Other changed tests</span><span class="dim">reach no graph</span></div><div class="cg-sub"><span class="rv-group">{}</span></div><div class="cg-facts">{}</div></div>"#,
+            crate::review::group_html(gs.tests.iter().map(String::as_str)),
+            tests_by_module_html(d, &gs.tests, gs.by_crate)
+        )
+    };
+    let extras = shared_html(d, gs)
+        + &tests
+        + &extra(
             "Other changed types and constants",
             &gs.other,
-            "used by no graph"
-        ),
-        extra("Removed", &gs.removed, ""),
+            "used by no graph",
+        )
+        + &extra("Removed", &gs.removed, "");
+    format!(
+        r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
+        crate::pages::help_html(if gs.by_crate {
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
+        } else {
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
+        }),
     )
 }
 
@@ -1048,7 +1362,7 @@ fn shared_html(d: &Data, gs: &Graphs) -> String {
     if gs.shared.is_empty() {
         return String::new();
     }
-    let rows: Vec<String> = changed_links(d, &gs.shared)
+    let rows: Vec<String> = changed_links(d, &gs.shared, gs.by_crate.then_some(""))
         .into_iter()
         .zip(&gs.shared)
         .map(|(link, id)| format!("{link} {}", used_by_html(gs, id, "cgraph-summary")))
@@ -1407,5 +1721,184 @@ mod tests {
         let gs = graphs(&d);
         assert_eq!(roots(&gs), vec![vec!["c::a"]]);
         assert_eq!(gs.graphs[0].rows.len(), 2);
+    }
+
+    /// Items of several crates: their ids start with their crate, and
+    /// each crate root is a module of its own.
+    fn workspace(crates: &[&str], items: Vec<(String, Item)>) -> Data {
+        let mut items = items;
+        for (id, it) in &mut items {
+            it.info.module = crate_of(id).into();
+        }
+        for c in crates {
+            let mut root = item(c, Kind::Mod, true, Status::Unchanged, &[]);
+            root.1.info.module = c.to_string();
+            items.push(root);
+        }
+        Data::new(Output {
+            meta: Meta::default(),
+            crates: crates.iter().map(|c| c.to_string()).collect(),
+            items: items.into_iter().collect(),
+            externals: Default::default(),
+            files: Vec::new(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        })
+    }
+
+    #[test]
+    fn graphs_of_one_crate_are_listed_together() {
+        use Status::*;
+        let d = workspace(
+            &["core", "bin:tool", "example:demo"],
+            vec![
+                f("core::big", Changed, &["core::a", "core::b"]),
+                f("core::a", Changed, &[]),
+                f("core::b", Changed, &[]),
+                f("bin:tool::main", Changed, &["bin:tool::run"]),
+                f("bin:tool::run", Changed, &[]),
+                f("example:demo::main", Changed, &[]),
+                f("core::small", Changed, &[]),
+            ],
+        );
+        let gs = graphs(&d);
+        assert!(gs.by_crate);
+        // By size, then `core::small` joins the other graph of `core`.
+        assert_eq!(
+            roots(&gs),
+            vec![
+                vec!["core::big"],
+                vec!["core::small"],
+                vec!["bin:tool::main"],
+                vec!["example:demo::main"],
+            ]
+        );
+        assert_eq!(gs.home(2), Some("bin:tool"));
+    }
+
+    #[test]
+    fn one_crate_keeps_a_flat_list() {
+        use Status::*;
+        let d = workspace(
+            &["core", "test:e2e"],
+            vec![f("core::a", Changed, &[]), f("core::b", Changed, &[])],
+        );
+        let gs = graphs(&d);
+        assert!(!gs.by_crate);
+        assert_eq!(gs.home(0), None);
+        // Several libraries: their names say which crate a graph is in.
+        let d = workspace(&["core", "util"], vec![f("core::a", Changed, &[])]);
+        assert!(graphs(&d).by_crate);
+    }
+
+    #[test]
+    fn modules_are_named_relative_to_the_graphs_crate() {
+        let d = workspace(&["core", "bin:tool"], Vec::new());
+        // The text without the tags.
+        let text = |m: &str, home: Option<&str>| {
+            let mut out = String::new();
+            let mut in_tag = false;
+            for c in in_module(&d, m, home).chars() {
+                match c {
+                    '<' => in_tag = true,
+                    '>' => in_tag = false,
+                    c if !in_tag => out.push(c),
+                    _ => {}
+                }
+            }
+            out.trim().to_string()
+        };
+        assert_eq!(text("core::parser", Some("core")), "in parser");
+        assert_eq!(text("core", Some("core")), "");
+        assert_eq!(text("bin:tool", Some("core")), "in binary tool");
+        assert_eq!(text("bin:tool::cli", Some("core")), "in binary tool::cli");
+        assert_eq!(text("core::parser", Some("bin:tool")), "in core::parser");
+        // Not grouped: as before.
+        assert_eq!(text("core", None), "");
+        assert_eq!(text("bin:tool", None), "");
+    }
+
+    #[test]
+    fn graphs_are_grouped_by_package_then_target() {
+        use Status::*;
+        let mut d = workspace(
+            &["core", "test:e2e", "bin:filter", "bin:core_cli"],
+            vec![
+                f("bin:filter::main", Changed, &["bin:filter::run"]),
+                f("bin:filter::run", Changed, &[]),
+                f("test:e2e::run_all", Changed, &[]),
+                f("core::a", Changed, &[]),
+                f("bin:core_cli::main", Changed, &[]),
+            ],
+        );
+        let target = |package: &str, kind: &str, name: &str, manifest: &str| model::CrateTarget {
+            package: package.into(),
+            kind: kind.into(),
+            name: name.into(),
+            manifest: manifest.into(),
+        };
+        d.out.meta.targets = [
+            ("core", target("core", "lib", "core", "Cargo.toml")),
+            ("test:e2e", target("core", "test", "e2e", "Cargo.toml")),
+            (
+                "bin:core_cli",
+                target("core", "bin", "core-cli", "Cargo.toml"),
+            ),
+            (
+                "bin:filter",
+                target("filter", "bin", "filter", "examples/pipe/filter/Cargo.toml"),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, t)| (k.to_string(), t))
+        .collect();
+        let gs = graphs(&d);
+        // The largest graph's package first; then `core`'s targets, in the
+        // order of their graphs (of one function each: reading order).
+        let homes: Vec<&str> = (0..gs.graphs.len()).map(|i| home(&gs.graphs[i])).collect();
+        assert_eq!(
+            homes,
+            vec!["bin:filter", "bin:core_cli", "core", "test:e2e"]
+        );
+        // A package's first graph starts its box; `core`'s targets are
+        // named, since it has graphs in several of them, the example
+        // package's binary isn't: its box is titled by it.
+        assert_eq!(heads(&d, &gs, 0, None), (true, false));
+        assert_eq!(heads(&d, &gs, 1, Some(0)), (true, true));
+        assert_eq!(heads(&d, &gs, 2, Some(1)), (false, true));
+        assert!(box_title_html(&d, &gs, "bin:filter").contains("example"));
+        assert!(box_title_html(&d, &gs, "core").contains("crate"));
+        assert!(!box_title_html(&d, &gs, "core").contains("example"));
+        assert_eq!(d.target_label("test:e2e"), "test e2e");
+        assert_eq!(d.target_label("bin:core_cli"), "binary core-cli");
+    }
+
+    #[test]
+    fn other_tests_are_listed_by_module() {
+        use Status::*;
+        let test = |id: &str, module: &str| {
+            let mut t = f(id, Changed, &[]);
+            t.1.info.test = true;
+            t.1.info.module = module.into();
+            t
+        };
+        let mut d = data(vec![
+            test("c::a::tests::one", "c::a::tests"),
+            test("c::b::tests::two", "c::b::tests"),
+            test("c::a::tests::three", "c::a::tests"),
+        ]);
+        // Reading order would put `three` last.
+        for (id, line) in [
+            ("c::a::tests::one", 1),
+            ("c::b::tests::two", 2),
+            ("c::a::tests::three", 3),
+        ] {
+            d.out.items.get_mut(id).unwrap().info.line = line;
+        }
+        let gs = graphs(&d);
+        assert_eq!(
+            gs.tests,
+            vec!["c::a::tests::one", "c::a::tests::three", "c::b::tests::two"]
+        );
     }
 }

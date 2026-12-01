@@ -258,7 +258,11 @@ pub fn plan(d: &Data) -> Plan {
     // shows changes outside items with a few changed lines around them,
     // which can be items' lines: those are the items'.
     let mut in_items: BTreeMap<String, Lines> = BTreeMap::new();
-    for it in d.items().filter(|it| review::is_unit_item(it)) {
+    // Not a module with changed docs: it holds its whole file.
+    for it in d
+        .items()
+        .filter(|it| review::is_unit_item(it) && it.info.kind != model::Kind::Mod)
+    {
         let (old_path, old) = item_lines(it, '-');
         let (new_path, new) = item_lines(it, '+');
         add(&mut in_items, &old_path, &old, &[]);

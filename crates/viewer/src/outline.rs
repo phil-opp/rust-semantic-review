@@ -114,6 +114,33 @@ fn graph_name(app: &App, g: &Graph) -> String {
     name
 }
 
+/// The package and target headings before the `i`th graph, when the
+/// graphs are grouped (`prev`: the graph listed before it); see
+/// [`graphs::heads`].
+fn crate_head(app: &App, gs: &Graphs, i: usize, prev: Option<usize>) -> String {
+    let d = &app.d;
+    let (package, target) = graphs::heads(d, gs, i, prev);
+    let Some(h) = gs.home(i) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if package {
+        out.push_str(&format!(
+            r#"<div class="ol-crate" title="{}">{}</div>"#,
+            esc(&d.target(h).manifest),
+            graphs::box_title_html(d, gs, h)
+        ));
+    }
+    if target {
+        out.push_str(&format!(
+            r#"<div class="ol-crate ol-tgt" title="{}">{}</div>"#,
+            esc(&d.item(h).map_or(String::new(), |it| it.info.file.clone())),
+            graphs::crate_html(d, h)
+        ));
+    }
+    out
+}
+
 /// One item's row. `from` is the card a new card opens next to.
 fn row_html(app: &App, id: &str, depth: usize, from: Option<&str>, on: &[String]) -> String {
     let d = &app.d;
@@ -206,8 +233,11 @@ pub fn html(app: &App) -> String {
                 _ => "Call graphs on the canvas",
             }
         ));
-        for (_, g) in &current {
+        let mut prev = None;
+        for (i, g) in &current {
+            out.push_str(&crate_head(app, &gs, *i, prev));
             out.push_str(&tree_html(app, g, &on));
+            prev = Some(*i);
         }
     }
     // Cards outside those graphs: unchanged callees, types, tests.
@@ -224,26 +254,33 @@ pub fn html(app: &App) -> String {
         }
     }
     if !other.is_empty() {
-        let rows: String = other
-            .iter()
-            .map(|(i, g)| {
-                format!(
-                    r#"<li><div class="tree-row ol-graph" data-ol-graph="{i}" title="{}"><span class="ol-g-nm">{}</span><span class="cnt">{}</span></div></li>"#,
-                    if app.s.view == View::Canvas {
-                        "Open the graph's functions on the canvas"
-                    } else {
-                        "Focus the graph's root"
-                    },
-                    graph_name(app, g),
-                    match left_html(g) {
-                        s if s.is_empty() => g.rows.len().to_string(),
-                        s => s,
-                    }
-                )
-            })
-            .collect();
+        // One list per crate, under its heading.
+        let mut lists = String::new();
+        for (k, (i, g)) in other.iter().enumerate() {
+            let head = crate_head(app, &gs, *i, k.checked_sub(1).map(|p| other[p].0));
+            if k == 0 || !head.is_empty() {
+                if k > 0 {
+                    lists.push_str("</ul>");
+                }
+                lists.push_str(&head);
+                lists.push_str(r#"<ul class="tree ol">"#);
+            }
+            lists.push_str(&format!(
+                r#"<li><div class="tree-row ol-graph" data-ol-graph="{i}" title="{}"><span class="ol-g-nm">{}</span><span class="cnt">{}</span></div></li>"#,
+                if app.s.view == View::Canvas {
+                    "Open the graph's functions on the canvas"
+                } else {
+                    "Focus the graph's root"
+                },
+                graph_name(app, g),
+                match left_html(g) {
+                    s if s.is_empty() => g.rows.len().to_string(),
+                    s => s,
+                }
+            ));
+        }
         out.push_str(&format!(
-            r#"<div class="side-h">{} <span class="side-h-n">{}</span></div><ul class="tree ol">{rows}</ul>"#,
+            r#"<div class="side-h">{} <span class="side-h-n">{}</span></div>{lists}</ul>"#,
             if current.is_empty() {
                 "Changed call graphs"
             } else {
@@ -308,7 +345,7 @@ pub fn overview_html(app: &App) -> String {
             } else {
                 format!(r#"<div class="ol-sub">Types and constants</div><ul class="tree ol">{types}</ul>"#)
             };
-            format!(
+            crate_head(app, &gs, i, i.checked_sub(1)) + &format!(
                 r#"<div class="ol-og" data-ol-g="{i}"><a class="tree-row ol-graph" data-goto-cgi="{i}" title="Graph {} of {n}: go to its diffs"><span class="ol-num">{}</span><span class="ol-g-nm">{}</span><span class="cnt">{}</span></a><div class="ol-og-tree"><ul class="tree ol">{rows}</ul>{types}</div></div>"#,
                 i + 1,
                 i + 1,
