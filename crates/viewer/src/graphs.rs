@@ -176,8 +176,20 @@ fn called_on_changed_lines(it: &Item) -> HashSet<&str> {
     if it.status != Status::Changed {
         return HashSet::new();
     }
-    let (_, added) = crate::files::changed_lines(&it.source);
-    let added: HashSet<usize> = added.into_iter().collect();
+    // An item's source has no hunk header: its first line is the item's
+    // line in the new file.
+    let mut line = it.info.line;
+    let mut added = HashSet::new();
+    for l in &it.source {
+        match l.0 {
+            '-' => {}
+            '+' => {
+                added.insert(line);
+                line += 1;
+            }
+            _ => line += 1,
+        }
+    }
     it.info
         .source_refs
         .iter()
@@ -1017,7 +1029,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     format!(
         r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{}{}{}{}"#,
         crate::pages::help_html(
-            "Each graph starts at a changed function that no other changed function calls, and lists the changed functions it reaches, in call order (indented by call depth). Graphs that share a function are merged. Only resolved calls are followed; a trait impl's method that no resolved call reaches is listed with the first graph that uses its type. Functions without a badge changed; new ones are marked. Test helpers are listed with the tests that call them."
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
         ),
         shared_html(d, gs),
         extra("Other changed tests", &gs.tests, "reach no graph"),
@@ -1055,7 +1067,13 @@ pub fn used_by_html(gs: &Graphs, id: &str, attr: &str) -> String {
     let users = gs.users(id);
     let links: Vec<String> = users
         .iter()
-        .map(|i| format!(r#"<a class="ref" data-{attr}="{i}">{}</a>"#, i + 1))
+        // Not `.ref`, which is for items and would get an item's tooltip.
+        .map(|i| {
+            format!(
+                r#"<a class="cg-num" data-{attr}="{i}" title="Graph {0}">{0}</a>"#,
+                i + 1
+            )
+        })
         .collect();
     format!(
         r#"<span class="cg-users"><span class="dim">used by graph{}</span> {}</span>"#,
@@ -1160,8 +1178,9 @@ mod tests {
                 },
             );
         }
+        // An item's source starts at its line, without a hunk header.
+        run.1.info.line = 10;
         run.1.source = [
-            ('@', "10 10"),
             (' ', "fn run() {"),
             (' ', "    old();"),
             (' ', "    // keep"),

@@ -265,6 +265,8 @@ details.src.src-chg > summary b { color: var(--changed); }
 .ref[data-kind="mod"] { color: var(--mod); }
 .ref[data-kind="macro"] { color: var(--macro); }
 a.ref:hover { text-decoration: underline; }
+.cg-num { color: var(--link); cursor: pointer; }
+.cg-num:hover { text-decoration: underline; }
 /* In source views: names of items the PR adds. */
 .ref.new { font-weight: 700; text-decoration: underline 2px var(--added); text-underline-offset: 3px; }
 .ref.new::after, .ref.chg::after { content: "new"; display: inline-block; font-family: var(--sans); font-size: 9px; font-weight: 700; line-height: 0; vertical-align: super; margin-left: 1px; color: var(--added); }
@@ -509,7 +511,10 @@ a.ref:hover { text-decoration: underline; }
 .members .mitem { display: flex; align-items: center; gap: 6px; font-family: var(--mono); padding: 1px 0; }
 .members .mitem.private { color: var(--private); }
 .hidden-note { font-size: 12px; color: var(--private); border: 1px dashed var(--border); border-radius: 4px; padding: 3px 8px; }
-.src summary { cursor: pointer; font-size: 12.5px; color: var(--muted); margin: 6px 0 2px; }
+.src summary { cursor: pointer; font-size: 13.5px; margin: 6px 0 2px; }
+.src summary b { font-weight: 600; }
+/* On a `stage` page: the imports an item brings along, after its source. */
+.src-imports { margin-top: 10px; }
 .src pre { margin: 4px 0 0; background: var(--bg-code); border-radius: 4px; overflow-x: auto; padding: 4px 0; }
 .src .ln { display: block; padding: 0 8px 0 4px; white-space: pre; }
 .src .ln::before { content: attr(data-t); display: inline-block; width: 14px; color: var(--muted); }
@@ -729,17 +734,20 @@ details.private-def .sigbox { margin-top: 4px; }
 
 /* Module map. */
 #space-alt { position: absolute; top: 40px; left: 0; right: 0; bottom: 0; overflow: auto; background: var(--bg-alt); }
-/* Dragged by its background to pan, like the canvas; links and matrix cells
-   keep their own cursor. */
+/* Dragged by its background to pan, like the canvas; links keep their own
+   cursor. */
 #space-alt { cursor: grab; }
 #space-alt.panning { cursor: grabbing; user-select: none; }
-#space-alt :is(a, button, input, select, label, [data-mx-a], .mm-more) { cursor: pointer; }
-.mm-wrap { position: relative; display: inline-block; min-width: 100%; padding: 32px 40px 60px; box-sizing: border-box; }
+#space-alt :is(a, button, input, select, label, .mm-more) { cursor: pointer; }
+.mm-wrap { position: relative; padding: 32px 40px 60px; box-sizing: border-box; }
 #mm-edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 2; }
-/* Centered when it fits; otherwise it starts at the left edge and scrolls. */
-.mm-tree { display: flex; gap: 48px; justify-content: safe center; position: relative; width: max-content; min-width: 100%; }
-.mm-node { display: flex; flex-direction: column; align-items: center; }
-.mm-kids { display: flex; gap: 40px; margin-top: 56px; align-items: flex-start; }
+/* An indented tree that wraps to the width of the view: a module's
+   submodules sit below it, shifted right, and fill as many rows as they
+   need. The tree lines run down the left of each module's submodules, in
+   the space the shift leaves free, and across the gap above each row. */
+.mm-tree { display: flex; flex-wrap: wrap; gap: 48px; align-items: flex-start; position: relative; }
+.mm-node { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.mm-kids { display: flex; flex-wrap: wrap; gap: 40px 32px; margin: 40px 0 0 40px; align-items: flex-start; }
 .mm-box { background: var(--bg); border: 1.5px solid var(--mod); border-radius: 8px; padding: 8px 10px; min-width: 150px; max-width: 340px; position: relative; z-index: 1; overflow: hidden; }
 .mm-box.priv { border-style: dashed; }
 .mm-box.added { background: color-mix(in srgb, var(--added-bg) 55%, var(--bg)); }
@@ -760,19 +768,6 @@ details.private-def .sigbox { margin-top: 4px; }
 .mm-flow.hot path { opacity: 1; }
 .mm-flow.dim { opacity: .15; }
 
-/* Matrix. */
-.mx-wrap { padding: 20px 32px 60px; }
-.mx { border-collapse: collapse; font-size: 13px; }
-.mx th, .mx td { border: 1px solid var(--border); }
-.mx-col { width: 36px; height: 30px; font: 600 12px var(--mono); color: var(--muted); background: var(--panel); }
-.mx-row { text-align: left; font: 13px var(--mono); white-space: nowrap; padding: 4px 12px 4px 8px; background: var(--panel); }
-.mx-row a { color: var(--mod); cursor: pointer; }
-.mx-row.priv a { font-style: italic; }
-.mx-i { display: inline-block; min-width: 18px; color: var(--muted); }
-.mx-cell { width: 36px; height: 30px; text-align: center; font: 600 12px var(--mono); }
-.mx-cell.diag { box-shadow: inset 0 0 0 1px var(--border); background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--border) 50%, transparent) 5px 6px); }
-.mx-cell.hit { cursor: pointer; }
-.mx-cell.hit:hover { outline: 2px solid var(--link); }
 .mm-more { font-size: 12px; color: var(--link); cursor: pointer; padding: 1px 4px; }
 .mm-wrap.busy .mm-flow:not(.hot) { opacity: .25; }
 .mm-wrap.busy .mm-flow:not(.hot) text { display: none; }
