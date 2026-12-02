@@ -568,11 +568,14 @@ fn group_html(
         .filter_map(|(k, id)| Some((k, d.item(id)?)))
         .map(|(k, it)| {
             let caller = callers.get(it.info.id.as_str()).map_or("", String::as_str);
-            format!(
-                "{caller}{}{}",
-                trait_line_html(d, it, &ids[..k]),
-                row_html(d, it, k > 0, with_module)
-            )
+            let lead = format!("{caller}{}", trait_line_html(d, it, &ids[..k]));
+            if k == 0 {
+                // On top of the group's card.
+                lead + &row_html(d, it, false, with_module, "")
+            } else {
+                // A member's: inside its own card, not between the cards.
+                row_html(d, it, true, with_module, &lead)
+            }
         })
         .collect();
     let class = if reach_above {
@@ -712,11 +715,11 @@ fn fill(placeholder: &Element) {
     placeholder.set_outer_html(&html.unwrap_or_default());
 }
 
-fn row_html(d: &Data, it: &Item, member: bool, with_module: bool) -> String {
+fn row_html(d: &Data, it: &Item, member: bool, with_module: bool, lead: &str) -> String {
     if it.info.kind == Kind::Impl {
-        return crate::pages::impl_line(d, it, true);
+        return lead.to_string() + &crate::pages::impl_line(d, it, true);
     }
-    crate::pages::overview_row(d, it, member, with_module)
+    crate::pages::overview_row(d, it, member, with_module, lead)
 }
 
 /// The module that all items of section `s` are in, if they share one and

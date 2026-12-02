@@ -294,7 +294,9 @@ pub fn render_sidebar(app: &App) {
 /// module, since the list isn't by module.
 /// Without the module (`with_module` false) when the section around it
 /// names it.
-pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool) -> String {
+/// `lead`: lines inside the row's card, above its heading, such as the
+/// caller of a member that is listed after its trait.
+pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool, lead: &str) -> String {
     item_row_in(
         d,
         it,
@@ -304,6 +306,7 @@ pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool) -> Str
         true,
         true,
         with_module,
+        lead,
     )
 }
 
@@ -318,7 +321,7 @@ fn item_row(
     // already does.
     badge: bool,
 ) -> String {
-    item_row_in(d, it, scope, context, member, badge, false, false)
+    item_row_in(d, it, scope, context, member, badge, false, false, "")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -334,6 +337,8 @@ fn item_row_in(
     overview: bool,
     // With the item's module in its title.
     with_module: bool,
+    // Above the heading, inside the row.
+    lead: &str,
 ) -> String {
     let title = d.title_html(it, with_module);
     let body = if overview && !crate::listing::was_filled(&it.info.id) {
@@ -345,7 +350,7 @@ fn item_row_in(
         row_body(d, it, scope)
     };
     format!(
-        r#"<div class="irow {} {} {} {}" data-id="{}">
+        r#"<div class="irow {} {} {} {}" data-id="{}">{lead}
         <div class="ihead"><span class="kind">{}</span>{} {} {} {}{}</div>
         <div class="iacts">{}{}<a class="btn" data-open="{}"{} title="Open on the canvas">Open ▸</a></div>
         {body}</div>"#,
