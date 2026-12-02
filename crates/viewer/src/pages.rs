@@ -512,12 +512,15 @@ pub fn render_overview(app: &App) {
     let d = &app.d;
     // Sections without changes are left out. Without any Rust change, only
     // the analysis warnings remain, and only if no sidebar shows them.
-    let rust_html = if !d.rust_changed() {
-        if sidebar_shown(app) {
+    // The diffs of the tests that reach no graph come last, after the
+    // changed files, which are usually more important.
+    let (rust_html, tests_html) = if !d.rust_changed() {
+        let warnings = if sidebar_shown(app) {
             String::new()
         } else {
             warnings_html(d)
-        }
+        };
+        (warnings, String::new())
     } else {
         let unsafe_html = crate::unsafety::overview_html(d);
         let semver = semver_summary(d);
@@ -532,13 +535,15 @@ pub fn render_overview(app: &App) {
             )
         };
         let gs = crate::graphs::graphs(d);
-        unsafe_html
-            + &crate::graphs::overview_html(d, &gs)
-            + &public
-            + &crate::listing::overview_html(d, &gs)
+        let (listing, tests) = crate::listing::overview_html(d, &gs);
+        (
+            unsafe_html + &crate::graphs::overview_html(d, &gs) + &public + &listing,
+            tests,
+        )
     };
     let html = format!(
         r#"<h1>{}</h1>
+        {}
         {}
         {}
         {}
@@ -557,6 +562,7 @@ pub fn render_overview(app: &App) {
         crate::files::manifests_html(d),
         rust_html,
         crate::files::other_files_html(d),
+        tests_html,
     );
     dom::set_html("view-overview", &html);
     crate::listing::observe(&app.d);
