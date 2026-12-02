@@ -17,6 +17,7 @@ similar = "3.2.1"
 syn = { version = "3.0.10", features = ["full", "visit", "visit-mut", "extra-traits", "printing"] }
 tempfile = "3.27.0"
 toml = "1.2.2"
+semver = "1.0.28"
 base64 = "0.23.1"
 flate2.workspace = true
 mimalloc = "0.1.52"

@@ -305,16 +305,79 @@ fn manifest_lines(e: &ManifestChange) -> Vec<ManifestKeyChange> {
     }
 }
 
-fn manifest_html(entries: &[ManifestChange]) -> String {
-    let mut by_section: BTreeMap<&str, Vec<&ManifestChange>> = BTreeMap::new();
-    for e in entries {
-        by_section.entry(&e.section).or_default().push(e);
+/// Where a section goes in a `Cargo.toml`, in the order manifests are
+/// usually written in: the workspace first, as in workspace roots that
+/// are also a package, then `[package]`, the targets, the dependency
+/// sections together (each target's after the plain ones), features and
+/// lints, the sources replaced for the whole build, and the profiles.
+/// Arrays of tables such as `[[bin]]` have their section in brackets
+/// (`[bin]`).
+fn section_rank(section: &str) -> (u8, &str, u8) {
+    let deps = |s: &str| match s {
+        "dependencies" => Some(0),
+        "dev-dependencies" => Some(1),
+        "build-dependencies" => Some(2),
+        _ => None,
+    };
+    if let Some(k) = deps(section) {
+        return (12, "", k);
     }
+    if let Some(rest) = section.strip_prefix("target.")
+        && let Some((cfg, kind)) = rest.rsplit_once('.')
+        && let Some(k) = deps(kind)
+    {
+        return (13, cfg, k);
+    }
+    let group = match section {
+        "" => 0,
+        "workspace" => 1,
+        "workspace.package" => 2,
+        "workspace.dependencies" => 3,
+        s if s.starts_with("workspace.lints") => 4,
+        s if s.starts_with("workspace.") => 5,
+        "package" => 6,
+        "lib" => 7,
+        "[bin]" => 8,
+        "[example]" => 9,
+        "[test]" => 10,
+        "[bench]" => 11,
+        "features" => 14,
+        s if s == "lints" || s.starts_with("lints.") => 15,
+        "badges" => 16,
+        s if s.starts_with("patch.") => 17,
+        "replace" => 18,
+        s if s.starts_with("profile.") => 19,
+        _ => 20,
+    };
+    (group, section, 0)
+}
+
+/// Where a key goes in `[package]`: `name` and `version` first, as the
+/// Rust style guide asks, then the others alphabetically.
+fn package_key_rank(key: &str) -> (u8, &str) {
+    match key {
+        "name" => (0, ""),
+        "version" => (1, ""),
+        k => (2, k),
+    }
+}
+
+fn manifest_html(entries: &[ManifestChange]) -> String {
+    let mut sorted: Vec<&ManifestChange> = entries.iter().collect();
+    // Stable: other entries keep their order, by name.
+    sorted.sort_by(|a, b| {
+        section_rank(&a.section)
+            .cmp(&section_rank(&b.section))
+            .then_with(|| match a.section.as_str() {
+                "package" => package_key_rank(&a.name).cmp(&package_key_rank(&b.name)),
+                _ => std::cmp::Ordering::Equal,
+            })
+    });
     let mut html = String::from(r#"<table class="manifest">"#);
-    for (section, list) in by_section {
+    for list in sorted.chunk_by(|a, b| a.section == b.section) {
         html.push_str(&format!(
             r#"<tr><th colspan="3" class="mf-sec">[{}]</th></tr>"#,
-            esc(section)
+            esc(&list[0].section)
         ));
         for e in list {
             let (class, what) = match (&e.old, &e.new) {
@@ -873,7 +936,13 @@ pub fn review_hunks(f: &ChangedFile) -> Vec<crate::review::Hunk> {
 
 /// The changes of a file, as [`review_hunks`], also when it has only one.
 pub fn file_changes(f: &ChangedFile) -> Vec<crate::review::Hunk> {
-    if f.status != Status::Changed || f.generated.is_some() || f.too_large || f.lang == "binary" {
+    // A package file is reviewed as a whole, by its summary.
+    if f.status != Status::Changed
+        || f.generated.is_some()
+        || f.too_large
+        || f.lang == "binary"
+        || package_file(f)
+    {
         return Vec::new();
     }
     // The changed lines that a box can hold: for an analyzed Rust file all
@@ -1090,6 +1159,13 @@ fn file_body(d: &Data, f: &ChangedFile) -> String {
         String::new()
     };
     let structured = match f.lang.as_str() {
+        _ if !f.lock.is_empty() => lock_html(d, &f.path, &f.lock),
+        _ if !f.manifest.is_empty() => manifest_html(&f.manifest),
+        // Compared, and no setting changed.
+        _ if package_file(f) && !f.hunks.is_empty() && f.status == Status::Changed => {
+            r#"<div class="note">No setting changed: only comments or formatting.</div>"#
+                .to_string()
+        }
         "python" | "javascript" | "yaml" | "rust" if !f.parts.is_empty() => {
             parts_html(d, &f.path, &f.parts, &f.lang)
         }
@@ -1103,15 +1179,6 @@ fn file_body(d: &Data, f: &ChangedFile) -> String {
             (Some(o), Some(n)) => markdown_html(d, o, n, Some(&f.path)),
             _ => String::new(),
         },
-        // Listed under "Dependencies and package settings" already.
-        _ if !f.lock.is_empty() => {
-            r#"<div class="note">The packages whose locked versions changed are listed at the top.</div>"#
-                .to_string()
-        }
-        _ if !f.manifest.is_empty() => {
-            r#"<div class="note">Dependency and package changes are listed at the top.</div>"#
-                .to_string()
-        }
         _ => String::new(),
     };
     let lines = if f.lang == "binary" {
@@ -1233,7 +1300,7 @@ fn version_parts(v: &str) -> (Vec<u64>, bool) {
 /// What an update from `old` to `new` is: a downgrade, or which part of
 /// the version changed. For Cargo, by its semver rules: a change of the
 /// leftmost non-zero part is breaking (`0.3` to `0.4` is), others are
-/// compatible.
+/// compatible and get no label (an empty one).
 fn bump(old: &str, new: &str, cargo: bool) -> (&'static str, &'static str) {
     let ((a, a_pre), (b, b_pre)) = (version_parts(old), version_parts(new));
     let n = a.len().max(b.len()).max(3);
@@ -1253,7 +1320,8 @@ fn bump(old: &str, new: &str, cargo: bool) -> (&'static str, &'static str) {
         if first <= leftmost {
             ("lk-major", "breaking")
         } else {
-            ("", "compatible")
+            // Unlabeled: what Cargo picks by itself.
+            ("", "")
         }
     } else {
         match first {
@@ -1261,6 +1329,15 @@ fn bump(old: &str, new: &str, cargo: bool) -> (&'static str, &'static str) {
             1 => ("", "minor"),
             _ => ("", "patch"),
         }
+    }
+}
+
+/// The label of an update, if it gets one: a compatible Cargo update
+/// doesn't.
+fn bump_html(old: &str, new: &str, cargo: bool) -> String {
+    match bump(old, new, cargo) {
+        (_, "") => String::new(),
+        (class, label) => format!(r#"<span class="lk-bump {class}">{label}</span>"#),
     }
 }
 
@@ -1386,8 +1463,113 @@ fn crate_links(c: &LockChange, from: Option<&str>, to: &str) -> String {
     format!(r#"<div class="note lk-links">{}</div>"#, links.join(" · "))
 }
 
-/// How many dependencies were added and removed, direct and transitive,
-/// for a `Cargo.lock`.
+/// A git dependency's repository on GitHub and locked commit, from its
+/// `Cargo.lock` source: `git+https://github.com/o/r?branch=main#<commit>`.
+fn github_commit(source: &str) -> Option<(String, &str)> {
+    let rest = source.strip_prefix("git+https://github.com/")?;
+    let (url, commit) = rest.split_once('#')?;
+    let path = url.split('?').next()?.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    (ok(owner) && ok(repo) && !commit.is_empty() && commit.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| (format!("https://github.com/{owner}/{repo}"), commit))
+}
+
+/// Links to review a git dependency from GitHub: the commits between the
+/// old and the new locked commit, or the new commit's tree.
+fn git_links(c: &LockChange) -> String {
+    let Some((repo, to)) = c.new_source.as_deref().and_then(github_commit) else {
+        return String::new();
+    };
+    let short = |s: &str| s.chars().take(10).collect::<String>();
+    let link = match c.old_source.as_deref().and_then(github_commit) {
+        Some((old_repo, from)) if old_repo == repo && from != to => ext_link(
+            &format!("{repo}/compare/{from}...{to}"),
+            "compare",
+            &format!(
+                "The commits from {} to {}, on GitHub",
+                short(from),
+                short(to)
+            ),
+        ),
+        _ => ext_link(
+            &format!("{repo}/tree/{to}"),
+            "source",
+            &format!("The locked commit {}, on GitHub", short(to)),
+        ),
+    };
+    format!(r#"<div class="note lk-links">{link}</div>"#)
+}
+
+/// The RustSec advisories for a package's locked versions: those that
+/// affect the head's (a vulnerability in red), and those that only
+/// affected the base's.
+fn advisory_notes(c: &LockChange) -> String {
+    c.advisories
+        .iter()
+        .map(|a| {
+            let link = ext_link(
+                &format!("https://rustsec.org/advisories/{}.html", a.id),
+                &esc(&a.id),
+                &format!("{} on rustsec.org", a.id),
+            );
+            let kind = a.informational.as_deref().unwrap_or("vulnerability");
+            let (class, what) = match (a.old, a.new) {
+                (_, true) if c.new.len() > 1 => ("lk-vuln", "a locked version is affected by"),
+                (true, true) => ("lk-vuln", "still affected by"),
+                (false, true) => ("lk-vuln", "affected by"),
+                _ if c.new.is_empty() => ("lk-fixed", "was affected by"),
+                _ => ("lk-fixed", "no longer affected by"),
+            };
+            // An informational advisory (unmaintained, unsound) is no
+            // vulnerability: in the warning color instead.
+            let class = if class == "lk-vuln" && a.informational.is_some() {
+                "lk-warn"
+            } else {
+                class
+            };
+            format!(
+                r#"<div class="note {class}">{what} {link} ({}): {}</div>"#,
+                esc(kind),
+                esc(&a.title)
+            )
+        })
+        .collect()
+}
+
+/// Whether the head's locked versions of a package have a vulnerability.
+fn vulnerable(c: &LockChange) -> bool {
+    c.advisories
+        .iter()
+        .any(|a| a.new && a.informational.is_none())
+}
+
+/// Whether the RustSec advisory database was checked, and how recent it
+/// is, for a `Cargo.lock`.
+fn advisory_db_note(d: &Data) -> String {
+    match &d.out.meta.advisory_db {
+        Some(db) => format!(
+            r#"<div class="note lk-db">Checked against the <a href="https://rustsec.org" target="_blank" rel="noopener">RustSec</a> advisory database{}.</div>"#,
+            db.date
+                .as_deref()
+                .map(|d| format!(" as of {}", esc(d)))
+                .unwrap_or_default()
+        ),
+        None => r#"<div class="note lk-db">Not checked for RustSec advisories: no advisory database was given.</div>"#.to_string(),
+    }
+}
+
+/// How many dependencies were updated (and how many of them by a breaking
+/// version or a downgrade), added and removed, direct and transitive, for
+/// a `Cargo.lock`.
 fn lock_summary(list: &[LockChange]) -> String {
     let count = |added: bool, kind: DepKind| {
         list.iter()
@@ -1414,13 +1596,69 @@ fn lock_summary(list: &[LockChange]) -> String {
         }
         out.join(", ")
     };
+    // Updates of a single version, by their label.
+    let updates: Vec<&str> = list
+        .iter()
+        .filter(|c| c.dep != Some(DepKind::Local))
+        .filter_map(|c| match (c.old.as_slice(), c.new.as_slice()) {
+            ([o], [n]) if o != n => Some(bump(o, n, true).1),
+            _ => None,
+        })
+        .collect();
+    let updated = if updates.is_empty() {
+        String::new()
+    } else {
+        let notable: Vec<String> = ["breaking", "downgrade"]
+            .iter()
+            .filter_map(|label| {
+                let n = updates.iter().filter(|u| *u == label).count();
+                let what = if *label == "downgrade" && n > 1 {
+                    "downgrades".to_string()
+                } else {
+                    label.to_string()
+                };
+                (n > 0).then(|| format!(r#"<span class="lk-warn">{n} {what}</span>"#))
+            })
+            .collect();
+        format!(
+            "Updated: {}{}",
+            updates.len(),
+            if notable.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", notable.join(", "))
+            }
+        )
+    };
     let (added, removed) = (part(true), part(false));
     let mut parts = Vec::new();
+    if !updated.is_empty() {
+        parts.push(updated);
+    }
     if !added.is_empty() {
-        parts.push(format!("New dependencies: {added}"));
+        parts.push(format!("New: {added}"));
     }
     if !removed.is_empty() {
-        parts.push(format!("removed: {removed}"));
+        parts.push(format!("Removed: {removed}"));
+    }
+    let vulnerable = list.iter().filter(|c| vulnerable(c)).count();
+    if vulnerable > 0 {
+        parts.push(format!(
+            r#"<span class="lk-vuln">{vulnerable} with a known vulnerability</span>"#
+        ));
+    }
+    let fixed: BTreeSet<&str> = list
+        .iter()
+        .flat_map(|c| &c.advisories)
+        .filter(|a| a.old && !a.new)
+        .map(|a| a.id.as_str())
+        .collect();
+    if !fixed.is_empty() {
+        parts.push(format!(
+            "Fixes {} advisor{}",
+            fixed.len(),
+            if fixed.len() == 1 { "y" } else { "ies" }
+        ));
     }
     if parts.is_empty() {
         return String::new();
@@ -1433,7 +1671,7 @@ fn lock_summary(list: &[LockChange]) -> String {
 
 /// A lock file's changed packages, grouped: updated, added, removed, and
 /// those whose version stayed but whose source or checksum changed.
-fn lock_html(path: &str, list: &[LockChange]) -> String {
+fn lock_html(d: &Data, path: &str, list: &[LockChange]) -> String {
     let cargo = path.rsplit('/').next() == Some("Cargo.lock");
     let code = |v: &[String]| {
         v.iter()
@@ -1442,6 +1680,20 @@ fn lock_html(path: &str, list: &[LockChange]) -> String {
             .join(", ")
     };
     let source_note = |c: &LockChange| match (&c.old_source, &c.new_source) {
+        // Another commit of the same repository on GitHub.
+        (Some(o), Some(n))
+            if let (Some((repo, from)), Some((new_repo, to))) =
+                (github_commit(o), github_commit(n))
+                && repo == new_repo =>
+        {
+            let short = |s: &str| s.chars().take(10).collect::<String>();
+            format!(
+                r#"<div class="note">git commit <code>{}</code> → <code>{}</code> of {}</div>"#,
+                short(from),
+                short(to),
+                esc(repo.trim_start_matches("https://"))
+            )
+        }
         (Some(o), Some(n)) => format!(
             r#"<div class="note lk-warn">source: <del>{}</del> → {}</div>"#,
             esc(o),
@@ -1489,7 +1741,13 @@ fn lock_html(path: &str, list: &[LockChange]) -> String {
             esc(&c.name),
             dep_tag(c)
         );
-        let notes = format!("{}{}", source_note(c), checksum(c));
+        let notes = format!(
+            "{}{}{}{}",
+            advisory_notes(c),
+            source_note(c),
+            checksum(c),
+            git_links(c)
+        );
         let transitive = c.dep == Some(DepKind::Transitive);
         let (group, row) = if c.old.is_empty() {
             (
@@ -1524,24 +1782,16 @@ fn lock_html(path: &str, list: &[LockChange]) -> String {
             )
         } else {
             let (what, links) = match (gone.as_slice(), came.as_slice()) {
-                ([o], [n]) => {
-                    let (class, label) = bump(o, n, cargo);
-                    (
-                        format!(r#"<span class="lk-bump {class}">{label}</span>"#),
-                        crate_links(c, Some(o), n),
-                    )
-                }
+                ([o], [n]) => (bump_html(o, n, cargo), crate_links(c, Some(o), n)),
                 // From several versions to one: compared with the newest.
-                ([.., o], [n]) => {
-                    let (class, label) = bump(o, n, cargo);
-                    (
-                        format!(
-                            r#"<span class="lk-bump {class}">{label}</span><div class="note">from {} versions to one</div>"#,
-                            gone.len()
-                        ),
-                        crate_links(c, Some(o), n),
-                    )
-                }
+                ([.., o], [n]) => (
+                    format!(
+                        r#"{}<div class="note">from {} versions to one</div>"#,
+                        bump_html(o, n, cargo),
+                        gone.len()
+                    ),
+                    crate_links(c, Some(o), n),
+                ),
                 ([], [.., n]) => (
                     r#"<span class="lk-bump">another version added</span>"#.to_string(),
                     crate_links(c, None, n),
@@ -1587,14 +1837,20 @@ fn lock_html(path: &str, list: &[LockChange]) -> String {
     }
     table.push_str("</table>");
     let summary = if cargo {
-        lock_summary(list)
+        format!("{}{}", lock_summary(list), advisory_db_note(d))
     } else {
         String::new()
     };
-    // Long lists (a `cargo update`) are folded.
+    // Long lists (a `cargo update`) are folded, unless a package has a
+    // known vulnerability.
     if list.len() > 25 {
         format!(
-            r#"{summary}<details class="lock-all"><summary>{} packages changed: {}</summary>{table}</details>"#,
+            r#"{summary}<details class="lock-all"{}><summary>{} packages changed: {}</summary>{table}</details>"#,
+            if list.iter().any(vulnerable) {
+                " open"
+            } else {
+                ""
+            },
             list.len(),
             counts.join(", ")
         )
@@ -1603,62 +1859,57 @@ fn lock_html(path: &str, list: &[LockChange]) -> String {
     }
 }
 
-/// `Cargo.toml` and lock file changes, shown first in the overview.
+/// Whether a file is a package file: a `Cargo.toml` or a lock file whose
+/// packages were compared. Its card, with its summary, its line diff and
+/// its review mark, is under "Dependencies and package settings" at the
+/// top of the overview, and nowhere else.
+pub fn package_file(f: &ChangedFile) -> bool {
+    !f.manifest.is_empty()
+        || !f.lock.is_empty()
+        || f.path == "Cargo.toml"
+        || f.path.ends_with("/Cargo.toml")
+}
+
+/// The cards of the package files, shown first in the overview.
 pub fn manifests_html(d: &Data) -> String {
-    let list: Vec<&ChangedFile> = d
+    let cards: String = d
         .out
         .files
         .iter()
-        .filter(|f| {
-            (!f.manifest.is_empty() || !f.lock.is_empty()) && crate::commit_filter::file_in(&f.path)
-        })
+        .filter(|f| package_file(f) && crate::commit_filter::file_in(&f.path))
+        .map(|f| file_card(d, f))
         .collect();
-    if list.is_empty() {
+    if cards.is_empty() {
         return String::new();
     }
-    let cards: String = list
-        .iter()
-        .map(|f| {
-            // The same review mark as the file's entry under "Changed
-            // files".
-            let (kind, body) = if f.lock.is_empty() {
-                ("manifest", manifest_html(&f.manifest))
-            } else {
-                ("lock file", lock_html(&f.path, &f.lock))
-            };
-            format!(
-                r#"<div class="ientry file"><div class="irow"><div class="ihead"><span class="title-name">{}</span><span class="kind">{kind}</span></div><div class="iacts">{}</div></div>{body}</div>"#,
-                esc(&f.path),
-                crate::review::control_html(&crate::review::file_unit(&f.path)),
-            )
-        })
-        .collect();
     format!(
         r#"<h2>Dependencies and package settings {}</h2>{cards}"#,
-        crate::pages::help_html("Changes in Cargo.toml and lock files.")
+        crate::help::html("Changes in Cargo.toml and lock files, each with its line diff below.")
     )
 }
 
-/// The groups of the overview's "Changed files", in their order.
+/// The groups of changed files, in review order. Package files are shown
+/// under "Dependencies and package settings" at the top of the overview,
+/// the others under "Changed files".
 const GROUPS: [&str; 8] = [
+    "Package files",
     "Rust code outside items",
     "Python",
     "JavaScript",
     "CSS",
     "YAML",
     "Docs",
-    "Package files",
     "Other files",
 ];
 
 /// The group of a changed file under "Changed files": its language or
 /// kind.
 fn file_group(f: &ChangedFile) -> &'static str {
-    if f.analyzed || f.lang == "rust" {
-        return GROUPS[0];
-    }
-    if !f.manifest.is_empty() || !f.lock.is_empty() {
+    if package_file(f) {
         return "Package files";
+    }
+    if f.analyzed || f.lang == "rust" {
+        return "Rust code outside items";
     }
     match f.lang.as_str() {
         "python" => "Python",
@@ -1708,7 +1959,7 @@ pub fn other_files_html(d: &Data) -> String {
         .out
         .files
         .iter()
-        .filter(|f| !f.analyzed || f.outside_items > 0 || !f.parts.is_empty())
+        .filter(|f| crate::review::is_unit_file(f) && !package_file(f))
         .filter(|f| crate::commit_filter::file_in(&f.path))
         .collect();
     let (new, others): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
@@ -1721,7 +1972,7 @@ pub fn other_files_html(d: &Data) -> String {
     }
     let mut html = format!(
         r#"<h2>Changed files {}</h2>"#,
-        crate::pages::help_html(
+        crate::help::html(
             "Each changed file, by language, except Rust code that the sections above show as items."
         )
     );
@@ -1771,6 +2022,61 @@ pub fn other_files_html(d: &Data) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_dependency_links() {
+        let source = |c: &str| format!("git+https://github.com/o/r.git?branch=main#{c}");
+        assert_eq!(
+            github_commit(&source("abc123")),
+            Some(("https://github.com/o/r".to_string(), "abc123"))
+        );
+        assert_eq!(github_commit("git+https://gitlab.com/o/r#abc"), None);
+        assert_eq!(github_commit("git+https://github.com/o/r/x#abc"), None);
+        assert_eq!(github_commit("git+https://github.com/o/r#\"x"), None);
+        let mut c = LockChange {
+            name: "r".into(),
+            old_source: Some(source("aaa111")),
+            new_source: Some(source("bbb222")),
+            ..Default::default()
+        };
+        assert!(git_links(&c).contains(r#"href="https://github.com/o/r/compare/aaa111...bbb222""#));
+        // From crates.io to git: the new commit's tree.
+        c.old_source = None;
+        assert!(git_links(&c).contains(r#"href="https://github.com/o/r/tree/bbb222""#));
+        c.new_source = None;
+        assert_eq!(git_links(&c), "");
+    }
+
+    #[test]
+    fn lock_summary_counts_updates() {
+        let pkg = |name: &str, old: &[&str], new: &[&str], dep: DepKind| LockChange {
+            name: name.into(),
+            old: old.iter().map(|v| v.to_string()).collect(),
+            new: new.iter().map(|v| v.to_string()).collect(),
+            dep: Some(dep),
+            ..Default::default()
+        };
+        use DepKind::*;
+        let list = [
+            pkg("a", &["1.0.0"], &["1.0.1"], Direct),
+            pkg("b", &["0.3.0"], &["0.4.0"], Transitive),
+            pkg("c", &["1.2.0"], &["1.1.0"], Transitive),
+            pkg("d", &[], &["1.0.0"], Transitive),
+            pkg("e", &["1.0.0"], &[], Direct),
+            pkg("app", &["0.1.0"], &["0.2.0"], Local),
+        ];
+        let text = lock_summary(&list)
+            .replace(r#"<span class="lk-warn">"#, "")
+            .replace("</span>", "");
+        assert_eq!(
+            text,
+            r#"<div class="note lk-summary">Updated: 3 (1 breaking, 1 downgrade) · New: 1 transitive · Removed: 1 direct</div>"#
+        );
+        assert_eq!(
+            lock_summary(&list[..1]),
+            r#"<div class="note lk-summary">Updated: 1</div>"#
+        );
+    }
 
     #[test]
     fn gaps_between_hunks_expand_or_link_to_github() {
@@ -1879,10 +2185,10 @@ mod tests {
 
     #[test]
     fn version_bumps() {
-        assert_eq!(bump("1.0.200", "1.0.210", true).1, "compatible");
+        assert_eq!(bump("1.0.200", "1.0.210", true).1, "");
         assert_eq!(bump("1.4.0", "2.0.0", true).1, "breaking");
         assert_eq!(bump("0.3.9", "0.4.0", true).1, "breaking");
-        assert_eq!(bump("0.3.9", "0.3.10", true).1, "compatible");
+        assert_eq!(bump("0.3.9", "0.3.10", true).1, "");
         assert_eq!(bump("0.0.3", "0.0.4", true).1, "breaking");
         assert_eq!(bump("2.31.0", "2.32.0", false).1, "minor");
         assert_eq!(bump("1.2.0", "1.1.9", true).1, "downgrade");
@@ -1933,6 +2239,61 @@ mod tests {
         assert!(html.contains("<code>b</code>"));
         assert!(html.contains("version = </span>&quot;=1.2.0&quot;"));
         assert!(!html.contains("path ="));
+    }
+
+    #[test]
+    fn manifest_sections_are_in_the_usual_order() {
+        let entry = |section: &str, name: &str| ManifestChange {
+            section: section.into(),
+            name: name.into(),
+            new: Some("\"1\"".into()),
+            ..Default::default()
+        };
+        let html = manifest_html(&[
+            entry("build-dependencies", "cc"),
+            entry("dependencies", "log"),
+            entry("dev-dependencies", "proptest"),
+            entry("features", "std"),
+            entry("package", "edition"),
+            entry("package", "name"),
+            entry("package", "rust-version"),
+            entry("package", "version"),
+            entry("patch.crates-io", "log"),
+            entry("target.'cfg(unix)'.dependencies", "libc"),
+            entry("target.'cfg(windows)'.dependencies", "windows-sys"),
+            entry("target.'cfg(windows)'.build-dependencies", "winres"),
+            entry("workspace", "members"),
+            entry("workspace.dependencies", "log"),
+        ]);
+        let sections: Vec<&str> = html
+            .split("class=\"mf-sec\">[")
+            .skip(1)
+            .map(|s| s.split_once("]</th>").unwrap().0)
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                "workspace",
+                "workspace.dependencies",
+                "package",
+                "dependencies",
+                "dev-dependencies",
+                "build-dependencies",
+                "target.'cfg(unix)'.dependencies",
+                "target.'cfg(windows)'.dependencies",
+                "target.'cfg(windows)'.build-dependencies",
+                "features",
+                "patch.crates-io",
+            ]
+        );
+        let package = html.split("[package]").nth(1).unwrap();
+        let package = package.split("[dependencies]").next().unwrap();
+        let keys: Vec<&str> = package
+            .split("<td class=\"mf-name\" rowspan=\"1\"><code>")
+            .skip(1)
+            .map(|s| s.split_once("</code>").unwrap().0)
+            .collect();
+        assert_eq!(keys, ["name", "version", "edition", "rust-version"]);
     }
 
     #[test]

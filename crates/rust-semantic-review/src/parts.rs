@@ -267,6 +267,19 @@ fn rust_walk(
             .unwrap_or(1);
         let end = item.span().end().line;
         let qual = |name: &str| format!("{prefix}{name}");
+        // The statics of a `thread_local!` or `lazy_static!` call are parts
+        // of their own; its header and closing line show in them, like
+        // those of an inline module.
+        if let Item::Macro(m) = item
+            && let Some((_, statics)) = crate::decl_macros::macro_statics(m)
+        {
+            let delim = m.mac.delimiter.span();
+            decls.push((start, delim.open().start().line));
+            decls.push((delim.close().start().line, end));
+            let statics: Vec<Item> = statics.into_iter().map(Item::Static).collect();
+            rust_walk(lines, &statics, prefix, counts, defs, decls);
+            continue;
+        }
         let (kind, name) = match item {
             Item::Use(_) | Item::ExternCrate(_) => {
                 decls.push((start, end));
@@ -693,8 +706,12 @@ mod tests {
         let old = "use std::fmt;\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn adds() {\n        assert_eq!(1 + 1, 2);\n    }\n\n    /// Old doc.\n    #[test]\n    fn keeps() {\n        assert!(true);\n    }\n\n    fn helper() {}\n}\n\nthread_local! { static N: u8 = 0; }\n\nextern \"C\" {\n    fn abs(x: i32) -> i32;\n}\n";
         let new = "use std::fmt;\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn adds() {\n        assert_eq!(1 + 2, 3);\n    }\n\n    /// New doc.\n    #[test]\n    fn keeps() {\n        // checked\n        assert!(true);\n    }\n\n    #[tokio::test]\n    async fn waits() {}\n}\n\nthread_local! { static N: u8 = 0; }\n\nextern \"C\" {\n    fn abs(x: i64) -> i64;\n}\n";
         let (a, decls) = rust_outline(old);
-        // `use std::fmt`, the module's header, its `use` and its `}`.
-        assert_eq!(decls, [(1, 1), (3, 4), (19, 19), (5, 5)]);
+        // `use std::fmt`, the module's header, its `use` and its `}`, and
+        // the header and end of `thread_local!` (on the static's line).
+        assert_eq!(
+            decls,
+            [(1, 1), (3, 4), (19, 19), (5, 5), (21, 21), (21, 21)]
+        );
         let (b, _) = rust_outline(new);
         let c = compare_defs(&a, &b, old, new);
         assert_eq!(

@@ -226,6 +226,8 @@ pub struct Analyzer {
     def_vis: HashMap<String, Option<String>>,
     /// Tuple and unit structs, which are also values (constructors).
     value_structs: std::collections::HashSet<String>,
+    /// Statics declared by a `thread_local!` or `lazy_static!` call.
+    macro_statics: HashMap<String, crate::decl_macros::DeclMacro>,
     /// Per crate root: dependency names and edition.
     crate_info: HashMap<String, (BTreeSet<String>, Option<u16>)>,
     children: HashMap<String, Vec<String>>,
@@ -255,6 +257,7 @@ impl Analyzer {
             struct_fields: HashMap::new(),
             def_vis: HashMap::new(),
             value_structs: Default::default(),
+            macro_statics: Default::default(),
             crate_info: HashMap::new(),
             children: HashMap::new(),
             crate_roots: BTreeSet::new(),

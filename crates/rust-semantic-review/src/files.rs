@@ -728,66 +728,81 @@ fn show(v: &toml::Value) -> String {
     }
 }
 
-/// The entries of the sections worth comparing, by (section, name).
+/// A key as written in a TOML table header: bare if it can be, else
+/// quoted.
+fn toml_key(key: &str) -> String {
+    let bare = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if bare {
+        key.to_string()
+    } else if !key.contains('\'') {
+        format!("'{key}'")
+    } else {
+        format!("{key:?}")
+    }
+}
+
+/// Every entry of a manifest, by (section, name). A section is a table
+/// header such as `package`, `target.'cfg(unix)'.dependencies` or
+/// `profile.release`, and its entries are its keys: a table nested in
+/// it (a dependency's `{ version = … }`, `package.metadata`) is one entry.
+/// The tables that only group sections (`target`, `profile`, `patch`,
+/// `lints`, `workspace` and `workspace.lints`) are split into their
+/// sections. An array of tables such as `[[bin]]` is the section `[bin]`,
+/// with an entry for each table, by its `name`. Keys outside every table
+/// are in the section `""`.
 fn entries(text: &str) -> Option<BTreeMap<(String, String), toml::Value>> {
     let t: toml::Table = text.parse().ok()?;
     let mut out = BTreeMap::new();
-    let mut add_table = |section: String, table: &toml::Table| {
-        for (k, v) in table {
-            out.insert((section.clone(), k.clone()), v.clone());
-        }
-    };
-    for s in [
-        "dependencies",
-        "dev-dependencies",
-        "build-dependencies",
-        "features",
-    ] {
-        if let Some(table) = t.get(s).and_then(|v| v.as_table()) {
-            add_table(s.to_string(), table);
-        }
-    }
-    if let Some(targets) = t.get("target").and_then(|v| v.as_table()) {
-        for (cfg, target) in targets {
-            for s in ["dependencies", "dev-dependencies", "build-dependencies"] {
-                if let Some(table) = target.get(s).and_then(|v| v.as_table()) {
-                    add_table(format!("target.'{cfg}'.{s}"), table);
-                }
-            }
-        }
-    }
-    // Sources replaced for the whole build: they matter most.
-    if let Some(patch) = t.get("patch").and_then(|v| v.as_table()) {
-        for (registry, table) in patch {
-            if let Some(table) = table.as_table() {
-                add_table(format!("patch.{registry}"), table);
-            }
-        }
-    }
-    if let Some(table) = t.get("replace").and_then(|v| v.as_table()) {
-        add_table("replace".into(), table);
-    }
-    if let Some(ws) = t.get("workspace").and_then(|v| v.as_table()) {
-        if let Some(table) = ws.get("dependencies").and_then(|v| v.as_table()) {
-            add_table("workspace.dependencies".into(), table);
-        }
-        if let Some(members) = ws.get("members") {
-            out.insert(("workspace".into(), "members".into()), members.clone());
-        }
-    }
-    if let Some(p) = t.get("package").and_then(|v| v.as_table()) {
-        for k in ["version", "edition", "rust-version", "name"] {
-            if let Some(v) = p.get(k) {
-                out.insert(("package".into(), k.into()), v.clone());
-            }
-        }
-    }
+    add_section(&mut out, &[], &t);
     Some(out)
 }
 
-/// What changed in a `Cargo.toml`: dependencies, `[patch]` and
-/// `[replace]`, features, workspace members and package version, edition
-/// and minimum Rust version.
+fn add_section(
+    out: &mut BTreeMap<(String, String), toml::Value>,
+    path: &[&str],
+    table: &toml::Table,
+) {
+    let groups_sections = matches!(
+        path,
+        [] | ["target" | "profile" | "patch" | "lints" | "workspace"]
+            | ["target", _]
+            | ["workspace", "lints"]
+    );
+    let section = path
+        .iter()
+        .map(|k| toml_key(k))
+        .collect::<Vec<_>>()
+        .join(".");
+    for (k, v) in table {
+        match v {
+            toml::Value::Table(sub) if groups_sections => {
+                let mut path = path.to_vec();
+                path.push(k);
+                add_section(out, &path, sub);
+            }
+            toml::Value::Array(list)
+                if path.is_empty() && !list.is_empty() && list.iter().all(|v| v.is_table()) =>
+            {
+                for (i, v) in list.iter().enumerate() {
+                    let name = match v.get("name").and_then(|n| n.as_str()) {
+                        Some(n) => n.to_string(),
+                        None => format!("#{}", i + 1),
+                    };
+                    out.insert((format!("[{}]", toml_key(k)), name), v.clone());
+                }
+            }
+            _ => {
+                out.insert((section.clone(), k.clone()), v.clone());
+            }
+        }
+    }
+}
+
+/// What changed in a `Cargo.toml`: each entry of each section (see
+/// [`entries`]) that was added, removed or changed.
 pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
     let (Some(a), Some(b)) = (entries(old), entries(new)) else {
         return Vec::new();
@@ -1016,6 +1031,94 @@ mod tests {
         // A string that became a table: no keys to compare.
         assert_eq!(c[1].name, "log");
         assert!(c[1].keys.is_empty());
+    }
+
+    #[test]
+    fn manifest_entries_of_every_section() {
+        let old = r#"
+[workspace]
+members = ["a"]
+exclude = ["fixtures"]
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[package]
+name = "t"
+description = "Old"
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "t"
+path = "src/main.rs"
+
+[target.x86_64-pc-windows-msvc.dependencies]
+winapi = "0.3"
+
+[profile.release]
+opt-level = 3
+"#;
+        let new = r#"
+cargo-features = ["edition2027"]
+
+[workspace]
+members = ["a"]
+exclude = ["fixtures", "b"]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[package]
+name = "t"
+description = "New"
+publish = false
+metadata.docs.rs.all-features = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "t"
+path = "src/bin/t.rs"
+
+[[bin]]
+name = "u"
+
+[target.x86_64-pc-windows-msvc.dependencies]
+winapi = "0.4"
+
+[profile.release]
+opt-level = "s"
+"#;
+        let c = manifest_changes(old, new);
+        let keys: Vec<(&str, &str)> = c
+            .iter()
+            .map(|m| (m.section.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("", "cargo-features"),
+                ("[bin]", "t"),
+                ("[bin]", "u"),
+                ("lib", "crate-type"),
+                ("package", "description"),
+                ("package", "metadata"),
+                ("package", "publish"),
+                ("profile.release", "opt-level"),
+                ("target.x86_64-pc-windows-msvc.dependencies", "winapi"),
+                ("workspace", "exclude"),
+                ("workspace.lints.rust", "unsafe_code"),
+            ]
+        );
+        // A target is compared by its keys.
+        assert_eq!(c[1].keys.len(), 1);
+        assert_eq!(c[1].keys[0].key, "path");
+        // A key that needs quotes in a header gets them.
+        let quoted = manifest_changes("", "[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n");
+        assert_eq!(quoted[0].section, "target.'cfg(unix)'.dependencies");
     }
 
     #[test]

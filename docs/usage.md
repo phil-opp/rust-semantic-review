@@ -22,6 +22,8 @@ For `pr`, the repository is cloned without file contents (`--filter=blob:none`),
 
 The demo in `fixtures/demo` is a small calculator crate. Its "PR" adds variables (a new `env` module, a changed `evaluate` signature, new error variants), moves a helper between modules, extracts a helper method from the parser's loop, re-exports `ast::Op` at the crate root and drops the root re-export of `parser::Parser`, extends one doc comment (shown as a word diff), and changes some import styles and formatting. That last part does not show up as a change. It also adds a step to the crate's CI workflow, so the page has a changed YAML file too.
 
+`fixtures/lockfile` shows the `Cargo.lock` view: updated, added and removed crates, a git dependency moved to another commit, a changed checksum, and, with `--advisory-db`, a crate added in a version with a RustSec advisory and one updated past one: `rust-semantic-review dirs fixtures/lockfile/base fixtures/lockfile/head --syntax-only --advisory-db path/to/advisory-db`.
+
 ## GitHub Action
 
 The action builds the tool, runs `pr` on the pull request (including its existing review threads) and uploads the page as a workflow artifact. The artifact is a single unzipped HTML file, so the link opens the page directly in the browser. The comment links the page with a one-line summary: how many Rust items changed, how many of them are public, how many test items changed (counted apart from the other items, so that a well-tested PR doesn't look large: tests, test-only code and everything in integration test targets), and how many other files changed (those the page lists as files rather than items). The link is also in the job summary.

@@ -16,6 +16,7 @@ mod dom;
 mod drafts;
 mod files;
 mod graphs;
+mod help;
 mod icons;
 mod impact;
 mod indirect;
@@ -191,6 +192,7 @@ pub fn start() {
     dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
+    help::install();
     side_width::install();
     with_app(nav::start);
 }
@@ -279,12 +281,14 @@ pub fn toast(msg: &str) {
 pub fn open_modal(title: &str, body: &str) {
     dom::set_html("modal-title", title);
     dom::set_html("modal-b", body);
+    set_docked(false);
     if let Some(m) = dom::by_id("modal") {
         dom::toggle_class(&m, "hidden", false);
     }
 }
 
 pub fn close_modal() {
+    set_docked(false);
     if let Some(m) = dom::by_id("modal") {
         dom::toggle_class(&m, "hidden", true);
         // Keys go to the page again, not to the hidden comment field.
@@ -294,6 +298,59 @@ pub fn close_modal() {
         {
             let _ = f.blur();
         }
+    }
+}
+
+fn set_docked(on: bool) {
+    if let Some(m) = dom::by_id("modal") {
+        dom::toggle_class(&m, "dock", on);
+        // Centered under the page or canvas, not under the sidebar too.
+        let left = dom::by_id("main")
+            .filter(|_| on)
+            .map(|main| main.get_bounding_client_rect().left());
+        match left {
+            Some(left) => dom::set_style(&m, "left", &format!("{left}px")),
+            None => dom::set_style(&m, "left", ""),
+        }
+    }
+    if let Some(b) = dom::document().body() {
+        dom::toggle_class(&b, "docked", on);
+    }
+}
+
+/// Docks the open dialog (a comment editor) to the bottom of the window,
+/// without the backdrop, so that the page stays visible and can be scrolled
+/// while the comment is written. If the dialog covers what the comment is
+/// for (from the top of `top` to the bottom of `bottom`), the page scrolls
+/// or the canvas pans until it is above the dialog, as far as it fits.
+pub fn dock_modal(app: &mut App, span: Option<(Element, Element)>) {
+    set_docked(true);
+    let (Some((top, bottom)), Some(dock)) = (span, dom::by_id("modal-box")) else {
+        return;
+    };
+    let canvas = dom::closest(&top, "#viewport");
+    let Some(view) = canvas.clone().or_else(|| dom::closest(&top, ".page")) else {
+        return;
+    };
+    let gap = 12.0;
+    // Below the headers that stick to the top of a page.
+    let view_top = view.get_bounding_client_rect().top()
+        + if canvas.is_some() {
+            0.0
+        } else {
+            stuck_cover(&top)
+        };
+    let by = (bottom.get_bounding_client_rect().bottom() - dock.get_bounding_client_rect().top()
+        + gap)
+        .min(top.get_bounding_client_rect().top() - view_top - gap);
+    if by <= 0.0 {
+        return;
+    }
+    if canvas.is_some() {
+        app.s.canvas.pan.y -= by;
+        canvas::apply_pan(&app.s.canvas);
+    } else {
+        view.scroll_by_with_x_and_y(0.0, by);
     }
 }
 
@@ -315,6 +372,11 @@ thread_local! {
     /// too, but no `mouseout` follows, so a hover preview it opened would
     /// stay on top of the page.
     static TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the last pointer was a finger.
+pub fn touch() -> bool {
+    TOUCH.get()
 }
 
 fn note_pointer(ev: &PointerEvent) {
@@ -796,6 +858,12 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         }
         return;
     }
+    // A call graph's summary or a crate's box of them on the overview,
+    // folded to its heading or unfolded.
+    if let Some(b) = dom::closest(el, "[data-cg-fold]") {
+        graphs::on_fold_click(&b);
+        return;
+    }
     // A reviewed call graph's card of diffs, folded to its heading.
     if let Some(b) = dom::closest(el, "[data-cgi-toggle]") {
         if let Some(sec) = dom::closest(&b, ".cgi") {
@@ -1155,7 +1223,7 @@ fn load_marks(app: &mut App, loaded: Result<String, String>) {
 /// For a hunk: moves on to the item's next hunk without a verdict, and
 /// when there is none, gives the item the verdict its hunks add up to.
 /// With `same`, an approval also approves the open items with the same
-/// change (see `review::mark_same_change`).
+/// change, and a new impl's or trait's members (see `review::mark_together`).
 fn save_verdict(app: &mut App, id: &str, verdict: review::Verdict, text: String, same: bool) {
     // Only a unit that the review steps (Next ▸, a key, the verdict
     // before) went to moves on to the next one. One that the reviewer
@@ -1198,7 +1266,7 @@ fn save_verdict(app: &mut App, id: &str, verdict: review::Verdict, text: String,
             review::set_mark(&app.d, &item, Some(note));
         }
         if same && review::note(&item).verdict == review::Verdict::Approve {
-            review::mark_same_change(&app.d, &item);
+            review::mark_together(&app.d, &item);
         }
         pages::render_sidebar(app);
         if guided {
@@ -1209,7 +1277,7 @@ fn save_verdict(app: &mut App, id: &str, verdict: review::Verdict, text: String,
         return;
     }
     if same && verdict == review::Verdict::Approve {
-        review::mark_same_change(&app.d, id);
+        review::mark_together(&app.d, id);
     }
     pages::render_sidebar(app);
     if guided {
@@ -1364,8 +1432,9 @@ fn new_canvas_for(app: &mut App, unit: &str) {
     app.s.rv_hunk = None;
 }
 
-/// The dialog for writing a unit's comment.
-fn open_editor(app: &App, id: &str, verdict: review::Verdict) {
+/// The dialog for writing a unit's comment, docked under the unit's row or
+/// card.
+fn open_editor(app: &mut App, id: &str, verdict: review::Verdict) {
     let title = match verdict {
         review::Verdict::Changes => "Request changes on",
         _ => "Comment on",
@@ -1378,6 +1447,10 @@ fn open_editor(app: &App, id: &str, verdict: review::Verdict) {
         ),
         &post::editor_html(&app.d, id, verdict),
     );
+    // The whole entry, with its diff, not only the row of its buttons.
+    let row = keys::control(app, id)
+        .map(|c| dom::closest(&c, ".hunk-rv, .ientry, .card").unwrap_or_else(|| keys::row_of(&c)));
+    dock_modal(app, row.map(|r| (r.clone(), r)));
     drafts::restore_editor();
     if let Some(t) = dom::by_id("rv-text").and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
         let _ = t.focus();
@@ -1815,6 +1888,7 @@ fn mark_current_later() {
 /// Scrolls the row of a review control into view and highlights it.
 fn reveal(control: &Element) {
     open_groups_around(control);
+    graphs::unfold_around(control);
     listing::focus_around(control);
     let row = keys::row_of(control);
     clear_stuck_headers(&row);
@@ -1851,6 +1925,23 @@ fn reveal(control: &Element) {
 /// buttons of the item or file it is in. Else a change of an item, which
 /// the keys go to one after another, would end up under them.
 fn clear_stuck_headers(row: &Element) {
+    let cover = stuck_cover(row);
+    if let Some(row) = row.dyn_ref::<web_sys::HtmlElement>() {
+        // The headers stick at the top of the page's padding, which
+        // scrolling into view leaves out.
+        let margin = if cover > 0.0 { cover + 8.0 } else { 0.0 };
+        let _ = if margin > 0.0 {
+            row.style()
+                .set_property("scroll-margin-top", &format!("{margin}px"))
+        } else {
+            row.style().remove_property("scroll-margin-top").map(|_| ())
+        };
+    }
+}
+
+/// The height of the tallest header that sticks to the top of the page
+/// above `row`, and may cover its top.
+fn stuck_cover(row: &Element) -> f64 {
     let win = dom::window();
     let mut cover = 0.0f64;
     let mut up = row.parent_element();
@@ -1876,17 +1967,7 @@ fn clear_stuck_headers(row: &Element) {
         }
         up = a.parent_element();
     }
-    if let Some(row) = row.dyn_ref::<web_sys::HtmlElement>() {
-        // The headers stick at the top of the page's padding, which
-        // scrolling into view leaves out.
-        let margin = if cover > 0.0 { cover + 8.0 } else { 0.0 };
-        let _ = if margin > 0.0 {
-            row.style()
-                .set_property("scroll-margin-top", &format!("{margin}px"))
-        } else {
-            row.style().remove_property("scroll-margin-top").map(|_| ())
-        };
-    }
+    cover
 }
 
 /// Opens the closed groups (generated files, for example) that `el` is in.

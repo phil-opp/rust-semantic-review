@@ -65,6 +65,13 @@ inputs:
       page. Its GitHub App must be installed on the repository. Empty: the
       page offers the GitHub CLI command and the Markdown only.
     default: ""
+  advisories:
+    description: >-
+      Check the packages whose locked versions a PR changes in `Cargo.lock`
+      against the RustSec advisory database, which the action clones from
+      GitHub (about 13 MB) on each run, and flag versions with known
+      vulnerabilities. If the clone fails, the page says it wasn't checked.
+    default: "true"
   semver-checks:
     description: >-
       Also run cargo-semver-checks, which catches breaking changes the
@@ -297,6 +304,7 @@ runs:
         SYNTAX_ONLY: ${{ inputs.syntax-only }}
         REVIEW_RELAY: ${{ inputs.review-relay }}
         SEMVER_CHECKS: ${{ inputs.semver-checks }}
+        ADVISORIES: ${{ inputs.advisories }}
         TRUST: ${{ steps.check.outputs.trust }}
         TARGET: ${{ steps.key.outputs.target }}
         FILL_TARGET: ${{ inputs.cache == 'true' && inputs.cache-target == 'true' && inputs.save-cache == 'true' && steps.target.outputs.cache-hit != 'true' }}
@@ -320,6 +328,18 @@ runs:
         fi
         dir="$RUNNER_TEMP/rust-semantic-review"
         mkdir -p "$dir"
+
+        # The RustSec advisory database, for the changed Cargo.lock
+        # packages. Cloned before the token is configured below: it is
+        # public.
+        advisories=()
+        if [ "$ADVISORIES" = "true" ]; then
+          if git clone --quiet --depth 1 https://github.com/rustsec/advisory-db "$dir/advisory-db"; then
+            advisories=(--advisory-db "$dir/advisory-db")
+          else
+            echo "::warning::Could not clone the RustSec advisory database: lock file changes are not checked for advisories."
+          fi
+        fi
 
         # The latest Rust Semantic Review comment on the PR, if any, says which
         # commit it showed: the page of the changes since then starts there.
@@ -365,7 +385,7 @@ runs:
         # built or run.
         # The page's permalinks point at its artifact in this run.
         args+=(--run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
-        "$TOOL" pr "$REPO#$PR" -o "$page" --json "$dir/analysis.json" "${args[@]}" "${trusted[@]}" > "$dir/stdout"
+        "$TOOL" pr "$REPO#$PR" -o "$page" --json "$dir/analysis.json" "${args[@]}" "${advisories[@]}" "${trusted[@]}" > "$dir/stdout"
         since=$(sed -n 's/^since: //p' "$dir/stdout" | tail -n1)
         reused=$(sed -n 's/^since-analysis: //p' "$dir/stdout" | tail -n1)
         if [ -n "$reused" ]; then echo "::notice::The previous run's analysis of $prev: $reused"; fi

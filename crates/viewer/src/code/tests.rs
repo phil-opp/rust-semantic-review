@@ -22,6 +22,7 @@ fn empty() -> Data {
             run_url: None,
             review_relay: None,
             stage: None,
+            advisory_db: None,
         },
         crates: vec!["c".into()],
         items: BTreeMap::new(),
@@ -85,6 +86,11 @@ fn highlighting() {
         "{html}"
     );
     assert!(html.contains(r#"<span class="cm">// x</span>"#), "{html}");
+    let html = code_html(&d, "const S: &str = /* 4 lines */;", Links::None);
+    assert!(
+        html.contains(r#"<span class="cm">/* 4 lines */</span>"#),
+        "{html}"
+    );
 }
 
 #[test]

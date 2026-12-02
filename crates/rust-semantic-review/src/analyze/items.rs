@@ -4,12 +4,13 @@ use super::{
     Analyzer, ItemData, Node, Pending, Rendered,
     collector::Collector,
     syntax::{
-        extract_docs, fix_private_marker, hide_private_fields, intra_doc_links, is_doc_hidden,
-        is_ident, is_test_fn, node_bindings, node_generics, norm_block, norm_expr, shorten_expr,
-        shown_attrs, sig_link_offsets, strip_body, strip_field_docs, unparse, unparse_type,
-        vis_prefix, wrap_fn_sig, wrap_trait_methods,
+        elided_marker, extract_docs, fix_elided, fix_private_marker, hide_private_fields,
+        intra_doc_links, is_doc_hidden, is_ident, is_test_fn, node_bindings, node_generics,
+        norm_block, norm_expr, shorten_expr, shown_attrs, sig_link_offsets, strip_body,
+        strip_field_docs, unparse, unparse_type, vis_prefix, wrap_fn_sig, wrap_trait_methods,
     },
 };
+use crate::decl_macros::DeclMacro;
 use model::{Call, ItemInfo, Kind, Ref, Use, UseCtx};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::spanned::Spanned;
@@ -177,12 +178,12 @@ impl Analyzer {
                             sig_col.visit_type_mut(&mut c.ty);
                             body_col.visit_expr_mut(&mut c.expr);
                             let body = norm_expr(&c.expr);
-                            shorten_expr(&mut c.expr);
+                            let marker = shorten_expr(&mut c.expr);
                             let vis = c.vis.clone();
                             (
                                 attrs,
                                 vis,
-                                unparse(Item::Const(c)).trim().to_string(),
+                                fix_elided(unparse(Item::Const(c)).trim(), marker.as_deref()),
                                 body,
                                 Some(span),
                             )
@@ -193,15 +194,14 @@ impl Analyzer {
                             sig_col.visit_type_mut(&mut s.ty);
                             body_col.visit_expr_mut(&mut s.expr);
                             let body = norm_expr(&s.expr);
-                            shorten_expr(&mut s.expr);
+                            let marker = shorten_expr(&mut s.expr);
                             let vis = s.vis.clone();
-                            (
-                                attrs,
-                                vis,
-                                unparse(Item::Static(s)).trim().to_string(),
-                                body,
-                                Some(span),
-                            )
+                            let mut sig =
+                                fix_elided(unparse(Item::Static(s)).trim(), marker.as_deref());
+                            if let Some(mac) = self.macro_statics.get(&p.id) {
+                                sig = decl_macro_sig(*mac, &sig);
+                            }
+                            (attrs, vis, sig, body, Some(span))
                         }
                         Item::Type(t) => {
                             let mut t = t.clone();
@@ -289,11 +289,11 @@ impl Analyzer {
                     let mut expr = c.expr.clone();
                     body_col.visit_expr_mut(&mut expr);
                     let (vis, ident) = (&c.vis, &c.ident);
-                    let text = unparse(parse_quote!(#vis const #ident: #ty = _;));
+                    let text = unparse(parse_quote!(#vis const #ident: #ty = __elided__;));
                     (
                         c.attrs.clone(),
                         c.vis.clone(),
-                        text.trim().to_string(),
+                        fix_elided(text.trim(), Some(&elided_marker(&c.expr))),
                         norm_expr(&expr),
                         Some(span),
                     )
@@ -612,6 +612,16 @@ impl Analyzer {
             expanded: None,
         })
     }
+}
+
+/// The signature of a static that a `thread_local!` or `lazy_static!`
+/// call declares, as written there: `thread_local! { static N: u8 = 0; }`.
+fn decl_macro_sig(mac: DeclMacro, sig: &str) -> String {
+    let sig = match mac {
+        DeclMacro::ThreadLocal => sig.to_string(),
+        DeclMacro::LazyStatic => sig.replacen("static ", "static ref ", 1),
+    };
+    format!("{}! {{ {sig} }}", mac.name())
 }
 
 /// The `unsafe` code of an item itself: for an impl or a trait only its
