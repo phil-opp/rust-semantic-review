@@ -25,11 +25,11 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 /// The cookie of a sign-in in progress: `state.verifier.digest`.
-const PENDING: &str = "__Host-rsr-pending";
+const PENDING: &str = "__Host-relay-pending";
 /// How long a sign-in may take, in seconds.
 const PENDING_AGE: u32 = 600;
 const API: &str = "https://api.github.com";
-const USER_AGENT: &str = "rust-semantic-review-backend";
+const USER_AGENT: &str = "review-relay";
 
 /// A request to GitHub.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +156,7 @@ fn start<H: Http>(ctx: &Ctx<'_, H>, req: &Request) -> Result<Response, Refusal> 
             r#"<input type="hidden" id="review" value="{raw}">
 <p><a id="go" href="{auth}">Continue to GitHub</a></p>
 <script nonce="{nonce}">
-try {{ sessionStorage.setItem("rsr-review", document.getElementById("review").value); }} catch (e) {{}}
+try {{ sessionStorage.setItem("relay-review", document.getElementById("review").value); }} catch (e) {{}}
 location.replace(document.getElementById("go").href);
 </script>"#,
             raw = esc(raw),
@@ -199,7 +199,7 @@ fn callback<H: Http>(ctx: &Ctx<'_, H>, req: &Request) -> Response {
 <p id="lost" hidden>This tab no longer has the review, so nothing was posted. Send it again from its page.</p>
 <script nonce="{nonce}">
 let r = null;
-try {{ r = sessionStorage.getItem("rsr-review"); }} catch (e) {{}}
+try {{ r = sessionStorage.getItem("relay-review"); }} catch (e) {{}}
 const f = document.getElementById("go");
 if (r) {{ f.elements.review.value = r; f.submit(); }} else {{ document.getElementById("lost").hidden = false; }}
 </script>"#,

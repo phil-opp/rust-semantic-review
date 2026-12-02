@@ -20,7 +20,7 @@ fn empty() -> Data {
             versions: Default::default(),
             targets: Default::default(),
             run_url: None,
-            review_backend: None,
+            review_relay: None,
             stage: None,
         },
         crates: vec!["c".into()],

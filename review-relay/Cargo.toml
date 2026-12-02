@@ -1,5 +1,5 @@
 [package]
-name = "review-backend"
+name = "review-relay"
 description = "Posts reviews from Rust Semantic Review pages to GitHub as the signed-in user, on Cloudflare Workers"
 version = "0.1.0"
 edition = "2024"

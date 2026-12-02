@@ -24,7 +24,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             versions: Default::default(),
             targets: Default::default(),
             run_url: None,
-            review_backend: None,
+            review_relay: None,
             stage: None,
         },
     )
@@ -2417,11 +2417,11 @@ fn crate_targets_name_the_package_and_target() {
 }
 
 #[test]
-fn review_backend_addresses() {
-    use crate::parse_backend as p;
+fn review_relay_addresses() {
+    use crate::parse_relay as p;
     assert_eq!(
-        p("https://rsr.example.workers.dev/").as_deref(),
-        Ok("https://rsr.example.workers.dev")
+        p("https://relay.example.workers.dev/").as_deref(),
+        Ok("https://relay.example.workers.dev")
     );
     assert_eq!(
         p("http://localhost:8787").as_deref(),
@@ -2430,7 +2430,7 @@ fn review_backend_addresses() {
     for bad in [
         "http://example.com",
         "http://localhost.example.com",
-        "rsr.example.workers.dev",
+        "relay.example.workers.dev",
         "https://",
         "https://a.dev/review",
         "https://a.dev?x",

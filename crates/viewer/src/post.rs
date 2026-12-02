@@ -6,9 +6,9 @@
 //! review takes (`POST /repos/{owner}/{repo}/pulls/{number}/reviews`), and
 //! the reviewer posts it with their own GitHub CLI login. The review can
 //! also be copied as Markdown, to paste as an ordinary comment. A page
-//! built with a review backend (`review-backend/` in the repository) also
+//! built with a review relay (`review-relay/` in the repository) also
 //! has a "Post review" button, which sends the review there in a new tab:
-//! the backend shows it in full and posts it with the reviewer's GitHub
+//! the relay shows it in full and posts it with the reviewer's GitHub
 //! account once they confirm, with a token that only it ever holds.
 //!
 //! A comment goes on lines of its item that GitHub's diff shows: on a
@@ -1089,14 +1089,14 @@ post() {{ {post}; }}
     ))
 }
 
-/// What the "Post review" button sends to the review backend (see
-/// `review-backend/` in the repository): the pull request, and the review
+/// What the "Post review" button sends to the review relay (see
+/// `review-relay/` in the repository): the pull request, and the review
 /// as GitHub's API takes it, with `marks` (see `carry::for_review`). If
-/// GitHub refuses a comment's line, the backend posts the review again
+/// GitHub refuses a comment's line, the relay posts the review again
 /// with every comment in its text, as the command's fallback does (see
 /// `command`); it builds that version itself from this one, so that it
 /// can't differ from what the reviewer confirmed.
-pub fn backend_draft(
+pub fn relay_draft(
     d: &Data,
     comments: &[Comment],
     own: &str,
@@ -1115,23 +1115,21 @@ pub fn backend_draft(
     )
 }
 
-/// The "Post review" button, which sends the review to the review backend
+/// The "Post review" button, which sends the review to the review relay
 /// in a new tab, where it is shown in full and posted only once confirmed.
 /// A form, so that the browser opens the tab as part of the tap (see
 /// `finish_output`, which fills in the review on the click before the form
-/// is sent). Nothing without a backend.
-fn backend_html(d: &Data) -> String {
-    let (Some(backend), Some(_)) = (&d.out.meta.review_backend, &d.out.meta.pr) else {
+/// is sent). Nothing without a relay.
+fn relay_html(d: &Data) -> String {
+    let (Some(relay), Some(_)) = (&d.out.meta.review_relay, &d.out.meta.pr) else {
         return String::new();
     };
-    let host = backend
-        .split_once("://")
-        .map_or(backend.as_str(), |(_, h)| h);
+    let host = relay.split_once("://").map_or(relay.as_str(), |(_, h)| h);
     format!(
-        r#"<div class="rv-backend"><h4>Post it to the pull request</h4>
-<form method="post" action="{action}" target="_blank" rel="noopener"><input type="hidden" name="review" id="rv-backend-review"><div class="rv-row"><button type="submit" data-rv-out="backend" class="primary">Post review…</button></div></form>
+        r#"<div class="rv-relay"><h4>Post it to the pull request</h4>
+<form method="post" action="{action}" target="_blank" rel="noopener"><input type="hidden" name="review" id="rv-relay-review"><div class="rv-row"><button type="submit" data-rv-out="relay" class="primary">Post review…</button></div></form>
 <p class="sub">Opens <b>{host}</b> in a new tab. It shows the whole review and posts it with your GitHub account once you confirm there. It keeps no token.</p></div>"#,
-        action = esc(&format!("{backend}/review")),
+        action = esc(&format!("{relay}/review")),
         host = esc(host),
     )
 }
@@ -1312,7 +1310,7 @@ pub fn finish_html(d: &Data) -> String {
 <div id="rv-marks-note">{marks}</div>
 <p class="sub">The comments go on the commit this page shows ({rev}). If the PR got new commits since, the command says so before it posts, and GitHub shows the comments where those lines are now, or as outdated.{custom}</p>
 <div id="rv-fallback">{fallback}</div>"#,
-            heading = if d.out.meta.review_backend.is_some() {
+            heading = if d.out.meta.review_relay.is_some() {
                 r#"<h4>Or post it from a terminal</h4>"#
             } else {
                 r#"<h4 class="rv-desk">Post it to the pull request</h4><h4 class="rv-touch">Or post it from a terminal</h4>"#
@@ -1362,7 +1360,7 @@ pub fn finish_html(d: &Data) -> String {
 <h4>Summary</h4>
 <textarea id="rv-body" rows="4" placeholder="Leave a comment for the whole review (optional)"></textarea>
 {comments}
-{backend}
+{relay}
 <div{outs}>
 <div class="rv-post">{post}</div>
 <div class="rv-copy">
@@ -1382,8 +1380,8 @@ pub fn finish_html(d: &Data) -> String {
             n => format!("these {n} comments"),
         },
         quick = quick_html(d, &s.comments),
-        backend = backend_html(d),
-        copy_heading = if d.out.meta.review_backend.is_some() && d.out.meta.pr.is_some() {
+        relay = relay_html(d),
+        copy_heading = if d.out.meta.review_relay.is_some() && d.out.meta.pr.is_some() {
             r#"<h4>Or copy it as a comment</h4>"#
         } else {
             r#"<h4 class="rv-desk">Or copy it as a comment</h4><h4 class="rv-touch">Copy it as a comment</h4>"#
@@ -2081,12 +2079,12 @@ mod tests {
     }
 
     #[test]
-    fn backend_gets_the_review() {
-        let d = |pr: Option<PrMeta>, backend: Option<&str>| {
+    fn relay_gets_the_review() {
+        let d = |pr: Option<PrMeta>, relay: Option<&str>| {
             Data::new(Output {
                 meta: model::Meta {
                     pr,
-                    review_backend: backend.map(Into::into),
+                    review_relay: relay.map(Into::into),
                     ..Default::default()
                 },
                 crates: Vec::new(),
@@ -2105,9 +2103,9 @@ mod tests {
                 ..Default::default()
             })
         };
-        let page = d(pr(), Some("https://rsr.example.dev"));
+        let page = d(pr(), Some("https://relay.example.dev"));
         let c = comment("x", at("a.rs", None, 3, "RIGHT"));
-        let sent = backend_draft(
+        let sent = relay_draft(
             &page,
             std::slice::from_ref(&c),
             "Sum",
@@ -2125,17 +2123,15 @@ mod tests {
             })
         );
 
-        let html = backend_html(&page);
-        assert!(
-            html.contains(
-                r#"action="https://rsr.example.dev/review" target="_blank" rel="noopener""#
-            )
-        );
-        assert!(html.contains("<b>rsr.example.dev</b>"));
-        assert_eq!(backend_html(&d(pr(), None)), "");
-        assert_eq!(backend_html(&d(None, Some("https://rsr.example.dev"))), "");
+        let html = relay_html(&page);
+        assert!(html.contains(
+            r#"action="https://relay.example.dev/review" target="_blank" rel="noopener""#
+        ));
+        assert!(html.contains("<b>relay.example.dev</b>"));
+        assert_eq!(relay_html(&d(pr(), None)), "");
+        assert_eq!(relay_html(&d(None, Some("https://relay.example.dev"))), "");
         assert_eq!(
-            backend_draft(&d(None, None), &[], "", Verdict::Comment, ""),
+            relay_draft(&d(None, None), &[], "", Verdict::Comment, ""),
             None
         );
     }

@@ -1,6 +1,6 @@
 // Cloudflare Workers configuration. See README.md for the setup.
 {
-  "name": "rust-semantic-review",
+  "name": "review-relay",
   "main": "build/index.js",
   "compatibility_date": "2026-12-01",
   // Builds the Rust code to WebAssembly on every `wrangler deploy`.

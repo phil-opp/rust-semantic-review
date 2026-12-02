@@ -1,4 +1,4 @@
-# Review backend
+# Review Relay
 
 A small server that lets a Rust Semantic Review page post a review to GitHub with the reviewer's own account: inline comments on their lines, the verdict, and the summary, as if they had written the review on GitHub. It runs as a [Cloudflare Worker](https://developers.cloudflare.com/workers/), written in Rust with [workers-rs](https://github.com/cloudflare/workers-rs), and signs the reviewer in through a GitHub App.
 
@@ -20,15 +20,15 @@ You need a GitHub account, a Cloudflare account (the free plan is enough), and o
 ### 1. Create the Cloudflare account
 
 1. Sign up at <https://dash.cloudflare.com/sign-up>.
-2. Choose your `workers.dev` subdomain, e.g. `alice`: the dashboard's **Workers & Pages** section asks for it the first time you open it, and `npx wrangler deploy` asks if it isn't set yet. Your server's address will be `https://rust-semantic-review.alice.workers.dev`, after the `name` in `wrangler.jsonc`.
+2. Choose your `workers.dev` subdomain, e.g. `alice`: the dashboard's **Workers & Pages** section asks for it the first time you open it, and `npx wrangler deploy` asks if it isn't set yet. Your server's address will be `https://review-relay.alice.workers.dev`, after the `name` in `wrangler.jsonc`.
 
 ### 2. Register the GitHub App
 
 Open <https://github.com/settings/apps/new> (for an organization: its **Settings → Developer settings → GitHub Apps → New GitHub App**) and fill in:
 
-- **GitHub App name**: any name not taken yet, e.g. `alice-semantic-review`. It shows as the badge on posted reviews.
+- **GitHub App name**: `Review Relay`, or `PR Review Relay` if that's taken (app names are unique on GitHub). It shows as the badge on posted reviews.
 - **Homepage URL**: e.g. `https://github.com/phil-opp/rust-semantic-review`.
-- **Callback URL**: your server's address with `/callback`, e.g. `https://rust-semantic-review.alice.workers.dev/callback`.
+- **Callback URL**: your server's address with `/callback`, e.g. `https://review-relay.alice.workers.dev/callback`.
 - **Expire user authorization tokens**: leave it **checked**. The server revokes every token right after using it; expiring tokens make sure that a token whose revocation failed lasts 8 hours at most.
 - **Request user authorization (OAuth) during installation**: leave it unchecked.
 - **Enable Device Flow**: leave it unchecked.
@@ -45,7 +45,7 @@ Press **Create GitHub App**. On the app's page:
 
 ### 3. Deploy
 
-In a terminal, in this directory (`review-backend/` of a clone of this repository):
+In a terminal, in this directory (`review-relay/` of a clone of this repository):
 
 1. Fill in `wrangler.jsonc`: `GITHUB_CLIENT_ID`, `GITHUB_APP_SLUG` (the URL name), and preferably `ALLOWED_USERS` (your GitHub login) and `ALLOWED_REPOS` (e.g. `alice/*, some-org/project`). None of these are secret.
 2. Sign in to Cloudflare and deploy. The first deploy installs `worker-build` and compiles the server, which takes a few minutes; later ones take about a minute.
@@ -70,10 +70,10 @@ Give the action your server's address:
 ```yaml
 - uses: phil-opp/rust-semantic-review@main
   with:
-    review-backend: https://rust-semantic-review.alice.workers.dev
+    review-relay: https://review-relay.alice.workers.dev
 ```
 
-On the command line, the option is `--review-backend`. The pages of the next run then have a **Post review…** button in the "Finish your review" dialog.
+On the command line, the option is `--review-relay`. The pages of the next run then have a **Post review…** button in the "Finish your review" dialog.
 
 ### Updating
 
@@ -87,7 +87,7 @@ Nothing, within the free plans. GitHub Apps are free. The [Workers Free plan](ht
 
 The aim is that the server holds as little as possible, and that nothing it does can post a review that the signed-in reviewer didn't confirm on its own page.
 
-**What is stored.** One secret: the GitHub App's client secret, as a Worker secret. No user tokens are stored anywhere: each review gets a fresh user access token, which exists only in the memory of the one request that posts the review, and is revoked at its end. GitHub also hands out a refresh token with it, which is dropped. The only cookie, `__Host-rsr-pending`, holds the sign-in's `state`, its PKCE verifier and the review's digest for at most 10 minutes; it's deleted when the sign-in is used, whatever the outcome. The server has no database, no KV namespace and no logs of its own; `wrangler.jsonc` turns Cloudflare's request logs off.
+**What is stored.** One secret: the GitHub App's client secret, as a Worker secret. No user tokens are stored anywhere: each review gets a fresh user access token, which exists only in the memory of the one request that posts the review, and is revoked at its end. GitHub also hands out a refresh token with it, which is dropped. The only cookie, `__Host-relay-pending`, holds the sign-in's `state`, its PKCE verifier and the review's digest for at most 10 minutes; it's deleted when the sign-in is used, whatever the outcome. The server has no database, no KV namespace and no logs of its own; `wrangler.jsonc` turns Cloudflare's request logs off.
 
 **What a token can do.** A GitHub App's user access token only has the permissions that both the app and the user have, and only on repositories where the app is installed. With this app, that's reading and writing pull requests (reviews and comments, but also a PR's title, or closing it). It can't push or change code, and can't reach repositories where the app isn't installed. If the client secret leaked, someone could exchange codes for tokens only together with a code from your browser and its PKCE verifier; replace the secret then (see "Updating").
 

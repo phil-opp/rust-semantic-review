@@ -4,7 +4,7 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-const ORIGIN: &str = "https://rsr.example.workers.dev";
+const ORIGIN: &str = "https://relay.example.workers.dev";
 const PAGE_HOST: &str = "https://pages.example.net";
 const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const REVIEWS: &str = "POST https://api.github.com/repos/octo/widgets/pulls/7/reviews";
@@ -195,7 +195,7 @@ fn draft_json() -> String {
             "body": "Looks mostly good.",
             "comments": [{"path": "src/lib.rs", "start_line": 10, "line": 12, "side": "RIGHT", "body": "On `parse`:\n\n<b>Why</b> here?"}],
         },
-        // Ignored: the backend builds the fallback itself.
+        // Ignored: the relay builds the fallback itself.
         "fallback": {"event": "APPROVE", "body": "LGTM"},
     })
     .to_string()
@@ -335,7 +335,7 @@ fn posts_the_confirmed_review_and_revokes_the_token() {
     );
     // The revocation is the last request, and the sign-in is used up.
     assert_eq!(mock.sent.borrow().last().unwrap().method, "DELETE");
-    assert!(set_cookies(&res)[0].starts_with("__Host-rsr-pending=; Max-Age=0"));
+    assert!(set_cookies(&res)[0].starts_with("__Host-relay-pending=; Max-Age=0"));
 }
 
 #[test]
@@ -448,7 +448,7 @@ fn finish_needs_the_pending_cookie_and_its_state() {
     let mut r = base.clone();
     r.headers.retain(|(k, _)| k != "cookie");
     r.headers
-        .push(("cookie".into(), "__Host-rsr-pending=a.b".into()));
+        .push(("cookie".into(), "__Host-relay-pending=a.b".into()));
     assert_eq!(run(&cfg, &mock, r).status, 400);
     assert!(mock.sent.borrow().is_empty());
 }
@@ -487,7 +487,7 @@ fn the_sign_in_is_used_up_even_when_posting_fails() {
     let res = run(&cfg, &mock, finish.build());
     assert_eq!(res.status, 401);
     assert!(res.body.contains("bad_verification_code"));
-    assert!(set_cookies(&res)[0].starts_with("__Host-rsr-pending=; Max-Age=0"));
+    assert!(set_cookies(&res)[0].starts_with("__Host-relay-pending=; Max-Age=0"));
     assert!(mock.sent(REVIEWS).is_empty());
 }
 

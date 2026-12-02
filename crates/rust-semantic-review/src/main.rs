@@ -87,18 +87,18 @@ struct Cli {
     #[arg(long, global = true)]
     run_url: Option<String>,
     /// The server that posts reviews from the page to GitHub, as the
-    /// signed-in user (see `review-backend/README.md`), e.g.
-    /// `https://rust-semantic-review.example.workers.dev`. The page's
+    /// signed-in user (see `review-relay/README.md`), e.g.
+    /// `https://review-relay.example.workers.dev`. The page's
     /// "Finish your review" dialog then offers a "Post review" button that
     /// opens it. Only for pages of pull requests.
-    #[arg(long, global = true, value_parser = parse_backend)]
-    review_backend: Option<String>,
+    #[arg(long, global = true, value_parser = parse_relay)]
+    review_relay: Option<String>,
 }
 
-/// A review backend's address: `https://` (or `http://localhost` for
+/// A review relay's address: `https://` (or `http://localhost` for
 /// testing), without a path, a query or credentials, and without the
 /// trailing slash.
-fn parse_backend(s: &str) -> Result<String, String> {
+fn parse_relay(s: &str) -> Result<String, String> {
     let s = s.trim_end_matches('/');
     let rest = s
         .strip_prefix("https://")
@@ -298,7 +298,7 @@ fn main() -> Result<()> {
         }
     }
     output.meta.run_url = cli.run_url.clone();
-    output.meta.review_backend = cli.review_backend.clone();
+    output.meta.review_relay = cli.review_relay.clone();
     // `stage`: the page of the staged changes goes next to the other one,
     // and each links the other.
     let staged_out = with_suffix(&cli.out, "-staged");
@@ -329,7 +329,7 @@ fn main() -> Result<()> {
     match (&checkout.since, since) {
         (Some(source::Since::Changes(s)), Some(mut since)) => {
             since.meta.run_url = cli.run_url.clone();
-            since.meta.review_backend = cli.review_backend.clone();
+            since.meta.review_relay = cli.review_relay.clone();
             eprintln!("changes since {}:", s.commit);
             write_outputs(
                 &since,
@@ -487,7 +487,7 @@ fn analyze_all(
         versions: Default::default(),
         targets: Default::default(),
         run_url: None,
-        review_backend: None,
+        review_relay: None,
         stage: checkout.stage.clone(),
     };
     let since = match &checkout.since {
