@@ -1864,7 +1864,7 @@ fn actions(id: &str) -> String {
         };
         let kind = members.of;
         return format!(
-            r#"<button class="rv-btn approve" data-rv-act="approve" data-rv-all title="Approve the {kind} with {what} that aren't reviewed yet, and go on to the next item if Next ▸ led here, except on the canvas (a)">✓ Approve with {what}</button><button class="rv-btn approve" data-rv-act="approve" title="Approve only the {kind}: its header, not its members">✓ Only this</button><button class="rv-btn changes" data-rv-act="changes" title="Say what to change in this {kind} (r)">✗ Request changes</button><button class="rv-btn comment" data-rv-act="comment" title="Comment on this {kind} (c)">✎ Comment</button>"#
+            r#"<button class="rv-btn approve" data-rv-act="approve" data-rv-all title="Approve the {kind} and {what} not reviewed yet, and go on to the next item if Next ▸ led here, except on the canvas (a)">✓ Approve with {what}</button><button class="rv-btn changes" data-rv-act="changes" title="Say what to change in this {kind} (r)">✗ Request changes</button><button class="rv-btn comment" data-rv-act="comment" title="Comment on this {kind} (c)">✎ Comment</button>"#
         );
     }
     let n = hunks_of(id).len();
@@ -2160,7 +2160,6 @@ mod tests {
             html.contains("✓ Approve with its method</button>"),
             "{html}"
         );
-        assert!(html.contains("✓ Only this</button>"), "{html}");
         assert_eq!(open_members(imp_id), [write_now]);
         // Once the method is reviewed, the impl's buttons are the usual
         // ones.
