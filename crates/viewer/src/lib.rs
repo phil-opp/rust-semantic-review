@@ -2081,7 +2081,7 @@ fn on_mouse_over(app: &mut App, el: &Element) {
             if d.external(&id).is_some() {
                 let first = code::first_paragraph(&it.info.docs);
                 if !first.is_empty() {
-                    html.push_str(&code::docs_html(&d, first, &Default::default()));
+                    html.push_str(&code::docs_html(&d, first, &Default::default(), true));
                 }
             }
             canvas::highlight_card_of(app, &id);

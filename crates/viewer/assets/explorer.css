@@ -342,6 +342,18 @@ a.ref:hover { text-decoration: underline; }
    are at least as wide as the prose, and wider where their lines need it. */
 .docs :is(p, li, dt, dd, blockquote, h1, h2, h3, h4, h5, h6), .md-h { max-width: 48rem; }
 .docs pre { width: fit-content; min-width: min(48rem, 100%); max-width: 100%; }
+/* A code block of a doc comment, and whether `cargo test` runs it: a
+   label above it, green for a doc test, amber for one that is only
+   compiled, gray for none. */
+.docs .dcode { margin: 6px 0; }
+.docs .dcode > pre { margin: 2px 0 0; }
+.docs .dtest { display: inline-block; font: 600 11px/16px var(--sans); padding: 0 7px; border: 1px solid currentColor; border-radius: 999px; cursor: help; }
+.docs .dt-run { color: var(--added); }
+.docs .dt-part { color: var(--changed); }
+.docs .dt-no { color: var(--muted); border-style: dashed; }
+/* Lines that rustdoc hides (`# line`): part of the test, so shown, but
+   gray and slanted. */
+.docs .dhid, .docs .dhid * { color: var(--muted); font-style: italic; }
 .docs-old { margin-top: 4px; font-size: 13px; color: var(--muted); }
 .docs-old summary { cursor: pointer; }
 

@@ -259,7 +259,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         let more = if first.len() < it.info.docs.trim().len() {
             format!(
                 r#"<details class="docs-old"><summary>full documentation</summary><div class="docs">{}</div></details>"#,
-                docs_html(d, &it.info.docs, &BTreeMap::new())
+                docs_html(d, &it.info.docs, &BTreeMap::new(), true)
             )
         } else {
             String::new()

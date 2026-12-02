@@ -241,10 +241,11 @@ pub fn structured_diff_html(
                         old,
                         new.unwrap_or_default(),
                         &BTreeMap::new(),
+                        d.runs_doctests(of),
                     ));
                     format!(r#"<div class="docs note-docs note-docs-diff">{html}</div>"#)
                 }
-                (_, _, Some(docs)) => member_docs_html(d, docs),
+                (_, _, Some(docs)) => member_docs_html(d, docs, d.runs_doctests(of)),
                 _ => String::new(),
             };
             format!(
@@ -331,8 +332,8 @@ const LONG_DOCS_CHARS: usize = 1000;
 
 /// A field's or variant's doc comment under its note, in full unless it is
 /// long.
-fn member_docs_html(d: &Data, docs: &str) -> String {
-    let html = crate::code::docs_html(d, docs, &BTreeMap::new());
+fn member_docs_html(d: &Data, docs: &str, runs_doctests: bool) -> String {
+    let html = crate::code::docs_html(d, docs, &BTreeMap::new(), runs_doctests);
     if docs.lines().count() > LONG_DOCS_LINES || docs.chars().count() > LONG_DOCS_CHARS {
         format!(
             r#"<div class="docs note-docs folded">{html}</div><details class="note-unfold"><summary></summary></details>"#
