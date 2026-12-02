@@ -34,6 +34,7 @@ crates/rust-semantic-review CLI: get sources, analyze, compare, write the page
   src/files.rs           every changed file: line diffs, Cargo.toml entries
   src/lockfile.rs        lock files (Cargo.lock, uv.lock, poetry.lock) by package,
                          Cargo.lock dependency kinds, crate metadata
+  src/advisories.rs      RustSec advisories for the changed Cargo.lock packages
   src/parts.rs           files split into parts compared one by one: YAML keys,
                          Rust code outside items (tests, macro calls, extern)
   src/python.rs          Python files compared by function and class

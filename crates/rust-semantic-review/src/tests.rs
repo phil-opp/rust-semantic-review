@@ -25,6 +25,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             targets: Default::default(),
             run_url: None,
             stage: None,
+            advisory_db: None,
         },
     )
 }

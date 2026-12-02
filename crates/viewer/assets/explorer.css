@@ -920,6 +920,11 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 .lk-summary { font-size: 13px; margin-top: 8px; }
 .lk-summary .lk-warn { color: var(--changed); font-weight: 600; }
 .lock .lk-links a { white-space: nowrap; }
+/* RustSec advisories: a vulnerability of the head's version, and one that
+   only the base's had. */
+.lock .lk-vuln, .lk-summary .lk-vuln { color: var(--removed); font-weight: 600; }
+.lock .lk-fixed { color: var(--muted); }
+.lk-db { font-size: 12px; color: var(--muted); }
 .lock-all > summary { cursor: pointer; }
 .md-h { font-weight: 600; font-size: 15px; margin: 4px 0; }
 .md-removed .md-h { text-decoration: line-through; text-decoration-color: var(--removed); color: var(--muted); }
