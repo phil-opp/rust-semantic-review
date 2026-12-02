@@ -7,8 +7,10 @@
 //! the changed tests and test helpers that reach it. An item that several
 //! graphs list (a shared type, a test of two graphs) is shown under the
 //! first. The changes that no graph lists follow in sections of their
-//! own: other tests, other types and constants, removed items and the
-//! rest (such as trait impls and module docs).
+//! own: other types and constants, removed items, the rest (such as trait
+//! impls and module docs) and, last, the other tests, so that the changes
+//! to the code under test come before them. The overview shows those
+//! tests at the very end, after the changed files.
 //!
 //! Impls and the members of a type follow the item they belong to when
 //! that is listed, so that `impl Display for Token` comes right after
@@ -93,6 +95,9 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
             None => head(&mut out, &mut at, part, id),
         }
     }
+    // The other tests last. They were placed first, so that what belongs
+    // to a test helper (its impls, say) goes with it.
+    out.sort_by_key(|s| s.part == Part::Tests);
     // What belongs to an item in reading order, after it.
     for s in &mut out {
         for g in &mut s.groups {
@@ -231,20 +236,36 @@ pub fn lists(d: &Data, id: &str) -> bool {
         .any(|g| g.iter().any(|x| x == id))
 }
 
-/// The sections as HTML, for the overview. Empty without changed Rust
-/// items.
-pub fn overview_html(d: &Data, gs: &Graphs) -> String {
-    let secs = sections(d, gs);
-    if secs.is_empty() {
-        return String::new();
-    }
+/// The sections as HTML, for the overview: all but the other tests, and
+/// those apart, since the overview shows them last, after the changed
+/// files. Each is empty when it has no sections.
+pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
+    let (tests, secs): (Vec<Section>, Vec<Section>) = sections(d, gs)
+        .into_iter()
+        .partition(|s| s.part == Part::Tests);
     let body: String = secs.iter().map(|s| section_html(d, gs, s)).collect();
-    format!(
-        r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
-        crate::pages::help_html(
-            "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
+    let main = if secs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
+            crate::pages::help_html(
+                "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to. Changed tests that reach no graph follow the changed files, at the end of the page."
+            )
         )
-    )
+    };
+    let body: String = tests.iter().map(|s| section_html(d, gs, s)).collect();
+    let tests = if tests.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<h2>Diffs of other tests {}</h2>{body}"#,
+            crate::pages::help_html(
+                "The changed tests and test helpers that reach no call graph, with their diffs, by module or integration test. They come last, after the changes to the code itself."
+            )
+        )
+    };
+    (main, tests)
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
@@ -839,8 +860,9 @@ mod tests {
                 (Part::Graph(2), vec![vec!["c::other"]]),
                 // `Ty` is used by two graphs: shown once, after them.
                 (Part::Shared, vec![vec!["c::Ty"]]),
-                (Part::Tests, vec![vec!["c::tests::lone"]]),
                 (Part::Removed, vec![vec!["c::gone"]]),
+                // Tests that reach no graph come last.
+                (Part::Tests, vec![vec!["c::tests::lone"]]),
             ]
         );
         let units = d

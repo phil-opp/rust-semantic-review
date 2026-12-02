@@ -1447,14 +1447,15 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             tests_by_module_html(d, &gs.tests, gs.by_crate)
         )
     };
+    // The tests last, after the changes to the code they test.
     let extras = shared_html(d, gs)
-        + &tests
         + &extra(
             "Other changed types and constants",
             &gs.other,
             "used by no graph",
         )
-        + &extra("Removed", &gs.removed, "");
+        + &extra("Removed", &gs.removed, "")
+        + &tests;
     format!(
         r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
         crate::pages::help_html(if gs.by_crate {
