@@ -141,7 +141,8 @@ pub(super) fn call_site_y(g: &Group, to: &str, k: f64) -> Option<f64> {
 const MIN_GAP: f64 = 16.0;
 /// Distance between connectors that end on one side of a card.
 const PORT_GAP: f64 = 14.0;
-/// Distance between connectors that run through one gap between cards.
+/// Least distance between connectors that run through one gap between
+/// cards (see [`LANE_SPREAD`]).
 const LANE_GAP: f64 = 12.0;
 /// How far right of two cards a connector between their right sides runs.
 const BESIDE: f64 = 24.0;
@@ -290,7 +291,7 @@ fn ports(conns: &[Conn]) -> Vec<Ends> {
 /// they can.
 fn lanes(conns: &[Conn], ends: &[Ends]) -> Vec<f64> {
     // Per gap (whether horizontal, from, to): (order, connector).
-    type Gaps = BTreeMap<(bool, i64, i64), Vec<((bool, f64), usize, Crossing)>>;
+    type Gaps = BTreeMap<(bool, i64, i64), Vec<GapLane>>;
     let mut gaps: Gaps = BTreeMap::new();
     let mut out = vec![0.0; conns.len()];
     // Connectors between two cards' right sides run beside the cards: per
@@ -357,18 +358,62 @@ fn lanes(conns: &[Conn], ends: &[Ends]) -> Vec<f64> {
             out[i] = edge as f64 + BESIDE + k as f64 * LANE_GAP;
         }
     }
-    for ((_, u0, u1), mut list) in gaps {
+    // Gaps that overlap, with connectors that run near each other along
+    // them, share their lanes: each alone would take the middle of its own
+    // gap, and two gaps from cards of slightly different widths have
+    // middles a few pixels apart.
+    let mut groups: Vec<(bool, f64, f64, Vec<GapLane>)> = gaps
+        .into_iter()
+        .map(|((h, u0, u1), list)| (h, u0 as f64, u1 as f64, list))
+        .collect();
+    while let Some((x, y)) = (0..groups.len())
+        .flat_map(|x| (x + 1..groups.len()).map(move |y| (x, y)))
+        .find(|&(x, y)| share_lanes(&groups[x], &groups[y]))
+    {
+        let (_, u0, u1, list) = groups.remove(y);
+        let g = &mut groups[x];
+        g.1 = g.1.max(u0);
+        g.2 = g.2.min(u1);
+        g.3.extend(list);
+    }
+    for (_, u0, u1, mut list) in groups {
         list.sort_by(|x, y| x.0.0.cmp(&y.0.0).then(x.0.1.total_cmp(&y.0.1)));
         let shapes: Vec<Crossing> = list.iter().map(|x| x.2.clone()).collect();
         let order = lane_order(&shapes);
-        let (u0, u1) = (u0 as f64, u1 as f64);
         let n = list.len() as f64;
-        let gap = LANE_GAP.min((u1 - u0) / (n + 1.0));
+        // Spread evenly over the gap, up to `LANE_SPREAD` apart.
+        let gap = ((u1 - u0) / (n + 1.0)).min(LANE_SPREAD);
         for (k, &o) in order.iter().enumerate() {
             out[list[o].1] = (u0 + u1) / 2.0 + (k as f64 - (n - 1.0) / 2.0) * gap;
         }
     }
     out
+}
+
+/// A connector in a gap, as [`lanes`] orders them: (whether it goes up,
+/// where it starts), its index, and where it meets the cards.
+type GapLane = ((bool, f64), usize, Crossing);
+
+/// The widest distance between the lanes of a gap: in a wide gap, lanes
+/// spread out evenly up to it, so that they can be told apart and
+/// followed also when zoomed out, rather than bunch up in the middle.
+const LANE_SPREAD: f64 = 120.0;
+
+/// Whether two gaps (whether horizontal, from, to, their connectors) share
+/// their lanes: they run the same way and overlap by enough to hold all of
+/// their lanes, and some of their connectors run along the gaps within
+/// two lane gaps of each other.
+fn share_lanes(a: &(bool, f64, f64, Vec<GapLane>), b: &(bool, f64, f64, Vec<GapLane>)) -> bool {
+    let n = (a.3.len() + b.3.len()) as f64;
+    a.0 == b.0
+        && a.2.min(b.2) - a.1.max(b.1) >= (n + 1.0) * LANE_GAP
+        && a.3.iter().any(|x| {
+            let (lo, hi) = x.2.span();
+            b.3.iter().any(|y| {
+                let (l, h) = y.2.span();
+                lo < h + 2.0 * LANE_GAP && l < hi + 2.0 * LANE_GAP
+            })
+        })
 }
 
 /// Space kept between a connector's lane and a card it runs past.
@@ -1456,6 +1501,36 @@ mod tests {
         }
         // The lower connector enters the right card lower down.
         assert!(ends[0].1.1 < ends[1].1.1);
+    }
+
+    /// Two calls across one wide gap from cards of slightly different
+    /// widths, one starting about where the other ends: each was alone in
+    /// its gap and took its middle, so the two ran a few pixels apart down
+    /// the middle of the gap. They share the gap's lanes instead.
+    #[test]
+    fn connectors_from_different_edges_share_the_lanes_of_a_gap() {
+        let r = |x: f64, y: f64, w: f64, h: f64| Rect { x, y, w, h };
+        let a = (1, r(0.0, 0.0, 580.0, 400.0));
+        let b = (2, r(1400.0, 0.0, 580.0, 200.0));
+        let c = (3, r(0.0, 500.0, 570.0, 400.0));
+        let d = (4, r(1400.0, 300.0, 580.0, 300.0));
+        let call = |from: (u32, Rect), to: (u32, Rect), site: f64| Conn {
+            site_y: Some(site),
+            route: choose_route(from.1, to.1, Some(site)),
+            ..conn(from, to)
+        };
+        let conns = vec![call(a, b, 340.0), call(c, d, 800.0)];
+        let ends = ports(&conns);
+        let lanes = lanes(&conns, &ends);
+        assert!(
+            (lanes[0] - lanes[1]).abs() >= LANE_GAP,
+            "lanes {} and {}",
+            lanes[0],
+            lanes[1]
+        );
+        // The first one turns up before the second one turns right, so
+        // that its run across doesn't run along the other's.
+        assert!(lanes[0] < lanes[1]);
     }
 
     /// Frames that overlap without one being inside the other clash, and
