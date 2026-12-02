@@ -734,7 +734,7 @@ fn semver_summary(d: &Data) -> String {
     let level_in_rules = |l: Level| crates.values().any(|v| *v == l);
     let rules = if !versions.is_empty() {
         format!(
-            r#"<span title="Compared with the version on the base branch. If that one isn't released yet, the release may need less.">By Cargo's SemVer rules, {}</span>"#,
+            r#"<span class="ver-note" title="Compared with the version on the base branch. If that one isn't released yet, the release may need less.">By Cargo's SemVer rules, {}</span>"#,
             versions.join(" ")
         )
     } else if level_in_rules(Level::Breaking) {

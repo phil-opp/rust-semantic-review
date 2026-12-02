@@ -319,6 +319,11 @@ thread_local! {
     static TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether the last pointer was a finger.
+pub fn touch() -> bool {
+    TOUCH.get()
+}
+
 fn note_pointer(ev: &PointerEvent) {
     let touch = ev.pointer_type() == "touch";
     if touch && !TOUCH.replace(true) {

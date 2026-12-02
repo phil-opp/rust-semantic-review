@@ -385,7 +385,8 @@ a.ref:hover { text-decoration: underline; }
 .collapsed-note { color: var(--muted); font-size: 13px; padding: 6px 0; }
 .empty-state { color: var(--muted); padding: 20px 0; }
 /* Section explanations live in a popover instead of an intro paragraph
-   (see help.rs): on hover, on keyboard focus, and kept open by a tap or click. */
+   (see help.rs): on hover, on keyboard focus, and kept open by a tap or
+   click. On a touch screen, the popover also shows a tapped badge's title. */
 button.help { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: none; box-shadow: none; font: 600 10px var(--sans); line-height: 1; color: var(--muted); cursor: help; vertical-align: middle; }
 button.help:hover, button.help[aria-expanded="true"] { background: none; color: var(--text); border-color: var(--muted); }
 /* A finger needs a larger target than the 15px circle. */
@@ -393,7 +394,7 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #help-tip {
   position: fixed; z-index: 100; display: none; max-width: min(360px, calc(100vw - 16px));
   background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 8px;
-  padding: 8px 11px; font: 400 13px/1.45 var(--sans); color: var(--text);
+  padding: 8px 11px; font: 400 13px/1.45 var(--sans); color: var(--text); white-space: pre-line; overflow-wrap: anywhere;
 }
 #help-tip.open { display: block; }
 .h-note { font: 400 13px var(--sans); color: var(--muted); margin-left: 6px; }
