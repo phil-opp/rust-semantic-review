@@ -19,7 +19,10 @@
 //! impl, called by `format!`) is the exception: its graph joins the first
 //! graph that uses its type, after that graph's own functions, so that it
 //! is listed with the type rather than alone. That says only where the
-//! type is used, not that the graph calls the method.
+//! type is used, not that the graph calls the method. Likewise, an
+//! uncalled method of a changed trait joins the first graph that uses
+//! the trait or calls another of its methods, so that the overview can
+//! list it right after the trait.
 
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
@@ -65,9 +68,10 @@ pub struct Row {
     pub depth: usize,
     /// The unchanged item through which its caller in the graph calls it.
     pub via: Option<String>,
-    /// The type of the trait impl whose method this row is, for a row
-    /// that the graph lists because it uses that type, not because one of
-    /// its functions calls the method (see the module docs).
+    /// The type of the trait impl whose method this row is (or the trait
+    /// whose method it is), for a row that the graph lists because it
+    /// uses that type or trait, not because one of its functions calls
+    /// the method (see the module docs).
     pub impl_of: Option<String>,
 }
 
@@ -463,10 +467,16 @@ pub fn graphs(d: &Data) -> Graphs {
 
 /// The type of trait impl method `id` that no resolved call reaches,
 /// apart from tests: `fmt` of `impl Display for Token` gives `Token`.
+/// For such a method of a changed trait: the trait.
 fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
     let it = d.item(id)?;
-    it.info.trait_ref.as_ref()?;
-    let ty = d.item(it.info.self_ty.as_deref()?)?;
+    let ty = if it.info.kind == Kind::TraitMethod {
+        d.item(it.info.parent.as_deref()?)
+            .filter(|t| t.info.kind == Kind::Trait && changed(t))?
+    } else {
+        it.info.trait_ref.as_ref()?;
+        d.item(it.info.self_ty.as_deref()?)?
+    };
     let called = callers_of(d, id)
         .iter()
         .any(|c| d.item(c).is_some_and(|c| !is_test(c)));
@@ -475,7 +485,8 @@ fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
 
 /// Moves each graph whose roots are all uncalled trait impl methods (see
 /// the module docs) into the first other graph that uses the type of its
-/// first root.
+/// first root. For uncalled methods of a changed trait, that is the first
+/// graph that uses the trait or calls another of its methods.
 fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
     let impl_of: Vec<Option<String>> = graphs
         .iter()
@@ -495,9 +506,14 @@ fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
         let Some(ty) = &impl_of[i] else { continue };
         // Into a graph of other functions, not into one that is moved
         // itself.
-        let Some(to) =
-            (0..graphs.len()).find(|&j| impl_of[j].is_none() && graphs[j].types.contains(ty))
-        else {
+        let uses = |g: &Graph| {
+            g.types.contains(ty)
+                || g.rows.iter().any(|r| {
+                    d.item(&r.id)
+                        .is_some_and(|it| it.info.parent.as_ref() == Some(ty))
+                })
+        };
+        let Some(to) = (0..graphs.len()).find(|&j| impl_of[j].is_none() && uses(&graphs[j])) else {
             continue;
         };
         let from = std::mem::take(&mut graphs[i]);
@@ -506,7 +522,7 @@ fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
         let g = &mut graphs[to];
         for mut row in from.rows {
             if roots.contains(&row.id) {
-                row.impl_of = d.item(&row.id).and_then(|it| it.info.self_ty.clone());
+                row.impl_of = uncalled_impl_of(d, &row.id).map(str::to_string);
             }
             g.rows.push(row);
         }
