@@ -793,6 +793,15 @@ impl Data {
     }
 
     pub fn title_html(&self, it: &Item, with_module: bool) -> String {
+        let prefix = (with_module
+            && it.info.kind != Kind::Mod
+            && !self.item(&it.info.module).is_some_and(|m| self.is_root(m)))
+        .then(|| self.short_path(&it.info.module));
+        self.title_html_with(it, prefix)
+    }
+
+    /// [`Self::title_html`] with `prefix` dimmed before the name.
+    pub fn title_html_with(&self, it: &Item, prefix: Option<&str>) -> String {
         if let Some(e) = self.external(&it.info.id) {
             return format!(
                 r#"<span class="title-name"><span class="dim">{}::</span><span class="k-{}">{}</span></span>"#,
@@ -801,17 +810,9 @@ impl Data {
                 esc_name(&e.name)
             );
         }
-        let prefix = if with_module
-            && it.info.kind != Kind::Mod
-            && !self.item(&it.info.module).is_some_and(|m| self.is_root(m))
-        {
-            format!(
-                r#"<span class="dim">{}::</span>"#,
-                esc_name(self.short_path(&it.info.module))
-            )
-        } else {
-            String::new()
-        };
+        let prefix = prefix.map_or(String::new(), |p| {
+            format!(r#"<span class="dim">{}::</span>"#, esc_name(p))
+        });
         // The trait of a trait impl's item, dimmed after its name, with
         // the qualified path as the tooltip.
         let (name, tr, title) = match (self.impl_member_name(it), self.qualified_name(it)) {
