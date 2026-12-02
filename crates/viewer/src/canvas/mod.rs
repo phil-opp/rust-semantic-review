@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use web_sys::Element;
 
 mod card;
+mod detour;
 mod edges;
 mod events;
 mod layout;
@@ -491,8 +492,9 @@ pub fn render(app: &mut App) {
     let bar = format!(
         r#"<button id="cv-undo" title="Undo the last change to the cards (Ctrl+Z)"{undo}>{}Undo</button>{}{}
         <span class="sep"></span>
+        <button id="cv-arrange-calls" title="Lay cards out by calls: callers left of what they call">Arrange by calls</button>
         <button id="cv-arrange" title="Lay cards out inside their modules">Arrange by module</button>
-        <button id="cv-frames" class="{}" title="Draw module boundaries">Module frames</button>
+        <button id="cv-frames" class="{}" title="Draw module boundaries (lays the cards out by module if the frames would overlap)">Module frames</button>
         <span class="cv-zoom"><button id="cv-zoom-out" title="Zoom out (Ctrl+wheel, or pinch)" aria-label="Zoom out">−</button><button id="cv-zoom-reset" title="The zoom of the canvas. Click for 100%"></button><button id="cv-zoom-in" title="Zoom in (Ctrl+wheel, or pinch)" aria-label="Zoom in">+</button></span>
         <button id="cv-fit" title="Zoom out until every card is in view">Fit</button>
         <button id="cv-clear">Clear</button>"#,

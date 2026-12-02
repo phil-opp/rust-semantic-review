@@ -58,7 +58,7 @@ pub struct PageAnchor {
 pub enum OnCanvas {
     /// An item, added to the cards there are.
     Item(String),
-    /// Items in place of the cards there are, arranged by module: a call
+    /// Items in place of the cards there are, arranged by calls: a call
     /// graph.
     Items(Vec<String>),
     /// A module's internal call graph (see `canvas::show_module_graph`).

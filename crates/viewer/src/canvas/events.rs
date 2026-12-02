@@ -3,7 +3,7 @@
 use super::{
     Drag, RESIZE_MAX, RESIZE_MIN, apply_pan, card_el,
     edges::draw_edges,
-    layout::{arrange_by_module, fit_view},
+    layout::{arrange_by_calls, arrange_by_module, fit_view},
     open::{Related, close_tab, expand, members_as_tabs},
     place, render, set_privacy_view, visible, zoom,
 };
@@ -113,8 +113,19 @@ pub fn on_click(app: &mut App, el: &Element) -> bool {
             render(app);
             fit_view();
         }
+        Some("cv-arrange-calls") => {
+            arrange_by_calls(app);
+            render(app);
+            fit_view();
+        }
         Some("cv-frames") => {
             app.s.canvas.frames = !app.s.canvas.frames;
+            // Cards laid out by calls: their modules' frames would run
+            // across each other.
+            if app.s.canvas.frames && super::open::frames_clash_now(app) {
+                arrange_by_module(app);
+                fit_view();
+            }
             render(app);
         }
         Some("cv-fit") => fit_view(),
@@ -643,6 +654,11 @@ pub fn on_pointer_move(app: &mut App, ev: &PointerEvent) {
                 && let Some(el) = dom::target_element(ev)
             {
                 hover_spot(&el, x, y);
+                super::edges::hover_card(
+                    dom::closest(&el, "#cards .card")
+                        .and_then(|card| dom::data(&card, "gid"))
+                        .and_then(|g| g.parse().ok()),
+                );
             }
         }
     }

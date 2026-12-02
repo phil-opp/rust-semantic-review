@@ -471,6 +471,10 @@ a.ref:hover { text-decoration: underline; }
    one below. */
 .edge.over { stroke-width: 2.2; }
 .edge-gap { fill: none; stroke: var(--bg-alt); stroke-width: 7; }
+/* The connectors of the card under the mouse stand out, the others fade
+   (`hover_card` in canvas/edges.rs). */
+#edges.focus .conn:not(.hot) { opacity: .15; }
+#edges.focus .conn.hot .edge { stroke-width: 2.6; }
 .card {
   position: absolute; width: 580px; background: var(--bg); border: 1px solid var(--border);
   border-radius: 10px; box-shadow: var(--shadow); cursor: default;
@@ -495,6 +499,7 @@ a.ref:hover { text-decoration: underline; }
 #world.far .card-far .cf-name { font-weight: 700; }
 #world.far .card-far .cf-owner { color: var(--type); }
 #world.far .card-far .cf-trait { font-size: .85em; color: var(--muted); }
+#world.far .card-far .mod-tag { display: table; margin-top: .2em; font-size: .7em; }
 #world.far .card.cs-removed .card-far .cf-name { text-decoration: line-through; text-decoration-color: var(--removed); }
 /* Module frames' names too, at 12 pixels on screen, but no larger than
    fits above the frame's content (see `frame_boxes`): the name moves
@@ -562,6 +567,14 @@ a.ref:hover { text-decoration: underline; }
 .card-h .x { cursor: pointer; color: var(--muted); padding: 0 4px; font-size: 16px; line-height: 1; }
 .card-h .x:hover { color: var(--removed); }
 .card-loc { padding: 0 10px; font: 12px var(--mono); color: var(--muted); }
+/* A card's module, tinted in a hue of its own (`--mod-hue`, see
+   canvas/card.rs), so that one module's cards can be told apart without
+   frames around them. */
+.mod-tag {
+  border-radius: 4px; padding: 0 4px;
+  color: light-dark(hsl(var(--mod-hue) 55% 32%), hsl(var(--mod-hue) 70% 75%));
+  background: light-dark(hsl(var(--mod-hue) 70% 50% / .12), hsl(var(--mod-hue) 70% 60% / .18));
+}
 /* Card sections: definition and docs, body (source), members, footer. */
 .card-b { padding: 6px 10px 12px; display: flex; flex-direction: column; gap: 10px; }
 .card > .members { padding: 8px 10px 10px; border-top: 1px solid var(--border); }
