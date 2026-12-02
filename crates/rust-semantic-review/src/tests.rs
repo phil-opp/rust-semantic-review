@@ -861,6 +861,78 @@ fn semantic_calls() {
     );
 }
 
+/// A path call that only rust-analyzer resolves links to its function
+/// where the path starts: that is where the viewer looks up links, and
+/// where the canvas starts the call's connector. Here, a glob import from
+/// a crate outside the analyzed ones could bring any name, also one that
+/// would shadow the analyzed crate `other` (dora-rs/dora#4384 calls
+/// `dora_node_api::blocking_hook::with_hook` next to `use pyo3::prelude::*`).
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_path_calls_link_where_the_path_starts() {
+    let ext = write_crate(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"ext\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub mod prelude {}\n"),
+    ]);
+    let dir = write_crate(&[
+        (
+            "Cargo.toml",
+            &format!(
+                "[package]\nname = \"t\"\nversion = \"0.1.0\"\n\
+                 [dependencies]\next = {{ path = {:?} }}\n\
+                 other = {{ path = \"other\" }}\n\
+                 [workspace]\nmembers = [\"other\"]\n",
+                ext.path()
+            ),
+        ),
+        (
+            "other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.1.0\"\n",
+        ),
+        ("other/src/lib.rs", "pub fn f() {}\n"),
+        (
+            "src/lib.rs",
+            "use ext::prelude::*;\n\
+             \n\
+             pub fn g() {\n\
+             \x20   other::f();\n\
+             }\n",
+        ),
+    ]);
+    let root = dir.path();
+    let mut analysis = Analyzer::run(root, &crate::source::find_crates(root));
+    let link = |a: &crate::analyze::Analysis| {
+        a.items["t::g"]
+            .info
+            .source_refs
+            .get("4:4")
+            .and_then(|r| r.id.clone())
+    };
+    // The syntax alone doesn't know what `other` names here.
+    assert_eq!(link(&analysis), None);
+    crate::semantic::refine(
+        root,
+        root,
+        std::slice::from_ref(&root.to_path_buf()),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    let calls: Vec<_> = analysis.items["t::g"]
+        .info
+        .calls
+        .iter()
+        .map(|c| c.to.as_str())
+        .collect();
+    assert_eq!(calls, ["other::f"]);
+    assert_eq!(link(&analysis).as_deref(), Some("other::f"));
+}
+
 /// A test that imports the function it tests inside its body and calls it
 /// only inside `assert_eq!`: rust-analyzer resolves those call sites.
 #[cfg(feature = "semantic")]

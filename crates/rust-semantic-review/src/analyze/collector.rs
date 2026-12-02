@@ -412,8 +412,10 @@ impl VisitMut for Collector<'_> {
                         .and_then(|r| r.id.clone())
                         .filter(|id| self.an.kinds.get(id).is_some_and(|k| k.is_callable()));
                     let pos = p.path.segments.last().unwrap().ident.span().start().into();
+                    let path_start = p.path.segments.first().unwrap().ident.span().start().into();
                     CallSite {
                         pos,
+                        path_start: Some(path_start),
                         method: false,
                         in_macro: self.in_macro,
                         // Resolved outside the analyzed items (e.g. `Some(..)`)
@@ -475,6 +477,7 @@ impl VisitMut for Collector<'_> {
             in_macro: self.in_macro,
             known: false,
             target: None,
+            path_start: None,
         });
     }
 }
