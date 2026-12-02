@@ -311,6 +311,60 @@ fn calls_and_uses() {
     assert!(uses.contains(&"tinycalc::env::Env"));
 }
 
+/// Items named inside macro calls are uses, also when a format string
+/// captures them (`{API}`), but not a call's named arguments.
+#[test]
+fn uses_inside_macro_calls() {
+    let dir = write_crate(&[(
+        "src/lib.rs",
+        "const API: &str = \"https://example.com\";\n\
+         const STYLE: &str = \"\nbody { margin: 0; }\nmain { max-width: 40em; }\n\";\n\
+         const LIMIT: usize = 3;\n\
+         const t: &str = \"\";\n\
+         pub struct Page;\n\
+         impl Page { pub const N: u8 = 1; }\n\
+         pub const TABLE: [u32; 6] = [100000, 200000, 300000, 400000, 500000, 600000];\n\
+         fn helper() -> u8 { 1 }\n\
+         pub fn url(path: &str) -> String { format!(\"{API}{path}\") }\n\
+         pub fn page(title: &str) -> String {\n\
+             format!(\"<style>{STYLE}</style>{t:>w$}\", t = title, w = 2)\n\
+         }\n\
+         pub fn pages() -> Vec<Page> { vec![Page; LIMIT] }\n\
+         pub fn show() -> String { format!(\"{}\", helper()) }\n",
+    )]);
+    let out = analyze_dirs(dir.path(), dir.path());
+    let uses = |id: &str| -> Vec<String> {
+        out.items[id]
+            .info
+            .uses
+            .iter()
+            .map(|u| u.to.clone())
+            .collect()
+    };
+    assert_eq!(uses("t::url"), ["t::API"]);
+    // `t` is the named argument, not the constant.
+    assert_eq!(uses("t::page"), ["t::STYLE"]);
+    // `Page` is used in the signature and in the body.
+    assert_eq!(uses("t::pages"), ["t::LIMIT", "t::Page", "t::Page"]);
+    // A call inside a macro is left to type information: not a use.
+    assert!(uses("t::show").is_empty());
+    assert_eq!(out.items["t::show"].info.unresolved_calls, 1);
+    // Long values are elided as a comment that no value can look like,
+    // with the number of lines if there are several.
+    assert_eq!(
+        out.items["t::STYLE"].info.sig,
+        "const STYLE: &str = /* 4 lines */;"
+    );
+    assert_eq!(
+        out.items["t::TABLE"].info.sig,
+        "pub const TABLE: [u32; 6] = /* … */;"
+    );
+    assert_eq!(
+        out.items["t::Page::N"].info.sig,
+        "pub const N: u8 = /* … */;"
+    );
+}
+
 #[test]
 fn shadowing_and_name_spaces() {
     let dir = write_crate(&[(
@@ -1485,7 +1539,10 @@ fn statics_of_thread_local_and_lazy_static_are_items() {
     let n = &out.items["t::N"];
     assert_eq!(n.status, Status::Changed);
     assert_eq!(n.info.kind, Kind::Static);
-    assert_eq!(n.info.sig, "thread_local! { static N: Cell<u16> = _; }");
+    assert_eq!(
+        n.info.sig,
+        "thread_local! { static N: Cell<u16> = /* … */; }"
+    );
     assert_eq!(n.info.docs, "The count.");
     assert_eq!(out.items["t::M"].status, Status::Added);
     assert!(out.items["t::M"].info.public);

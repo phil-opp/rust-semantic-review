@@ -401,10 +401,37 @@ pub(super) fn fix_private_marker(s: &str) -> String {
         .to_string()
 }
 
-pub(super) fn shorten_expr(expr: &mut Expr) {
+/// Replaces a long value (or one with a block) with a placeholder, and
+/// returns the comment that [`fix_elided`] shows in its place: how many
+/// lines the value has (`/* 20 lines */`), or `/* … */`. A comment can't be
+/// mistaken for a value, as `"..."` could.
+pub(super) fn shorten_expr(expr: &mut Expr) -> Option<String> {
     let text = expr.to_token_stream().to_string();
-    if text.len() > 40 || text.contains('{') {
-        *expr = parse_quote!(_);
+    if text.len() <= 40 && !text.contains('{') {
+        return None;
+    }
+    let marker = elided_marker(expr);
+    *expr = parse_quote!(__elided__);
+    Some(marker)
+}
+
+/// The comment that stands for the elided value `expr`.
+pub(super) fn elided_marker(expr: &Expr) -> String {
+    use syn::spanned::Spanned;
+    let span = expr.span();
+    let lines = span.end().line.saturating_sub(span.start().line) + 1;
+    if lines > 1 {
+        format!("/* {lines} lines */")
+    } else {
+        "/* … */".to_string()
+    }
+}
+
+/// Shows the placeholder of [`shorten_expr`] as its comment.
+pub(super) fn fix_elided(s: &str, marker: Option<&str>) -> String {
+    match marker {
+        Some(m) => s.replace("__elided__", m),
+        None => s.to_string(),
     }
 }
 

@@ -4,10 +4,10 @@ use super::{
     Analyzer, ItemData, Node, Pending, Rendered,
     collector::Collector,
     syntax::{
-        extract_docs, fix_private_marker, hide_private_fields, intra_doc_links, is_doc_hidden,
-        is_ident, is_test_fn, node_bindings, node_generics, norm_block, norm_expr, shorten_expr,
-        shown_attrs, sig_link_offsets, strip_body, strip_field_docs, unparse, unparse_type,
-        vis_prefix, wrap_fn_sig, wrap_trait_methods,
+        elided_marker, extract_docs, fix_elided, fix_private_marker, hide_private_fields,
+        intra_doc_links, is_doc_hidden, is_ident, is_test_fn, node_bindings, node_generics,
+        norm_block, norm_expr, shorten_expr, shown_attrs, sig_link_offsets, strip_body,
+        strip_field_docs, unparse, unparse_type, vis_prefix, wrap_fn_sig, wrap_trait_methods,
     },
 };
 use crate::decl_macros::DeclMacro;
@@ -178,12 +178,12 @@ impl Analyzer {
                             sig_col.visit_type_mut(&mut c.ty);
                             body_col.visit_expr_mut(&mut c.expr);
                             let body = norm_expr(&c.expr);
-                            shorten_expr(&mut c.expr);
+                            let marker = shorten_expr(&mut c.expr);
                             let vis = c.vis.clone();
                             (
                                 attrs,
                                 vis,
-                                unparse(Item::Const(c)).trim().to_string(),
+                                fix_elided(unparse(Item::Const(c)).trim(), marker.as_deref()),
                                 body,
                                 Some(span),
                             )
@@ -194,9 +194,10 @@ impl Analyzer {
                             sig_col.visit_type_mut(&mut s.ty);
                             body_col.visit_expr_mut(&mut s.expr);
                             let body = norm_expr(&s.expr);
-                            shorten_expr(&mut s.expr);
+                            let marker = shorten_expr(&mut s.expr);
                             let vis = s.vis.clone();
-                            let mut sig = unparse(Item::Static(s)).trim().to_string();
+                            let mut sig =
+                                fix_elided(unparse(Item::Static(s)).trim(), marker.as_deref());
                             if let Some(mac) = self.macro_statics.get(&p.id) {
                                 sig = decl_macro_sig(*mac, &sig);
                             }
@@ -288,11 +289,11 @@ impl Analyzer {
                     let mut expr = c.expr.clone();
                     body_col.visit_expr_mut(&mut expr);
                     let (vis, ident) = (&c.vis, &c.ident);
-                    let text = unparse(parse_quote!(#vis const #ident: #ty = _;));
+                    let text = unparse(parse_quote!(#vis const #ident: #ty = __elided__;));
                     (
                         c.attrs.clone(),
                         c.vis.clone(),
-                        text.trim().to_string(),
+                        fix_elided(text.trim(), Some(&elided_marker(&c.expr))),
                         norm_expr(&expr),
                         Some(span),
                     )
