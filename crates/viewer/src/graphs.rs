@@ -19,7 +19,10 @@
 //! impl, called by `format!`) is the exception: its graph joins the first
 //! graph that uses its type, after that graph's own functions, so that it
 //! is listed with the type rather than alone. That says only where the
-//! type is used, not that the graph calls the method.
+//! type is used, not that the graph calls the method. Likewise, an
+//! uncalled method of a changed trait joins the first graph that uses
+//! the trait or calls another of its methods, so that the overview can
+//! list it right after the trait.
 
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
@@ -65,9 +68,10 @@ pub struct Row {
     pub depth: usize,
     /// The unchanged item through which its caller in the graph calls it.
     pub via: Option<String>,
-    /// The type of the trait impl whose method this row is, for a row
-    /// that the graph lists because it uses that type, not because one of
-    /// its functions calls the method (see the module docs).
+    /// The type of the trait impl whose method this row is (or the trait
+    /// whose method it is), for a row that the graph lists because it
+    /// uses that type or trait, not because one of its functions calls
+    /// the method (see the module docs).
     pub impl_of: Option<String>,
 }
 
@@ -463,10 +467,16 @@ pub fn graphs(d: &Data) -> Graphs {
 
 /// The type of trait impl method `id` that no resolved call reaches,
 /// apart from tests: `fmt` of `impl Display for Token` gives `Token`.
+/// For such a method of a changed trait: the trait.
 fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
     let it = d.item(id)?;
-    it.info.trait_ref.as_ref()?;
-    let ty = d.item(it.info.self_ty.as_deref()?)?;
+    let ty = if it.info.kind == Kind::TraitMethod {
+        d.item(it.info.parent.as_deref()?)
+            .filter(|t| t.info.kind == Kind::Trait && changed(t))?
+    } else {
+        it.info.trait_ref.as_ref()?;
+        d.item(it.info.self_ty.as_deref()?)?
+    };
     let called = callers_of(d, id)
         .iter()
         .any(|c| d.item(c).is_some_and(|c| !is_test(c)));
@@ -475,7 +485,8 @@ fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
 
 /// Moves each graph whose roots are all uncalled trait impl methods (see
 /// the module docs) into the first other graph that uses the type of its
-/// first root.
+/// first root. For uncalled methods of a changed trait, that is the first
+/// graph that uses the trait or calls another of its methods.
 fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
     let impl_of: Vec<Option<String>> = graphs
         .iter()
@@ -495,9 +506,14 @@ fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
         let Some(ty) = &impl_of[i] else { continue };
         // Into a graph of other functions, not into one that is moved
         // itself.
-        let Some(to) =
-            (0..graphs.len()).find(|&j| impl_of[j].is_none() && graphs[j].types.contains(ty))
-        else {
+        let uses = |g: &Graph| {
+            g.types.contains(ty)
+                || g.rows.iter().any(|r| {
+                    d.item(&r.id)
+                        .is_some_and(|it| it.info.parent.as_ref() == Some(ty))
+                })
+        };
+        let Some(to) = (0..graphs.len()).find(|&j| impl_of[j].is_none() && uses(&graphs[j])) else {
             continue;
         };
         let from = std::mem::take(&mut graphs[i]);
@@ -506,7 +522,7 @@ fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
         let g = &mut graphs[to];
         for mut row in from.rows {
             if roots.contains(&row.id) {
-                row.impl_of = d.item(&row.id).and_then(|it| it.info.self_ty.clone());
+                row.impl_of = uncalled_impl_of(d, &row.id).map(str::to_string);
             }
             g.rows.push(row);
         }
@@ -811,7 +827,7 @@ pub fn module_heading_html(d: &Data, m: &str, grouped: bool) -> String {
             esc_name(rest),
             crate_html(d, k)
         ),
-        _ if grouped => format!("<code>{}</code>", esc_name(m)),
+        _ if grouped => crate_path_html(d, m),
         _ => format!("<code>{}</code>", esc_name(d.short_path(m))),
     }
 }
@@ -846,17 +862,38 @@ fn tests_by_module_html(d: &Data, ids: &[String], grouped: bool) -> String {
         .collect()
 }
 
-/// Module `m`'s path with its crate: "`core::parser`", or with the
-/// target of a crate that isn't a library, "binary `tool::cli`".
+/// Module `m`'s path with its crate, as code names it: "`core::parser`".
+/// A tag follows for a target that isn't a library, with its kind, and
+/// for a crate whose name says something else than its package (beyond
+/// `-` for `_`), with the package, as the overview's boxes name it:
+/// "`tool::cli` bin", "`dora` dora-node-api-python" (dora's Python node
+/// API), "`render` bin · shapes-core", "`e2e::helpers` test · core".
 fn crate_path_html(d: &Data, m: &str) -> String {
     let k = crate_of(m);
-    if !k.contains(':') {
-        return format!("<code>{}</code>", esc_name(m));
-    }
-    let (kind, name) = d.target_kind_and_name(k);
+    let t = d.target(k);
+    let name = if t.kind == "lib" {
+        k.to_string()
+    } else {
+        t.name.replace('-', "_")
+    };
+    let kind = match t.kind.as_str() {
+        "lib" => None,
+        "build" => Some("build script"),
+        kind => Some(kind),
+    };
+    let package =
+        (t.name.replace('-', "_") != t.package.replace('-', "_")).then(|| esc_name(&t.package));
+    let tag = match (kind, package) {
+        (None, None) => String::new(),
+        (Some(kind), None) => format!(r#" <span class="cg-tag">{}</span>"#, esc(kind)),
+        (None, Some(p)) => format!(r#" <span class="cg-tag" title="Its package">{p}</span>"#),
+        (Some(kind), Some(p)) => format!(
+            r#" <span class="cg-tag" title="Its kind of target and its package">{} · {p}</span>"#,
+            esc(kind)
+        ),
+    };
     format!(
-        r#"<span class="dim">{}</span> <code>{}{}</code>"#,
-        esc(kind),
+        "<code>{}{}</code>{tag}",
         esc_name(&name),
         esc_name(&m[k.len()..])
     )
@@ -1410,17 +1447,18 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             tests_by_module_html(d, &gs.tests, gs.by_crate)
         )
     };
+    // The tests last, after the changes to the code they test.
     let extras = shared_html(d, gs)
-        + &tests
         + &extra(
             "Other changed types and constants",
             &gs.other,
             "used by no graph",
         )
-        + &extra("Removed", &gs.removed, "");
+        + &extra("Removed", &gs.removed, "")
+        + &tests;
     format!(
         r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
-        crate::pages::help_html(if gs.by_crate {
+        crate::help::html(if gs.by_crate {
             "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
         } else {
             "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
@@ -1882,8 +1920,8 @@ mod tests {
         };
         assert_eq!(text("core::parser", Some("core")), "in parser");
         assert_eq!(text("core", Some("core")), "");
-        assert_eq!(text("bin:tool", Some("core")), "in binary tool");
-        assert_eq!(text("bin:tool::cli", Some("core")), "in binary tool::cli");
+        assert_eq!(text("bin:tool", Some("core")), "in tool bin");
+        assert_eq!(text("bin:tool::cli", Some("core")), "in tool::cli bin");
         assert_eq!(text("core::parser", Some("bin:tool")), "in core::parser");
         // Not grouped: as before.
         assert_eq!(text("core", None), "");
@@ -2018,5 +2056,47 @@ mod tests {
         // Outside a graph, only another crate is named.
         assert_eq!(text("c::p::near_fn", Some("c"), None), "");
         assert_eq!(text("other::x::far_fn", Some("c"), None), "in other::x");
+    }
+
+    #[test]
+    fn crate_paths_are_tagged_with_their_kind_and_a_package_named_otherwise() {
+        let mut d = data(Vec::new());
+        let target = |package: &str, kind: &str, name: &str| model::CrateTarget {
+            package: package.into(),
+            kind: kind.into(),
+            name: name.into(),
+            manifest: format!("{package}/Cargo.toml"),
+        };
+        d.out.meta.targets = [
+            ("py", target("node-api-python", "lib", "py")),
+            ("bin:tool", target("tool", "bin", "tool")),
+            ("lib_name", target("lib-name", "lib", "lib_name")),
+            ("bin:cli", target("cli-pkg", "bin", "cli")),
+            ("test:e2e", target("core", "test", "e2e")),
+        ]
+        .into_iter()
+        .map(|(k, t)| (k.to_string(), t))
+        .collect();
+        let text = |m: &str| {
+            let mut out = String::new();
+            let mut in_tag = false;
+            for ch in crate_path_html(&d, m).chars() {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' => in_tag = false,
+                    _ if !in_tag => out.push(ch),
+                    _ => {}
+                }
+            }
+            out
+        };
+        assert_eq!(text("py::sample"), "py::sample node-api-python");
+        assert_eq!(text("py"), "py node-api-python");
+        assert_eq!(text("bin:tool::cmd"), "tool::cmd bin");
+        assert_eq!(text("bin:cli"), "cli bin · cli-pkg");
+        assert_eq!(text("test:e2e::helpers"), "e2e::helpers test · core");
+        assert_eq!(text("lib_name"), "lib_name");
+        // Without the target, as a lone crate: by its id.
+        assert_eq!(text("c::p"), "c::p");
     }
 }

@@ -186,7 +186,7 @@ pub fn overview_html(d: &Data) -> String {
     format!(
         r#"<section class="unsafe-box{}"><h2><span class="unsafe-sign">⚠</span> Unsafe code <span class="h-note">{summary}</span> {}</h2>{}</section>"#,
         if adding == 0 { " gone" } else { "" },
-        crate::pages::help_html(
+        crate::help::html(
             "Items and code that add, change or remove unsafe blocks, functions, impls, traits, extern blocks or unsafe attributes (#[no_mangle], #[unsafe(…)]). The compiler doesn't check this code's safety rules: check each one by hand. Safe code that unsafe code relies on can break it too, which this list doesn't show."
         ),
         rows.join("")

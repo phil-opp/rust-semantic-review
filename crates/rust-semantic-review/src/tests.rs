@@ -1416,18 +1416,18 @@ fn test_only_code_is_items() {
 fn changes_outside_items_are_counted() {
     let base = write_crate(&[(
         "src/lib.rs",
-        "use std::cell::Cell;\n\nthread_local! { static N: Cell<u8> = Cell::new(0); }\n\nextern \"C\" {\n    fn abs(x: i32) -> i32;\n}\n\npub fn f() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 1); }\n}\n",
+        "use std::cell::Cell;\n\nregister! { Cell<u8> }\n\nextern \"C\" {\n    fn abs(x: i32) -> i32;\n}\n\npub fn f() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 1); }\n}\n",
     )]);
     let head = write_crate(&[(
         "src/lib.rs",
-        "use std::cell::Cell;\n\nthread_local! { static N: Cell<u16> = Cell::new(0); }\n\nextern \"C\" {\n    fn abs(x: i64) -> i64;\n}\n\npub fn f() -> u8 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 2); }\n}\n",
+        "use std::cell::Cell;\n\nregister! { Cell<u16> }\n\nextern \"C\" {\n    fn abs(x: i64) -> i64;\n}\n\npub fn f() -> u8 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 2); }\n}\n",
     )]);
     let checkout =
         crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
     let out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
     let lib = out.files.iter().find(|f| f.path == "src/lib.rs").unwrap();
     assert!(lib.analyzed);
-    // `thread_local!` and the extern block are parts of their own; no
+    // The macro call and the extern block are parts of their own; no
     // other line changed. The changes in `f` and in the test are inside
     // items.
     assert_eq!(lib.outside_items, 0, "{:#?}", lib.hunks);
@@ -1438,7 +1438,7 @@ fn changes_outside_items_are_counted() {
         .collect();
     assert_eq!(
         parts,
-        [("thread_local!", "macro call"), ("extern \"C\"", "extern"),]
+        [("register!", "macro call"), ("extern \"C\"", "extern"),]
     );
     assert!(out.items["t::tests::t"].info.test_only);
     // Imports spread over several lines and attributes of module
@@ -1467,6 +1467,49 @@ fn changes_outside_items_are_counted() {
     for f in out.files.iter().filter(|f| f.analyzed) {
         assert_eq!(f.outside_items, 0, "{}: {:#?}", f.path, f.hunks);
     }
+}
+
+#[test]
+fn statics_of_thread_local_and_lazy_static_are_items() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "use std::cell::Cell;\n\nthread_local! {\n    static N: Cell<u8> = const { Cell::new(0) };\n}\n\npub fn get() -> u8 {\n    N.get()\n}\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "use std::cell::Cell;\n\nthread_local! {\n    /// The count.\n    static N: Cell<u16> = const { Cell::new(0) };\n    pub static M: u8 = 1\n}\n\nlazy_static::lazy_static! {\n    static ref NAMES: Vec<&'static str> = vec![\"a\"];\n}\n\npub fn get() -> u16 {\n    N.get() + NAMES.len() as u16\n}\n",
+    )]);
+    let checkout =
+        crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+    let out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+    let n = &out.items["t::N"];
+    assert_eq!(n.status, Status::Changed);
+    assert_eq!(n.info.kind, Kind::Static);
+    assert_eq!(n.info.sig, "thread_local! { static N: Cell<u16> = _; }");
+    assert_eq!(n.info.docs, "The count.");
+    assert_eq!(out.items["t::M"].status, Status::Added);
+    assert!(out.items["t::M"].info.public);
+    let names = &out.items["t::NAMES"];
+    assert_eq!(names.status, Status::Added);
+    assert_eq!(
+        names.info.sig,
+        "lazy_static! { static ref NAMES: Vec<&'static str> = vec![\"a\"]; }"
+    );
+    // Reading them is a use, which links them into `get`'s call graph.
+    let uses: Vec<&str> = out.items["t::get"]
+        .info
+        .uses
+        .iter()
+        .map(|u| u.to.as_str())
+        .collect();
+    assert!(
+        uses.contains(&"t::N") && uses.contains(&"t::NAMES"),
+        "{uses:?}"
+    );
+    // Nothing is left outside the items: no macro call box, no lines.
+    let lib = out.files.iter().find(|f| f.path == "src/lib.rs").unwrap();
+    assert_eq!(lib.outside_items, 0, "{:#?}", lib.hunks);
+    assert!(lib.parts.is_empty(), "{:#?}", lib.parts);
 }
 
 #[test]

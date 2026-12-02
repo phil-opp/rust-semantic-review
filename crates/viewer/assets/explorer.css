@@ -280,6 +280,11 @@ details.src.src-chg > summary b { color: var(--changed); }
 .mark > .docs .dblk > :first-child { margin-top: 0; }
 .mark > .docs .dblk > :last-child { margin-bottom: 0; }
 .export { font-size: 13px; }
+/* A trait's implementations, under its docs. */
+.impls { font-size: 13px; margin: 6px 0; }
+.impls .impl-for { white-space: nowrap; }
+.impls-more > summary { cursor: pointer; color: var(--muted); }
+.impls-more > .impls-list { margin: 4px 0 0 14px; }
 .ext-note { font-size: 12.5px; color: var(--muted); margin: 6px 0; }
 .kw { color: var(--kw); }
 .str { color: var(--str); }
@@ -379,8 +384,19 @@ a.ref:hover { text-decoration: underline; }
 .irow.removed .sigbox .sig { text-decoration: line-through; text-decoration-color: var(--removed); }
 .collapsed-note { color: var(--muted); font-size: 13px; padding: 6px 0; }
 .empty-state { color: var(--muted); padding: 20px 0; }
-/* Section explanations live in a hover tooltip instead of an intro paragraph. */
-.help { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border: 1px solid var(--border); border-radius: 50%; font: 600 10px var(--sans); color: var(--muted); cursor: help; vertical-align: middle; }
+/* Section explanations live in a popover instead of an intro paragraph
+   (see help.rs): on hover, on keyboard focus, and kept open by a tap or
+   click. On a touch screen, the popover also shows a tapped badge's title. */
+button.help { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: none; box-shadow: none; font: 600 10px var(--sans); line-height: 1; color: var(--muted); cursor: help; vertical-align: middle; }
+button.help:hover, button.help[aria-expanded="true"] { background: none; color: var(--text); border-color: var(--muted); }
+/* A finger needs a larger target than the 15px circle. */
+@media (hover: none) and (pointer: coarse) { button.help::after { content: ""; position: absolute; inset: -12px; } }
+#help-tip {
+  position: fixed; z-index: 100; display: none; max-width: min(360px, calc(100vw - 16px));
+  background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 8px;
+  padding: 8px 11px; font: 400 13px/1.45 var(--sans); color: var(--text); white-space: pre-line; overflow-wrap: anywhere;
+}
+#help-tip.open { display: block; }
 .h-note { font: 400 13px var(--sans); color: var(--muted); margin-left: 6px; }
 .page h3.files-group { font: 600 14px var(--sans); margin: 18px 0 6px; color: var(--muted); }
 .crumbs { font-family: var(--mono); font-size: 14px; margin-bottom: 8px; }
@@ -819,6 +835,10 @@ details.private-def .sigbox { margin-top: 4px; }
 .impl-line { display: flex; align-items: center; gap: 8px; margin: 10px 0 0 18px; font-size: 13px; }
 .impl-line code { background: none; font-size: var(--code-size); }
 .impl-line .grow { flex: 1; }
+/* An impl that heads a card (its methods follow inside): its header is the
+   card's title, like a type's name on its card. */
+.ientry > .impl-line:first-child, .whole > .impl-line:first-child { margin: 0 0 8px; }
+.ientry > .impl-line:first-child > code, .whole > .impl-line:first-child > code { font-size: 15px; font-weight: 600; }
 .impl-line.removed code { text-decoration: line-through; text-decoration-color: var(--removed); }
 
 /* Structure view: segmented mode switch. */
@@ -1434,6 +1454,9 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-facts .cgi-mod code { color: var(--muted); }
 /* "↳ called by f" on top of a function's card. */
 .cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
+/* Above a member row inside a group: its caller, or "in trait …". */
+.irow + .cg-caller, .impl-line + .cg-caller { margin-top: 10px; }
+.irow > .cg-caller { margin: 0 0 6px; }
 /* Reached from the same public items as the graph's band says. */
 .ientry.reach-above > .irow:not(.member) .impact { display: none; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }

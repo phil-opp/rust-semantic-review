@@ -66,7 +66,7 @@ pub fn place(d: &Data) -> Placement {
         d.out
             .files
             .iter()
-            .any(|f| f.path == path && (!f.analyzed || f.outside_items > 0 || !f.parts.is_empty()))
+            .any(|f| f.path == path && crate::review::is_unit_file(f))
     };
     for (i, t) in pr.threads.iter().enumerate() {
         let item = t.line.and_then(|line| {
@@ -338,7 +338,7 @@ pub fn overview_html(d: &Data) -> String {
     };
     format!(
         r#"<h2>Review threads {} <span class="h-note">{}</span></h2><div class="rt-overview">{placed}{rest}</div>"#,
-        crate::pages::help_html(
+        crate::help::html(
             "The pull request's review threads on GitHub when this page was built. Each is also shown under its line, in the item's source."
         ),
         count_label(&refs)

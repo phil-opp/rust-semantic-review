@@ -305,16 +305,79 @@ fn manifest_lines(e: &ManifestChange) -> Vec<ManifestKeyChange> {
     }
 }
 
-fn manifest_html(entries: &[ManifestChange]) -> String {
-    let mut by_section: BTreeMap<&str, Vec<&ManifestChange>> = BTreeMap::new();
-    for e in entries {
-        by_section.entry(&e.section).or_default().push(e);
+/// Where a section goes in a `Cargo.toml`, in the order manifests are
+/// usually written in: the workspace first, as in workspace roots that
+/// are also a package, then `[package]`, the targets, the dependency
+/// sections together (each target's after the plain ones), features and
+/// lints, the sources replaced for the whole build, and the profiles.
+/// Arrays of tables such as `[[bin]]` have their section in brackets
+/// (`[bin]`).
+fn section_rank(section: &str) -> (u8, &str, u8) {
+    let deps = |s: &str| match s {
+        "dependencies" => Some(0),
+        "dev-dependencies" => Some(1),
+        "build-dependencies" => Some(2),
+        _ => None,
+    };
+    if let Some(k) = deps(section) {
+        return (12, "", k);
     }
+    if let Some(rest) = section.strip_prefix("target.")
+        && let Some((cfg, kind)) = rest.rsplit_once('.')
+        && let Some(k) = deps(kind)
+    {
+        return (13, cfg, k);
+    }
+    let group = match section {
+        "" => 0,
+        "workspace" => 1,
+        "workspace.package" => 2,
+        "workspace.dependencies" => 3,
+        s if s.starts_with("workspace.lints") => 4,
+        s if s.starts_with("workspace.") => 5,
+        "package" => 6,
+        "lib" => 7,
+        "[bin]" => 8,
+        "[example]" => 9,
+        "[test]" => 10,
+        "[bench]" => 11,
+        "features" => 14,
+        s if s == "lints" || s.starts_with("lints.") => 15,
+        "badges" => 16,
+        s if s.starts_with("patch.") => 17,
+        "replace" => 18,
+        s if s.starts_with("profile.") => 19,
+        _ => 20,
+    };
+    (group, section, 0)
+}
+
+/// Where a key goes in `[package]`: `name` and `version` first, as the
+/// Rust style guide asks, then the others alphabetically.
+fn package_key_rank(key: &str) -> (u8, &str) {
+    match key {
+        "name" => (0, ""),
+        "version" => (1, ""),
+        k => (2, k),
+    }
+}
+
+fn manifest_html(entries: &[ManifestChange]) -> String {
+    let mut sorted: Vec<&ManifestChange> = entries.iter().collect();
+    // Stable: other entries keep their order, by name.
+    sorted.sort_by(|a, b| {
+        section_rank(&a.section)
+            .cmp(&section_rank(&b.section))
+            .then_with(|| match a.section.as_str() {
+                "package" => package_key_rank(&a.name).cmp(&package_key_rank(&b.name)),
+                _ => std::cmp::Ordering::Equal,
+            })
+    });
     let mut html = String::from(r#"<table class="manifest">"#);
-    for (section, list) in by_section {
+    for list in sorted.chunk_by(|a, b| a.section == b.section) {
         html.push_str(&format!(
             r#"<tr><th colspan="3" class="mf-sec">[{}]</th></tr>"#,
-            esc(section)
+            esc(&list[0].section)
         ));
         for e in list {
             let (class, what) = match (&e.old, &e.new) {
@@ -1635,7 +1698,7 @@ pub fn manifests_html(d: &Data) -> String {
         .collect();
     format!(
         r#"<h2>Dependencies and package settings {}</h2>{cards}"#,
-        crate::pages::help_html("Changes in Cargo.toml and lock files.")
+        crate::help::html("Changes in Cargo.toml and lock files.")
     )
 }
 
@@ -1708,7 +1771,7 @@ pub fn other_files_html(d: &Data) -> String {
         .out
         .files
         .iter()
-        .filter(|f| !f.analyzed || f.outside_items > 0 || !f.parts.is_empty())
+        .filter(|f| crate::review::is_unit_file(f))
         .filter(|f| crate::commit_filter::file_in(&f.path))
         .collect();
     let (new, others): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
@@ -1721,7 +1784,7 @@ pub fn other_files_html(d: &Data) -> String {
     }
     let mut html = format!(
         r#"<h2>Changed files {}</h2>"#,
-        crate::pages::help_html(
+        crate::help::html(
             "Each changed file, by language, except Rust code that the sections above show as items."
         )
     );
@@ -1933,6 +1996,61 @@ mod tests {
         assert!(html.contains("<code>b</code>"));
         assert!(html.contains("version = </span>&quot;=1.2.0&quot;"));
         assert!(!html.contains("path ="));
+    }
+
+    #[test]
+    fn manifest_sections_are_in_the_usual_order() {
+        let entry = |section: &str, name: &str| ManifestChange {
+            section: section.into(),
+            name: name.into(),
+            new: Some("\"1\"".into()),
+            ..Default::default()
+        };
+        let html = manifest_html(&[
+            entry("build-dependencies", "cc"),
+            entry("dependencies", "log"),
+            entry("dev-dependencies", "proptest"),
+            entry("features", "std"),
+            entry("package", "edition"),
+            entry("package", "name"),
+            entry("package", "rust-version"),
+            entry("package", "version"),
+            entry("patch.crates-io", "log"),
+            entry("target.'cfg(unix)'.dependencies", "libc"),
+            entry("target.'cfg(windows)'.dependencies", "windows-sys"),
+            entry("target.'cfg(windows)'.build-dependencies", "winres"),
+            entry("workspace", "members"),
+            entry("workspace.dependencies", "log"),
+        ]);
+        let sections: Vec<&str> = html
+            .split("class=\"mf-sec\">[")
+            .skip(1)
+            .map(|s| s.split_once("]</th>").unwrap().0)
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                "workspace",
+                "workspace.dependencies",
+                "package",
+                "dependencies",
+                "dev-dependencies",
+                "build-dependencies",
+                "target.'cfg(unix)'.dependencies",
+                "target.'cfg(windows)'.dependencies",
+                "target.'cfg(windows)'.build-dependencies",
+                "features",
+                "patch.crates-io",
+            ]
+        );
+        let package = html.split("[package]").nth(1).unwrap();
+        let package = package.split("[dependencies]").next().unwrap();
+        let keys: Vec<&str> = package
+            .split("<td class=\"mf-name\" rowspan=\"1\"><code>")
+            .skip(1)
+            .map(|s| s.split_once("</code>").unwrap().0)
+            .collect();
+        assert_eq!(keys, ["name", "version", "edition", "rust-version"]);
     }
 
     #[test]

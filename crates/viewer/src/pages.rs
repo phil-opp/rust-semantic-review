@@ -13,15 +13,6 @@ fn modules_shown(app: &App) -> bool {
     app.d.rust_changed() || (app.s.view == crate::View::Module && !app.d.roots().is_empty())
 }
 
-/// A small "?" that explains a section on hover, so the explanation isn't
-/// read again on every page.
-pub fn help_html(text: &str) -> String {
-    format!(
-        r#"<span class="help" title="{0}" aria-label="{0}">?</span>"#,
-        esc(text)
-    )
-}
-
 /// Whether the sidebar shows: it lists the changed modules and files.
 pub fn sidebar_shown(app: &App) -> bool {
     modules_shown(app) || !app.d.out.files.is_empty()
@@ -294,7 +285,9 @@ pub fn render_sidebar(app: &App) {
 /// module, since the list isn't by module.
 /// Without the module (`with_module` false) when the section around it
 /// names it.
-pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool) -> String {
+/// `lead`: lines inside the row's card, above its heading, such as the
+/// caller of a member that is listed after its trait.
+pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool, lead: &str) -> String {
     item_row_in(
         d,
         it,
@@ -304,6 +297,7 @@ pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool) -> Str
         true,
         true,
         with_module,
+        lead,
     )
 }
 
@@ -318,7 +312,7 @@ fn item_row(
     // already does.
     badge: bool,
 ) -> String {
-    item_row_in(d, it, scope, context, member, badge, false, false)
+    item_row_in(d, it, scope, context, member, badge, false, false, "")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -334,6 +328,8 @@ fn item_row_in(
     overview: bool,
     // With the item's module in its title.
     with_module: bool,
+    // Above the heading, inside the row.
+    lead: &str,
 ) -> String {
     let title = d.title_html(it, with_module);
     let body = if overview && !crate::listing::was_filled(&it.info.id) {
@@ -345,7 +341,7 @@ fn item_row_in(
         row_body(d, it, scope)
     };
     format!(
-        r#"<div class="irow {} {} {} {}" data-id="{}">
+        r#"<div class="irow {} {} {} {}" data-id="{}">{lead}
         <div class="ihead"><span class="kind">{}</span>{} {} {} {}{}</div>
         <div class="iacts">{}{}<a class="btn" data-open="{}"{} title="Open on the canvas">Open ▸</a></div>
         {body}</div>"#,
@@ -452,8 +448,95 @@ pub fn row_body(d: &Data, it: &Item, scope: &str) -> String {
         crate::unsafety::lines_html(&it.unsafe_code),
         d.api_reasons_html(it),
         crate::impact::line_html(d, it),
-        d.item_body_html(it, scope, false, row_source(d, it))
+        d.item_body_html(
+            it,
+            scope,
+            false,
+            row_source(d, it).into_iter().chain(implementers_seg(d, it))
+        )
     )
+}
+
+/// A trait's implementations in the analyzed crates, like rust-analyzer
+/// lists them: the added, changed and removed ones by the type they are
+/// for, each linked to its impl, and the unchanged ones folded.
+fn implementers_seg(d: &Data, it: &Item) -> Option<crate::code::Seg> {
+    if it.info.kind != Kind::Trait {
+        return None;
+    }
+    let mut impls: Vec<(String, &Item)> = d
+        .members(it)
+        .into_iter()
+        .filter(|m| {
+            m.info.kind == Kind::Impl
+                && m.info.trait_ref.as_ref().and_then(|r| r.id.as_deref()) == Some(&it.info.id)
+        })
+        .map(|m| {
+            let ty = crate::data::impl_parts(&m.info.sig)
+                .1
+                .unwrap_or_else(|| m.info.name.clone());
+            (ty, m)
+        })
+        .collect();
+    if impls.is_empty() {
+        return None;
+    }
+    impls.sort_by(|a, b| a.0.cmp(&b.0));
+    let link = |(ty, m): &(String, &Item)| {
+        let badge = match m.status {
+            Status::Added => r#" <span class="st st-added badge">new</span>"#,
+            Status::Removed => r#" <span class="st st-removed badge">removed</span>"#,
+            _ if changed(m) || d.members(m).into_iter().any(changed) => {
+                r#" <span class="st st-changed badge">changed</span>"#
+            }
+            _ => "",
+        };
+        format!(
+            r#"<span class="impl-for"><a class="ref" data-id="{}" data-kind="impl"{} title="{}"><code>{}</code></a>{badge}</span>"#,
+            esc(&m.info.id),
+            crate::nav::item_href(&m.info.id),
+            esc(&m.info.name),
+            esc_name(ty),
+        )
+    };
+    let (touched, rest): (Vec<_>, Vec<_>) = impls
+        .iter()
+        .partition(|(_, m)| changed(m) || d.members(m).into_iter().any(changed));
+    let list = |v: &[&(String, &Item)]| v.iter().map(|x| link(x)).collect::<Vec<_>>().join(", ");
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let more = if rest.is_empty() {
+        String::new()
+    } else {
+        let summary = if touched.is_empty() {
+            format!(
+                "Implemented for {} type{}, none changed",
+                rest.len(),
+                plural(rest.len())
+            )
+        } else {
+            format!(
+                "{} unchanged implementation{}",
+                rest.len(),
+                plural(rest.len())
+            )
+        };
+        format!(
+            r#"<details class="impls-more"><summary>{summary}</summary><div class="impls-list">{}</div></details>"#,
+            list(&rest)
+        )
+    };
+    let head = if touched.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="impls-list"><span class="dim">Implemented for</span> {}</div>"#,
+            list(&touched)
+        )
+    };
+    Some(crate::code::Seg::new(
+        "",
+        format!(r#"<div class="impls">{head}{more}</div>"#),
+    ))
 }
 
 /// An item row's source section: what changed in the body or the
@@ -475,17 +558,7 @@ pub fn row_source(d: &Data, it: &Item) -> Option<crate::code::Seg> {
 
 /// A trait impl of a listed type, as one line.
 pub fn impl_line(d: &Data, m: &Item, badge: bool) -> String {
-    use crate::code::{Links, code_html};
-    let header = code_html(
-        d,
-        &m.info.sig,
-        Links::Sig {
-            refs: &m.info.sig_refs,
-            at: &m.info.sig_links,
-            base: 0,
-            diff_of: None,
-        },
-    );
+    let header = impl_header_html(d, m);
     format!(
         r#"<div class="impl-line {}" data-id="{}"><code>{header}</code> {}{}<span class="grow"></span>{}<a class="btn" data-open="{}"{} title="Open on the canvas">Open ▸</a></div>"#,
         m.status.css(),
@@ -502,6 +575,22 @@ pub fn impl_line(d: &Data, m: &Item, badge: bool) -> String {
     )
 }
 
+/// An impl's header, `impl Trait for Type`, with the trait and the type
+/// linked.
+pub fn impl_header_html(d: &Data, m: &Item) -> String {
+    use crate::code::{Links, code_html};
+    code_html(
+        d,
+        &m.info.sig,
+        Links::Sig {
+            refs: &m.info.sig_refs,
+            at: &m.info.sig_links,
+            base: 0,
+            diff_of: None,
+        },
+    )
+}
+
 /// The status a module marks as a whole (new or removed), if any.
 fn group_status(module: &Item) -> Option<Status> {
     matches!(module.status, Status::Added | Status::Removed).then_some(module.status)
@@ -512,12 +601,15 @@ pub fn render_overview(app: &App) {
     let d = &app.d;
     // Sections without changes are left out. Without any Rust change, only
     // the analysis warnings remain, and only if no sidebar shows them.
-    let rust_html = if !d.rust_changed() {
-        if sidebar_shown(app) {
+    // The diffs of the tests that reach no graph come last, after the
+    // changed files, which are usually more important.
+    let (rust_html, tests_html) = if !d.rust_changed() {
+        let warnings = if sidebar_shown(app) {
             String::new()
         } else {
             warnings_html(d)
-        }
+        };
+        (warnings, String::new())
     } else {
         let unsafe_html = crate::unsafety::overview_html(d);
         let semver = semver_summary(d);
@@ -526,19 +618,21 @@ pub fn render_overview(app: &App) {
         } else {
             format!(
                 r#"<h2>Public API changes {}</h2>{semver}"#,
-                help_html(
+                crate::help::html(
                     "Changes to what other crates can use, by their public path, with their SemVer label and its first reason. A click shows its full entry in the changed items below, with its signature, docs and all reasons. Changes to a public function's body or docs only are no API change: they are in the call graphs above."
                 )
             )
         };
         let gs = crate::graphs::graphs(d);
-        unsafe_html
-            + &crate::graphs::overview_html(d, &gs)
-            + &public
-            + &crate::listing::overview_html(d, &gs)
+        let (listing, tests) = crate::listing::overview_html(d, &gs);
+        (
+            unsafe_html + &crate::graphs::overview_html(d, &gs) + &public + &listing,
+            tests,
+        )
     };
     let html = format!(
         r#"<h1>{}</h1>
+        {}
         {}
         {}
         {}
@@ -557,6 +651,7 @@ pub fn render_overview(app: &App) {
         crate::files::manifests_html(d),
         rust_html,
         crate::files::other_files_html(d),
+        tests_html,
     );
     dom::set_html("view-overview", &html);
     crate::listing::observe(&app.d);
@@ -639,7 +734,7 @@ fn semver_summary(d: &Data) -> String {
     let level_in_rules = |l: Level| crates.values().any(|v| *v == l);
     let rules = if !versions.is_empty() {
         format!(
-            r#"<span title="Compared with the version on the base branch. If that one isn't released yet, the release may need less.">By Cargo's SemVer rules, {}</span>"#,
+            r#"<span class="ver-note" title="Compared with the version on the base branch. If that one isn't released yet, the release may need less.">By Cargo's SemVer rules, {}</span>"#,
             versions.join(" ")
         )
     } else if level_in_rules(Level::Breaking) {
@@ -1040,7 +1135,7 @@ pub fn render_module_page(app: &App) {
     if !subs.is_empty() {
         sections += &format!(
             r#"<h2>Submodules {}</h2>{}"#,
-            help_html("Only what is visible from here."),
+            crate::help::html("Only what is visible from here."),
             subs.iter()
                 .map(|s| sub_box(d, s, m, &section))
                 .collect::<String>()
@@ -1097,6 +1192,74 @@ pub fn render_module_page(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::strip_html_comments;
+
+    /// New and changed impls are listed by their type, unchanged ones
+    /// folded.
+    #[test]
+    fn trait_lists_its_implementations() {
+        use model::{Item, ItemInfo, Kind, Meta, Output, Ref, Status};
+        let item = |id: &str, kind, status, sig: &str| Item {
+            info: ItemInfo {
+                id: id.into(),
+                kind,
+                name: sig.into(),
+                module: "c".into(),
+                sig: sig.into(),
+                trait_ref: (kind == Kind::Impl).then(|| Ref {
+                    id: Some("c::Write".into()),
+                    path: "c::Write".into(),
+                    member: None,
+                }),
+                ..Default::default()
+            },
+            status,
+            ..Default::default()
+        };
+        let mut tr = item("c::Write", Kind::Trait, Status::Changed, "pub trait Write");
+        tr.info.children = vec!["c::impl-a".into(), "c::impl-b".into(), "c::impl-c".into()];
+        let items = [
+            tr,
+            item(
+                "c::impl-a",
+                Kind::Impl,
+                Status::Added,
+                "impl Write for Vec<u8>",
+            ),
+            item(
+                "c::impl-b",
+                Kind::Impl,
+                Status::Unchanged,
+                "impl Write for File",
+            ),
+            item(
+                "c::impl-c",
+                Kind::Impl,
+                Status::Unchanged,
+                "impl Write for Socket",
+            ),
+        ];
+        let d = crate::data::Data::new(Output {
+            meta: Meta::default(),
+            crates: vec!["c".into()],
+            items: items
+                .into_iter()
+                .map(|it| (it.info.id.clone(), it))
+                .collect(),
+            externals: Default::default(),
+            files: Vec::new(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let html = super::implementers_seg(&d, d.item("c::Write").unwrap())
+            .unwrap()
+            .html;
+        let (head, folded) = html.split_once("<details").unwrap();
+        assert!(head.contains("Implemented for"), "{html}");
+        assert!(head.contains(r#"data-id="c::impl-a""#), "{html}");
+        assert!(head.contains("Vec&lt;u8&gt;"), "{html}");
+        assert!(folded.contains("2 unchanged implementations"), "{html}");
+        assert!(folded.find("File") < folded.find("Socket"), "{html}");
+    }
 
     #[test]
     fn html_comments_are_removed_outside_code() {

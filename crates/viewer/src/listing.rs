@@ -7,8 +7,10 @@
 //! the changed tests and test helpers that reach it. An item that several
 //! graphs list (a shared type, a test of two graphs) is shown under the
 //! first. The changes that no graph lists follow in sections of their
-//! own: other tests, other types and constants, removed items and the
-//! rest (such as trait impls and module docs).
+//! own: other types and constants, removed items, the rest (such as trait
+//! impls and module docs) and, last, the other tests, so that the changes
+//! to the code under test come before them. The overview shows those
+//! tests at the very end, after the changed files.
 //!
 //! Impls and the members of a type follow the item they belong to when
 //! that is listed, so that `impl Display for Token` comes right after
@@ -18,7 +20,7 @@
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
 use crate::graphs::{Graph, Graphs};
-use model::{Item, Kind};
+use model::{Item, Kind, Status};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -59,7 +61,10 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
     let mut at: HashMap<String, (usize, usize)> = HashMap::new();
     for (i, g) in gs.graphs.iter().enumerate() {
         for id in graph_ids(d, g) {
-            head(&mut out, &mut at, Part::Graph(i), id);
+            match listed_trait(d, id) {
+                Some(tr) => after_trait(&mut out, &mut at, Part::Graph(i), tr, id),
+                None => head(&mut out, &mut at, Part::Graph(i), id),
+            }
         }
     }
     for id in &gs.shared {
@@ -90,9 +95,22 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
             None => head(&mut out, &mut at, part, id),
         }
     }
+    // The other tests last. They were placed first, so that what belongs
+    // to a test helper (its impls, say) goes with it.
+    out.sort_by_key(|s| s.part == Part::Tests);
     // What belongs to an item in reading order, after it.
     for s in &mut out {
         for g in &mut s.groups {
+            // An impl listed with its method (as its type isn't listed):
+            // the impl's header first, as in the source.
+            let imp = d.item(&g[0]).and_then(|it| it.info.parent.as_deref());
+            if let Some(k) = imp
+                .filter(|p| d.item(p).is_some_and(|p| p.info.kind == Kind::Impl))
+                .and_then(|p| g.iter().position(|x| x == p))
+            {
+                let imp = g.remove(k);
+                g.insert(0, imp);
+            }
             g[1..].sort_by(|a, b| match (d.item(a), d.item(b)) {
                 (Some(a), Some(b)) => d.reading_order(a, b),
                 _ => a.cmp(b),
@@ -117,6 +135,43 @@ fn head(out: &mut Vec<Section>, at: &mut HashMap<String, (usize, usize)>, part: 
     let s = out.len() - 1;
     out[s].groups.push(vec![id.to_string()]);
     at.insert(id.to_string(), (s, out[s].groups.len() - 1));
+}
+
+/// The trait that member `id` belongs to, if the overview lists that
+/// trait: the member is listed right after it.
+fn listed_trait<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
+    let it = d.item(id)?;
+    if !it.info.kind.is_member() {
+        return None;
+    }
+    let tr = d.item(it.info.parent.as_deref()?)?;
+    (tr.info.kind == Kind::Trait && shown(tr)).then_some(tr.info.id.as_str())
+}
+
+/// Places trait member `id` of a graph in the group of its trait `tr`,
+/// placing the trait first if it isn't yet, so that a trait's method
+/// that the graph calls follows the trait's declaration rather than
+/// being listed apart from it. If the trait is already listed in an
+/// earlier section, the member stays in this one, where the graph calls
+/// it, and links to the trait (see `trait_line_html`).
+fn after_trait(
+    out: &mut Vec<Section>,
+    at: &mut HashMap<String, (usize, usize)>,
+    part: Part,
+    tr: &str,
+    id: &str,
+) {
+    if at.contains_key(id) {
+        return;
+    }
+    head(out, at, part, tr);
+    let (s, g) = at[tr];
+    if s + 1 == out.len() && out[s].part == part {
+        out[s].groups[g].push(id.to_string());
+        at.insert(id.to_string(), (s, g));
+    } else {
+        head(out, at, part, id);
+    }
 }
 
 /// What a graph's section lists, in order: its functions, the types and
@@ -181,20 +236,36 @@ pub fn lists(d: &Data, id: &str) -> bool {
         .any(|g| g.iter().any(|x| x == id))
 }
 
-/// The sections as HTML, for the overview. Empty without changed Rust
-/// items.
-pub fn overview_html(d: &Data, gs: &Graphs) -> String {
-    let secs = sections(d, gs);
-    if secs.is_empty() {
-        return String::new();
-    }
+/// The sections as HTML, for the overview: all but the other tests, and
+/// those apart, since the overview shows them last, after the changed
+/// files. Each is empty when it has no sections.
+pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
+    let (tests, secs): (Vec<Section>, Vec<Section>) = sections(d, gs)
+        .into_iter()
+        .partition(|s| s.part == Part::Tests);
     let body: String = secs.iter().map(|s| section_html(d, gs, s)).collect();
-    format!(
-        r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
-        crate::pages::help_html(
-            "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to."
+    let main = if secs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
+            crate::help::html(
+                "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to. Changed tests that reach no graph follow the changed files, at the end of the page."
+            )
         )
-    )
+    };
+    let body: String = tests.iter().map(|s| section_html(d, gs, s)).collect();
+    let tests = if tests.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<h2>Diffs of other tests {}</h2>{body}"#,
+            crate::help::html(
+                "The changed tests and test helpers that reach no call graph, with their diffs, by module or integration test. They come last, after the changes to the code itself."
+            )
+        )
+    };
+    (main, tests)
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
@@ -253,20 +324,17 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
                 }
                 None => String::new(),
             };
-            let caller = g.first().and_then(|id| callers.get(id.as_str()));
+            // Of the group's item, not of an impl listed before it.
+            let first = g
+                .iter()
+                .find(|id| d.item(id).is_some_and(|it| it.info.kind != Kind::Impl))
+                .or(g.first());
             let above = !starts.is_empty()
-                && g.first().is_some_and(|id| {
+                && first.is_some_and(|id| {
                     let paths = crate::impact::impact(d, id).paths;
                     !paths.is_empty() && paths.iter().all(|p| starts.contains(&p[0]))
                 });
-            heading
-                + &group_html(
-                    d,
-                    g,
-                    caller.map_or("", String::as_str),
-                    module.is_none() && !by_module,
-                    above,
-                )
+            heading + &group_html(d, g, &callers, module.is_none() && !by_module, above)
         })
         .collect();
     // The graph's structure, under the heading, so that the section can be
@@ -505,26 +573,110 @@ fn reached_from(d: &Data, g: &Graph) -> HashSet<String> {
         .collect()
 }
 
-/// An item and what belongs to it, as one card.
+/// An item and what belongs to it, as one card. `callers`: the line on
+/// top of an item's row that names its caller in the graph, if any (for
+/// a trait's method that the graph calls, which follows the trait).
 fn group_html(
     d: &Data,
     ids: &[String],
-    caller: &str,
+    callers: &HashMap<&str, String>,
     with_module: bool,
     reach_above: bool,
 ) -> String {
-    let rows: String = ids
+    let rows: Vec<String> = ids
         .iter()
         .enumerate()
-        .filter_map(|(k, id)| Some((k, d.item(id)?)))
-        .map(|(k, it)| row_html(d, it, k > 0, with_module))
+        .map(|(k, id)| {
+            let Some(it) = d.item(id) else {
+                return String::new();
+            };
+            let caller = callers.get(it.info.id.as_str()).map_or("", String::as_str);
+            let lead = format!("{caller}{}", trait_line_html(d, it, &ids[..k]));
+            if k == 0 {
+                // On top of the group's card.
+                lead + &row_html(d, it, false, with_module, "")
+            } else {
+                // A member's: inside its own card, not between the cards.
+                row_html(d, it, true, with_module, &lead)
+            }
+        })
         .collect();
-    let class = if reach_above {
-        "ientry reach-above"
+    let mut class = if reach_above {
+        "ientry reach-above".to_string()
     } else {
-        "ientry"
+        "ientry".to_string()
     };
-    format!(r#"<div class="{class}">{caller}{rows}</div>"#)
+    // A new or removed impl or trait and its members that are new or
+    // removed with it, which its approval covers (see
+    // `review::open_members`), in one marked card.
+    let mut html = String::new();
+    let mut k = 0;
+    while k < ids.len() {
+        let whole = d
+            .item(&ids[k])
+            .filter(|it| matches!(it.info.kind, Kind::Impl | Kind::Trait))
+            .filter(|it| matches!(it.status, Status::Added | Status::Removed));
+        let end = whole.map_or(k + 1, |w| {
+            k + 1
+                + ids[k + 1..]
+                    .iter()
+                    .take_while(|m| {
+                        d.item(m).is_some_and(|m| {
+                            m.status == w.status
+                                && m.info.parent.as_deref() == Some(w.info.id.as_str())
+                        })
+                    })
+                    .count()
+        });
+        let part = rows[k..end].concat();
+        match whole.filter(|_| end > k + 1) {
+            // The whole group: marked as a whole.
+            Some(w) if k == 0 && end == ids.len() => {
+                class.push_str(&format!(" whole whole-{}", w.status.css()));
+                html.push_str(&part);
+            }
+            Some(w) => html.push_str(&format!(
+                r#"<div class="whole whole-{}">{part}</div>"#,
+                w.status.css()
+            )),
+            None => html.push_str(&part),
+        }
+        k = end;
+    }
+    format!(r#"<div class="{class}">{html}</div>"#)
+}
+
+/// For a trait's method, or a method of a trait impl, that is not listed
+/// after its trait, impl or type (`before`: what its group lists before
+/// it): a line that names and links where it belongs, `in trait Write`
+/// or `in impl Write for Vec<u8>`.
+fn trait_line_html(d: &Data, it: &Item, before: &[String]) -> String {
+    let Some(parent) = it.info.parent.as_deref().and_then(|p| d.item(p)) else {
+        return String::new();
+    };
+    let listed = |id: &str| before.iter().any(|b| b == id);
+    let html = match parent.info.kind {
+        Kind::Trait if it.info.kind.is_member() => format!(
+            r#"in trait <a class="ref" data-id="{}" data-kind="trait"{}><code>{}</code></a>"#,
+            esc(&parent.info.id),
+            crate::nav::item_href(&parent.info.id),
+            esc_name(&d.display_name_of(&parent.info.id))
+        ),
+        Kind::Impl
+            if parent.info.trait_ref.is_some()
+                && !parent.info.self_ty.as_deref().is_some_and(listed) =>
+        {
+            format!(
+                "in <code>{}</code>",
+                crate::pages::impl_header_html(d, parent)
+            )
+        }
+        _ => return String::new(),
+    };
+    if listed(&parent.info.id) {
+        return String::new();
+    }
+    format!(r#"<div class="cg-caller">{html}</div>"#)
 }
 
 thread_local! {
@@ -623,11 +775,11 @@ fn fill(placeholder: &Element) {
     placeholder.set_outer_html(&html.unwrap_or_default());
 }
 
-fn row_html(d: &Data, it: &Item, member: bool, with_module: bool) -> String {
+fn row_html(d: &Data, it: &Item, member: bool, with_module: bool, lead: &str) -> String {
     if it.info.kind == Kind::Impl {
-        return crate::pages::impl_line(d, it, true);
+        return lead.to_string() + &crate::pages::impl_line(d, it, true);
     }
-    crate::pages::overview_row(d, it, member, with_module)
+    crate::pages::overview_row(d, it, member, with_module, lead)
 }
 
 /// The module that all items of section `s` are in, if they share one and
@@ -738,16 +890,18 @@ mod tests {
                     vec![vec!["c::run"], vec!["c::step"], vec!["c::tests::t"]]
                 ),
                 // `fmt` is a graph of its own (nothing calls it), and the
-                // impl goes with it, since its type isn't listed.
+                // impl goes with it, before it, since its type isn't
+                // listed.
                 (
                     Part::Graph(1),
-                    vec![vec!["c::impl-Display-Tok::fmt", "c::impl-Display-Tok"]]
+                    vec![vec!["c::impl-Display-Tok", "c::impl-Display-Tok::fmt"]]
                 ),
                 (Part::Graph(2), vec![vec!["c::other"]]),
                 // `Ty` is used by two graphs: shown once, after them.
                 (Part::Shared, vec![vec!["c::Ty"]]),
-                (Part::Tests, vec![vec!["c::tests::lone"]]),
                 (Part::Removed, vec![vec!["c::gone"]]),
+                // Tests that reach no graph come last.
+                (Part::Tests, vec![vec!["c::tests::lone"]]),
             ]
         );
         let units = d
@@ -768,6 +922,64 @@ mod tests {
         assert_eq!(
             listed(&sections(&d, &gs)),
             vec![(Part::Types, vec![vec!["c::Tok", "c::impl-Tok"]])]
+        );
+    }
+
+    /// A new trait's method, whether a graph calls it or not, is listed
+    /// right after the trait; the trait moves up to where the graph calls
+    /// the method. A method of an unchanged trait stays where the graph
+    /// lists it, and links to its trait.
+    #[test]
+    fn trait_methods_follow_their_trait() {
+        use Status::*;
+        let member = |id: &str, tr: &str, status| {
+            let mut m = item(id, Kind::TraitMethod, status, &[]);
+            m.1.info.parent = Some(tr.into());
+            m
+        };
+        let mut tr = item("c::Write", Kind::Trait, Added, &[]);
+        tr.1.info.line = 10;
+        let mut send = member("c::Write::send", "c::Write", Added);
+        send.1.info.line = 11;
+        let mut flush = member("c::Write::flush", "c::Write", Added);
+        flush.1.info.line = 12;
+        let mut old = member("c::Read::read", "c::Read", Changed);
+        old.1.info.line = 30;
+        let d = data(vec![
+            item(
+                "c::run",
+                Kind::Fn,
+                Changed,
+                &["c::Write::send", "c::Read::read"],
+            ),
+            tr,
+            send,
+            flush,
+            item("c::Read", Kind::Trait, Unchanged, &[]),
+            old,
+        ]);
+        let gs = crate::graphs::graphs(&d);
+        let secs = sections(&d, &gs);
+        assert_eq!(
+            listed(&secs),
+            vec![(
+                Part::Graph(0),
+                vec![
+                    vec!["c::run"],
+                    vec!["c::Read::read"],
+                    vec!["c::Write", "c::Write::send", "c::Write::flush"],
+                ]
+            )]
+        );
+        let html = |id: &str, before: &[&str]| {
+            let before: Vec<String> = before.iter().map(|b| b.to_string()).collect();
+            trait_line_html(&d, d.item(id).unwrap(), &before)
+        };
+        assert_eq!(html("c::Write::send", &["c::Write"]), "");
+        let line = html("c::Read::read", &[]);
+        assert!(
+            line.contains(r#"in trait <a class="ref" data-id="c::Read""#),
+            "{line}"
         );
     }
 }
