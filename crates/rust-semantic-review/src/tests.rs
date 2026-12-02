@@ -349,16 +349,20 @@ fn uses_inside_macro_calls() {
     // A call inside a macro is left to type information: not a use.
     assert!(uses("t::show").is_empty());
     assert_eq!(out.items["t::show"].info.unresolved_calls, 1);
-    // Long values are elided, strings as a string.
+    // Long values are elided as a comment that no value can look like,
+    // with the number of lines if there are several.
     assert_eq!(
         out.items["t::STYLE"].info.sig,
-        "const STYLE: &str = \"...\";"
+        "const STYLE: &str = /* 4 lines */;"
     );
     assert_eq!(
         out.items["t::TABLE"].info.sig,
-        "pub const TABLE: [u32; 6] = ...;"
+        "pub const TABLE: [u32; 6] = /* … */;"
     );
-    assert_eq!(out.items["t::Page::N"].info.sig, "pub const N: u8 = ...;");
+    assert_eq!(
+        out.items["t::Page::N"].info.sig,
+        "pub const N: u8 = /* … */;"
+    );
 }
 
 #[test]
@@ -1535,7 +1539,10 @@ fn statics_of_thread_local_and_lazy_static_are_items() {
     let n = &out.items["t::N"];
     assert_eq!(n.status, Status::Changed);
     assert_eq!(n.info.kind, Kind::Static);
-    assert_eq!(n.info.sig, "thread_local! { static N: Cell<u16> = ...; }");
+    assert_eq!(
+        n.info.sig,
+        "thread_local! { static N: Cell<u16> = /* … */; }"
+    );
     assert_eq!(n.info.docs, "The count.");
     assert_eq!(out.items["t::M"].status, Status::Added);
     assert!(out.items["t::M"].info.public);
