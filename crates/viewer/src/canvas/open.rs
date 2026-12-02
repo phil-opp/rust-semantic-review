@@ -517,7 +517,7 @@ pub(crate) fn expand(app: &mut App, id: &str, kind: Related) {
     }
     if skipped > 0 {
         notes.push(format!(
-            "{skipped} more not opened (use Find item to open them)"
+            "{skipped} more not opened (use Add to canvas… in the header to open them)"
         ));
     }
     if !hidden.is_empty() {

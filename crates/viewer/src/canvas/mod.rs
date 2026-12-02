@@ -192,6 +192,11 @@ impl Canvas {
         }
     }
 
+    /// Whether a card (or a tab of one) shows the item.
+    pub fn has_card(&self, id: &str) -> bool {
+        self.group_of(id).is_some()
+    }
+
     fn group_of(&self, id: &str) -> Option<usize> {
         self.groups
             .iter()
@@ -531,7 +536,7 @@ pub fn render(app: &mut App) {
         if any {
             ""
         } else {
-            "<div>Nothing on the canvas yet.<br>Open items from the <b>Overview</b> or a <b>module page</b>, or use <b>Find item</b>.<br>Click any name in a card to place its item next to it.</div>"
+            "<div>Nothing on the canvas yet.<br>Open items from the <b>Overview</b> or a <b>module page</b>, or use <b>Add to canvas…</b> in the header.<br>Click any name in a card to place its item next to it.</div>"
         },
     );
     apply_pan(c);
