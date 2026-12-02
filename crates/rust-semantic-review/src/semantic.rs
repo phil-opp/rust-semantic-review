@@ -433,9 +433,22 @@ impl Resolver<'_> {
                         .get(&t)
                         .is_some_and(|i| i.info.kind.is_callable());
                     if callable {
-                        if site.method {
+                        // A method name links to its method. So does a
+                        // path that only rust-analyzer resolved, such as
+                        // `other_crate::f` in a module with a glob import
+                        // from outside the analyzed crates, which could
+                        // bring any name: its call site in the viewer is
+                        // where the link is.
+                        let at = if site.method {
+                            Some(site.pos)
+                        } else if site.target.as_ref() != Some(&t) {
+                            site.path_start
+                        } else {
+                            None
+                        };
+                        if let Some(at) = at {
                             site_refs.insert(
-                                format!("{}:{}", site.pos.line, site.pos.column),
+                                format!("{}:{}", at.line, at.column),
                                 Ref {
                                     id: Some(t.clone()),
                                     path: t.clone(),

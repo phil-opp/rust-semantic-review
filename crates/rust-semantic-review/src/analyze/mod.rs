@@ -55,6 +55,11 @@ pub struct CallSite {
     /// For path calls outside macros: the function the path names, by
     /// Rust's name resolution rules.
     pub target: Option<String>,
+    /// For path calls: where the path starts, which is where the viewer
+    /// looks up its link.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "semantic"), allow(dead_code))]
+    pub path_start: Option<LineCol>,
 }
 
 /// A name space of Rust paths: a name can refer to a type and to a value
