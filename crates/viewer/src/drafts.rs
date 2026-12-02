@@ -1,7 +1,7 @@
 //! Drafts of the texts a reviewer is writing: a comment in its editor and
-//! the summary in the "Finish review" dialog. A dialog closes on Escape and
-//! on a click next to it, and until its text is saved it lives only in the
-//! dialog. So every change is kept in the browser's storage, by PR and by
+//! the summary in the "Finish review" dialog. A dialog closes on Escape
+//! (the summary's also on a click next to it), and until its text is saved
+//! it lives only in the dialog. So every change is kept in the browser's storage, by PR and by
 //! what the text is for, and put back when the dialog opens again.
 
 use crate::dom;

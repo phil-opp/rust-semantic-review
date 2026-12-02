@@ -112,7 +112,7 @@ fn section(app: &App) -> Option<Element> {
 }
 
 /// The review control of a unit (or hunk) in the open view.
-fn control(app: &App, unit: &str) -> Option<Element> {
+pub fn control(app: &App, unit: &str) -> Option<Element> {
     let sec = section(app)?;
     dom::query_all_in(&sec, ".rvc")
         .into_iter()

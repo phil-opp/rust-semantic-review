@@ -1065,6 +1065,21 @@ body:not(.reviewing) .card-rv:has(.rvc.open) { display: none; }
 /* The comment editor and the "Finish review" dialog. */
 #modal-box:has(.rv-editor, .rv-finish) { width: min(760px, 94vw); }
 #modal-box:has(.keys) { width: min(640px, 94vw); }
+/* The comment editor is docked to the bottom of the window, without a
+   backdrop, so that the card or lines it is for stay in view above it and
+   the page can still be scrolled. The padding lets the last rows of a page
+   scroll above it. */
+#modal.dock { inset: auto 0 0 0; background: none; pointer-events: none; align-items: flex-end; }
+#modal.dock #modal-box { pointer-events: auto; max-height: 60vh; border: 1px solid var(--border); border-bottom: none; border-radius: 10px 10px 0 0; box-shadow: 0 -4px 24px rgba(0,0,0,.25); }
+#modal.dock #modal-h { padding-block: 6px; }
+#modal.dock #modal-b { padding-top: 8px; padding-bottom: 10px; }
+#modal.dock .rv-editor textarea { height: 7.5em; }
+body.docked .page { padding-bottom: 60vh; }
+@media (max-width: 600px) {
+  #modal.dock #modal-box { width: 100%; }
+  #modal.dock #modal-h { font-size: 14px; }
+  #modal.dock .rv-editor textarea { height: 5.5em; }
+}
 .rv-editor textarea, .rv-finish textarea { width: 100%; box-sizing: border-box; font: 14px var(--sans); padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); resize: vertical; }
 .rv-finish #rv-out { font: 12px var(--mono); margin-top: 8px; }
 .rv-finish .rv-fallback { margin: 6px 0; font-size: 13px; }
