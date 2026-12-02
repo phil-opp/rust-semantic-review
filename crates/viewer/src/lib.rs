@@ -186,6 +186,7 @@ pub fn start() {
     };
     settings::load();
     review::load(&app.d);
+    nav::learn_artifact(&app);
     let title = app.d.header_html();
     dom::set_html("pr-title", &title);
     dom::set_html("stage-switch", &data::stage_switch_html(&app.d));
@@ -405,10 +406,11 @@ fn install_listeners() {
     // Not passive: clicks on cross links prevent the default navigation.
     dom::listen_with(&doc, "click", false, false, |ev| {
         if let Some(el) = dom::target_element(&ev) {
-            // The app's links lead to a fragment (see `nav::href`). With a
-            // modifier key the browser opens it in a new tab or window (a
-            // middle click fires no `click`); else the app handles it.
-            if dom::closest(&el, r##"a[href^="#/"], a[data-permalink]"##).is_some() {
+            // The app's links lead to a fragment, possibly on the page's
+            // artifact on github.com (see `nav::href`). With a modifier key
+            // the browser opens it in a new tab or window (a middle click
+            // fires no `click`); else the app handles it.
+            if dom::closest(&el, r##"a[href^="#/"], a[data-nav], a[data-permalink]"##).is_some() {
                 if ev
                     .dyn_ref::<web_sys::MouseEvent>()
                     .is_some_and(|m| m.ctrl_key() || m.meta_key() || m.shift_key() || m.alt_key())
