@@ -765,11 +765,12 @@ fn add_section(
     path: &[&str],
     table: &toml::Table,
 ) {
-    let groups_sections = match path {
-        [] | ["target" | "profile" | "patch" | "lints" | "workspace"] => true,
-        ["target", _] | ["workspace", "lints"] => true,
-        _ => false,
-    };
+    let groups_sections = matches!(
+        path,
+        [] | ["target" | "profile" | "patch" | "lints" | "workspace"]
+            | ["target", _]
+            | ["workspace", "lints"]
+    );
     let section = path
         .iter()
         .map(|k| toml_key(k))
