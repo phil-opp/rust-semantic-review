@@ -452,7 +452,7 @@ pub fn row_body(d: &Data, it: &Item, scope: &str) -> String {
             it,
             scope,
             false,
-            implementers_seg(d, it).into_iter().chain(row_source(d, it))
+            row_source(d, it).into_iter().chain(implementers_seg(d, it))
         )
     )
 }
