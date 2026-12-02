@@ -305,10 +305,13 @@ fn manifest_lines(e: &ManifestChange) -> Vec<ManifestKeyChange> {
     }
 }
 
-/// Where a section goes in a `Cargo.toml`, as manifests are usually
-/// written and the Cargo reference lists them: `[package]` first, then
-/// the dependency sections together (each target's after the plain ones),
-/// features, the workspace, and the sources replaced for the whole build.
+/// Where a section goes in a `Cargo.toml`, in the order manifests are
+/// usually written in: the workspace first, as in workspace roots that
+/// are also a package, then `[package]`, the targets, the dependency
+/// sections together (each target's after the plain ones), features and
+/// lints, the sources replaced for the whole build, and the profiles.
+/// Arrays of tables such as `[[bin]]` have their section in brackets
+/// (`[bin]`).
 fn section_rank(section: &str) -> (u8, &str, u8) {
     let deps = |s: &str| match s {
         "dependencies" => Some(0),
@@ -317,24 +320,36 @@ fn section_rank(section: &str) -> (u8, &str, u8) {
         _ => None,
     };
     if let Some(k) = deps(section) {
-        return (1, "", k);
+        return (12, "", k);
     }
     if let Some(rest) = section.strip_prefix("target.")
         && let Some((cfg, kind)) = rest.rsplit_once('.')
         && let Some(k) = deps(kind)
     {
-        return (2, cfg, k);
+        return (13, cfg, k);
     }
-    let rank = match section {
-        "package" => 0,
-        "features" => 3,
-        "workspace" => 4,
-        "workspace.dependencies" => 5,
-        s if s.starts_with("patch.") => 6,
-        "replace" => 7,
-        _ => 8,
+    let group = match section {
+        "" => 0,
+        "workspace" => 1,
+        "workspace.package" => 2,
+        "workspace.dependencies" => 3,
+        s if s.starts_with("workspace.lints") => 4,
+        s if s.starts_with("workspace.") => 5,
+        "package" => 6,
+        "lib" => 7,
+        "[bin]" => 8,
+        "[example]" => 9,
+        "[test]" => 10,
+        "[bench]" => 11,
+        "features" => 14,
+        s if s == "lints" || s.starts_with("lints.") => 15,
+        "badges" => 16,
+        s if s.starts_with("patch.") => 17,
+        "replace" => 18,
+        s if s.starts_with("profile.") => 19,
+        _ => 20,
     };
-    (rank, section, 0)
+    (group, section, 0)
 }
 
 /// Where a key goes in `[package]`: `name` and `version` first, as the
@@ -2015,6 +2030,8 @@ mod tests {
         assert_eq!(
             sections,
             [
+                "workspace",
+                "workspace.dependencies",
                 "package",
                 "dependencies",
                 "dev-dependencies",
@@ -2023,12 +2040,11 @@ mod tests {
                 "target.'cfg(windows)'.dependencies",
                 "target.'cfg(windows)'.build-dependencies",
                 "features",
-                "workspace",
-                "workspace.dependencies",
                 "patch.crates-io",
             ]
         );
-        let package = html.split("[dependencies]").next().unwrap();
+        let package = html.split("[package]").nth(1).unwrap();
+        let package = package.split("[dependencies]").next().unwrap();
         let keys: Vec<&str> = package
             .split("<td class=\"mf-name\" rowspan=\"1\"><code>")
             .skip(1)
