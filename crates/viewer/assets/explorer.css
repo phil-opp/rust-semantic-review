@@ -824,6 +824,10 @@ details.private-def .sigbox { margin-top: 4px; }
 .impl-line { display: flex; align-items: center; gap: 8px; margin: 10px 0 0 18px; font-size: 13px; }
 .impl-line code { background: none; font-size: var(--code-size); }
 .impl-line .grow { flex: 1; }
+/* An impl that heads a card (its methods follow inside): its header is the
+   card's title, like a type's name on its card. */
+.ientry > .impl-line:first-child, .whole > .impl-line:first-child { margin: 0 0 8px; }
+.ientry > .impl-line:first-child > code, .whole > .impl-line:first-child > code { font-size: 15px; font-weight: 600; }
 .impl-line.removed code { text-decoration: line-through; text-decoration-color: var(--removed); }
 
 /* Structure view: segmented mode switch. */
