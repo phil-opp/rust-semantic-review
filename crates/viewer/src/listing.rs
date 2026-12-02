@@ -249,7 +249,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
     } else {
         format!(
             r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
-            crate::pages::help_html(
+            crate::help::html(
                 "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to. Changed tests that reach no graph follow the changed files, at the end of the page."
             )
         )
@@ -260,7 +260,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
     } else {
         format!(
             r#"<h2>Diffs of other tests {}</h2>{body}"#,
-            crate::pages::help_html(
+            crate::help::html(
                 "The changed tests and test helpers that reach no call graph, with their diffs, by module or integration test. They come last, after the changes to the code itself."
             )
         )

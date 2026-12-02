@@ -13,15 +13,6 @@ fn modules_shown(app: &App) -> bool {
     app.d.rust_changed() || (app.s.view == crate::View::Module && !app.d.roots().is_empty())
 }
 
-/// A small "?" that explains a section on hover, so the explanation isn't
-/// read again on every page.
-pub fn help_html(text: &str) -> String {
-    format!(
-        r#"<span class="help" title="{0}" aria-label="{0}">?</span>"#,
-        esc(text)
-    )
-}
-
 /// Whether the sidebar shows: it lists the changed modules and files.
 pub fn sidebar_shown(app: &App) -> bool {
     modules_shown(app) || !app.d.out.files.is_empty()
@@ -627,7 +618,7 @@ pub fn render_overview(app: &App) {
         } else {
             format!(
                 r#"<h2>Public API changes {}</h2>{semver}"#,
-                help_html(
+                crate::help::html(
                     "Changes to what other crates can use, by their public path, with their SemVer label and its first reason. A click shows its full entry in the changed items below, with its signature, docs and all reasons. Changes to a public function's body or docs only are no API change: they are in the call graphs above."
                 )
             )
@@ -743,7 +734,7 @@ fn semver_summary(d: &Data) -> String {
     let level_in_rules = |l: Level| crates.values().any(|v| *v == l);
     let rules = if !versions.is_empty() {
         format!(
-            r#"<span title="Compared with the version on the base branch. If that one isn't released yet, the release may need less.">By Cargo's SemVer rules, {}</span>"#,
+            r#"<span class="ver-note" title="Compared with the version on the base branch. If that one isn't released yet, the release may need less.">By Cargo's SemVer rules, {}</span>"#,
             versions.join(" ")
         )
     } else if level_in_rules(Level::Breaking) {
@@ -1144,7 +1135,7 @@ pub fn render_module_page(app: &App) {
     if !subs.is_empty() {
         sections += &format!(
             r#"<h2>Submodules {}</h2>{}"#,
-            help_html("Only what is visible from here."),
+            crate::help::html("Only what is visible from here."),
             subs.iter()
                 .map(|s| sub_box(d, s, m, &section))
                 .collect::<String>()

@@ -16,6 +16,7 @@ mod dom;
 mod drafts;
 mod files;
 mod graphs;
+mod help;
 mod icons;
 mod impact;
 mod indirect;
@@ -191,6 +192,7 @@ pub fn start() {
     dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
+    help::install();
     side_width::install();
     with_app(nav::start);
 }
@@ -315,6 +317,11 @@ thread_local! {
     /// too, but no `mouseout` follows, so a hover preview it opened would
     /// stay on top of the page.
     static TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the last pointer was a finger.
+pub fn touch() -> bool {
+    TOUCH.get()
 }
 
 fn note_pointer(ev: &PointerEvent) {

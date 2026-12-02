@@ -1458,7 +1458,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         + &tests;
     format!(
         r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
-        crate::pages::help_html(if gs.by_crate {
+        crate::help::html(if gs.by_crate {
             "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
         } else {
             "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
