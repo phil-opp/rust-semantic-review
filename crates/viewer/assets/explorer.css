@@ -1402,6 +1402,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .reviewing .cgi-done:not(.cgi-open) { padding-bottom: 0; }
 .reviewing .cgi-done:not(.cgi-open) > .cgi-h { border-bottom: none; border-radius: 9px; }
 .cgi-title .cgi-mod code, .cgraph .cg-roots .cgi-mod code { font: 400 14px var(--mono); color: var(--muted); }
+/* A list entry's module, after its name: quieter than the name. */
+.cg-facts .cgi-mod code { color: var(--muted); }
 /* "↳ called by f" on top of a function's card. */
 .cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
 /* Reached from the same public items as the graph's band says. */

@@ -840,7 +840,7 @@ fn tests_by_module_html(d: &Data, ids: &[String], grouped: bool) -> String {
             format!(
                 r#"<div class="cg-mod-h">{}</div>{}"#,
                 module_heading_html(d, m, grouped),
-                bullets(changed_links(d, &by[m], None), usize::MAX, "")
+                bullets(changed_links(d, &by[m], None, None), usize::MAX, "")
             )
         })
         .collect()
@@ -883,14 +883,41 @@ pub fn in_module(d: &Data, m: &str, home: Option<&str>) -> String {
     format!(r#" <span class="cgi-mod"><span class="dim">in</span> {path}</span>"#)
 }
 
-/// " in `crate`" for an item of graph-group `home` that is in another
-/// crate (a test in `tests/`, a library function that a binary's graph
-/// calls). Nothing when the graphs aren't grouped by crate.
-fn elsewhere(d: &Data, id: &str, home: Option<&str>) -> String {
-    match (home, d.item(id)) {
-        (Some(h), Some(it)) if crate_of(id) != h => in_module(d, &it.info.module, home),
+/// " in `m`" after an item of a list, naming its module `m` where the
+/// list doesn't already. `near` is the module that the reader has in
+/// mind there: the one the graph's heading names, or a call tree row's
+/// caller's. An item of `near` gets nothing. Otherwise an item of
+/// another crate than `home`, the crate that the graphs are grouped
+/// under, is named with its crate (see [`in_module`]), and one of
+/// another module of `near`'s crate by its path within the crate, or by
+/// the crate for the crate root. Without `near` (the lists that aren't of
+/// one graph), only an item of another crate than `home` is named.
+fn elsewhere(d: &Data, id: &str, home: Option<&str>, near: Option<&str>) -> String {
+    let Some(it) = d.item(id) else {
+        return String::new();
+    };
+    let m = it.info.module.as_str();
+    match (home, near) {
+        (_, Some(n)) if m == n => String::new(),
+        (Some(h), _) if crate_of(id) != h => in_module(d, m, home),
+        (_, Some(n)) if !m.is_empty() => {
+            let k = crate_of(m);
+            let path = match m.strip_prefix(k).and_then(|r| r.strip_prefix("::")) {
+                Some(rest) if k == crate_of(n) => format!("<code>{}</code>", esc_name(rest)),
+                _ => crate_path_html(d, m),
+            };
+            format!(r#" <span class="cgi-mod"><span class="dim">in</span> {path}</span>"#)
+        }
         _ => String::new(),
     }
+}
+
+/// The module of graph `g`'s first root, which its heading names.
+fn root_module<'a>(d: &'a Data, g: &Graph) -> Option<&'a str> {
+    g.roots
+        .first()
+        .and_then(|r| d.item(r))
+        .map(|it| it.info.module.as_str())
 }
 
 /// The first roots of graph `g`, each written by `name` and followed by
@@ -998,17 +1025,21 @@ fn fact(label: &str, body: &str) -> String {
 }
 
 /// Links to changed items, with their new or removed badge, and their
-/// crate when it isn't `home` (see [`elsewhere`]).
-fn changed_links(d: &Data, ids: &[String], home: Option<&str>) -> Vec<String> {
+/// module where the heading doesn't name it (see [`elsewhere`]).
+fn changed_links(d: &Data, ids: &[String], home: Option<&str>, near: Option<&str>) -> Vec<String> {
     ids.iter()
         .map(|id| {
             let (b, api) = d
                 .item(id)
                 .filter(|it| changed(it))
                 .map_or(("", String::new()), |it| (badge(it), api_tag(d, it)));
-            format!("{}{} {b} {api}", item_link(d, id), elsewhere(d, id, home))
-                .trim_end()
-                .to_string()
+            format!(
+                "{}{} {b} {api}",
+                item_link(d, id),
+                elsewhere(d, id, home, near)
+            )
+            .trim_end()
+            .to_string()
         })
         .collect()
 }
@@ -1024,6 +1055,7 @@ fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
         .filter(|r| d.item(r).is_some_and(|it| d.in_public_api(it)))
         .map(|r| plain_link(d, r, "Public item"))
         .collect();
+    let near = root_module(d, g);
     let mut paths = entries(d, g);
     paths.sort_by_key(Vec::len);
     let reached: Vec<String> = paths
@@ -1034,7 +1066,7 @@ fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
                 .map(|id| d.display_name_of(id))
                 .collect::<Vec<_>>()
                 .join(" → ");
-            let mut s = plain_link(d, &path[0], &title) + &elsewhere(d, &path[0], home);
+            let mut s = plain_link(d, &path[0], &title) + &elsewhere(d, &path[0], home, near);
             // The items in between, without the root itself.
             if let Some(first) = path[1..path.len() - 1].first() {
                 s.push_str(&format!(
@@ -1119,7 +1151,21 @@ pub fn graph_html(
         n if n > SHOWN_ROOTS => format!(r#" <span class="dim">+{} more</span>"#, n - SHOWN_ROOTS),
         _ => String::new(),
     };
-    let row = |r: &Row| {
+    // Each row's module is named where it isn't that of its caller, the
+    // row above it one level less deep, as in a file tree; a root's where
+    // it isn't that of the first root, which the heading names.
+    let mut callers: Vec<Option<&str>> = vec![root_module(d, g)];
+    let near: Vec<Option<&str>> = g
+        .rows
+        .iter()
+        .map(|r| {
+            callers.truncate(r.depth + 1);
+            let caller = callers.last().copied().flatten();
+            callers.push(d.item(&r.id).map(|it| it.info.module.as_str()));
+            caller
+        })
+        .collect();
+    let row = |(k, r): (usize, &Row)| {
         let Some(it) = d.item(&r.id) else {
             return String::new();
         };
@@ -1140,7 +1186,7 @@ pub fn graph_html(
             r#"<li style="--depth:{}">{}{}{via} {} {}</li>"#,
             r.depth.min(MAX_INDENT),
             item_link(d, &r.id),
-            elsewhere(d, &r.id, home),
+            elsewhere(d, &r.id, home, near[k]),
             badge(it),
             api_tag(d, it),
         )
@@ -1148,9 +1194,21 @@ pub fn graph_html(
     let calls = if single.is_some() {
         String::new()
     } else {
-        let shown: String = g.rows.iter().take(SHOWN_ROWS).map(row).collect();
+        let shown: String = g
+            .rows
+            .iter()
+            .enumerate()
+            .take(SHOWN_ROWS)
+            .map(row)
+            .collect();
         let folded = if g.rows.len() > SHOWN_ROWS {
-            let rest: String = g.rows.iter().skip(SHOWN_ROWS).map(row).collect();
+            let rest: String = g
+                .rows
+                .iter()
+                .enumerate()
+                .skip(SHOWN_ROWS)
+                .map(row)
+                .collect();
             format!(
                 r#"<details class="cg-fold"><summary>{} more</summary><ul class="cg-tree">{rest}</ul></details>"#,
                 g.rows.len() - SHOWN_ROWS
@@ -1220,19 +1278,33 @@ pub fn graph_html(
         fact(
             "Types and constants",
             &bullets(
-                changed_links(d, &g.own_types().cloned().collect::<Vec<_>>(), home),
+                changed_links(
+                    d,
+                    &g.own_types().cloned().collect::<Vec<_>>(),
+                    home,
+                    root_module(d, g)
+                ),
                 usize::MAX,
                 ""
             )
         ),
-        fact("Tests", &tests_html(d, &g.tests, &g.helpers, home)),
+        fact(
+            "Tests",
+            &tests_html(d, &g.tests, &g.helpers, home, root_module(d, g))
+        ),
     )
 }
 
 /// The tests that reach a graph: the changed ones and the changed test
 /// helpers they call by name, the unchanged ones folded, since a widely
 /// used function can be reached by dozens of them.
-fn tests_html(d: &Data, tests: &[String], helpers: &[String], home: Option<&str>) -> String {
+fn tests_html(
+    d: &Data,
+    tests: &[String],
+    helpers: &[String],
+    home: Option<&str>,
+    near: Option<&str>,
+) -> String {
     if tests.is_empty() {
         return String::new();
     }
@@ -1240,9 +1312,9 @@ fn tests_html(d: &Data, tests: &[String], helpers: &[String], home: Option<&str>
         .iter()
         .cloned()
         .partition(|id| d.item(id).is_some_and(changed));
-    let mut entries = changed_links(d, &changed_tests, home);
+    let mut entries = changed_links(d, &changed_tests, home, near);
     entries.extend(
-        changed_links(d, helpers, home)
+        changed_links(d, helpers, home, near)
             .into_iter()
             .map(|l| format!(r#"{l} <span class="dim">helper</span>"#)),
     );
@@ -1250,7 +1322,7 @@ fn tests_html(d: &Data, tests: &[String], helpers: &[String], home: Option<&str>
     entries.extend(
         unchanged
             .iter()
-            .map(|id| plain_link(d, id, "Unchanged test function") + &elsewhere(d, id, home)),
+            .map(|id| plain_link(d, id, "Unchanged test function") + &elsewhere(d, id, home, near)),
     );
     let more = if shown == 0 {
         "tests, all unchanged"
@@ -1326,7 +1398,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         format!(
             r#"<div class="irow cgraph cg-extra"><div class="ihead"><span class="cg-title">{label}</span><span class="dim">{what}</span></div><div class="cg-sub"><span class="rv-group">{}</span></div><div class="cg-facts">{}</div></div>"#,
             crate::review::group_html(ids.iter().map(String::as_str)),
-            bullets(changed_links(d, ids, place), usize::MAX, "")
+            bullets(changed_links(d, ids, place, None), usize::MAX, "")
         )
     };
     let tests = if gs.tests.is_empty() {
@@ -1362,7 +1434,7 @@ fn shared_html(d: &Data, gs: &Graphs) -> String {
     if gs.shared.is_empty() {
         return String::new();
     }
-    let rows: Vec<String> = changed_links(d, &gs.shared, gs.by_crate.then_some(""))
+    let rows: Vec<String> = changed_links(d, &gs.shared, gs.by_crate.then_some(""), None)
         .into_iter()
         .zip(&gs.shared)
         .map(|(link, id)| format!("{link} {}", used_by_html(gs, id, "cgraph-summary")))
@@ -1900,5 +1972,51 @@ mod tests {
             gs.tests,
             vec!["c::a::tests::one", "c::a::tests::three", "c::b::tests::two"]
         );
+    }
+
+    #[test]
+    fn list_entries_name_the_module_that_the_heading_does_not() {
+        let in_mod = |id: &str, m: &str| {
+            let (id, mut it) = f(id, Status::Unchanged, &[]);
+            it.info.module = m.into();
+            (id, it)
+        };
+        let d = data(vec![
+            in_mod("c::root_fn", "c"),
+            in_mod("c::p::near_fn", "c::p"),
+            in_mod("c::p::q::deeper_fn", "c::p::q"),
+            in_mod("other::x::far_fn", "other::x"),
+        ]);
+        // Without tags, as the page shows it.
+        let text = |id: &str, home: Option<&str>, near: Option<&str>| {
+            let html = elsewhere(&d, id, home, near);
+            let mut out = String::new();
+            let mut in_tag = false;
+            for ch in html.chars() {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' => in_tag = false,
+                    _ if !in_tag => out.push(ch),
+                    _ => {}
+                }
+            }
+            out.trim().to_string()
+        };
+        // The module that the heading names is left out.
+        assert_eq!(text("c::p::near_fn", None, Some("c::p")), "");
+        // Another module of the crate, by its path within the crate.
+        assert_eq!(text("c::p::q::deeper_fn", None, Some("c::p")), "in p::q");
+        assert_eq!(text("c::p::near_fn", Some("c"), Some("c")), "in p");
+        // The crate root, by the crate.
+        assert_eq!(text("c::root_fn", None, Some("c::p")), "in c");
+        // Another crate, with its crate.
+        assert_eq!(
+            text("other::x::far_fn", Some("c"), Some("c")),
+            "in other::x"
+        );
+        assert_eq!(text("other::x::far_fn", None, Some("c")), "in other::x");
+        // Outside a graph, only another crate is named.
+        assert_eq!(text("c::p::near_fn", Some("c"), None), "");
+        assert_eq!(text("other::x::far_fn", Some("c"), None), "in other::x");
     }
 }
