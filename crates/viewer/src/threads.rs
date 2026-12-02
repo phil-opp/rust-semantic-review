@@ -66,7 +66,7 @@ pub fn place(d: &Data) -> Placement {
         d.out
             .files
             .iter()
-            .any(|f| f.path == path && (!f.analyzed || f.outside_items > 0 || !f.parts.is_empty()))
+            .any(|f| f.path == path && crate::review::is_unit_file(f))
     };
     for (i, t) in pr.threads.iter().enumerate() {
         let item = t.line.and_then(|line| {
