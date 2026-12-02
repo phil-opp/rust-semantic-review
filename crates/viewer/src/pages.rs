@@ -103,6 +103,17 @@ fn files_html(d: &Data) -> String {
     )
 }
 
+/// What ends the sidebar: on the canvas, how to zoom and move around it,
+/// then any warnings of the analysis.
+fn foot_html(app: &App) -> String {
+    let nav = if app.s.view == crate::View::Canvas {
+        crate::canvas::hints_html(app.s.side_nav)
+    } else {
+        String::new()
+    };
+    nav + &warnings_html(&app.d)
+}
+
 fn warnings_html(d: &Data) -> String {
     d.out
         .warnings
@@ -124,13 +135,13 @@ pub fn render_sidebar(app: &App) {
     if crate::outline::shown(app) {
         dom::set_html(
             "sidebar",
-            &format!("{}{}", crate::outline::html(app), warnings_html(d)),
+            &format!("{}{}", crate::outline::html(app), foot_html(app)),
         );
         return;
     }
     let files = files_html(d);
     if !modules_shown(app) {
-        dom::set_html("sidebar", &format!("{files}{}", warnings_html(d)));
+        dom::set_html("sidebar", &format!("{files}{}", foot_html(app)));
         return;
     }
     fn submodules<'a>(d: &'a Data, m: &str) -> Vec<&'a Item> {
@@ -232,7 +243,7 @@ pub fn render_sidebar(app: &App) {
         .iter()
         .map(|r| tree(app, r, &mut hidden))
         .collect();
-    let warnings = warnings_html(d);
+    let foot = foot_html(app);
     let note = if d.rust_changed() {
         ""
     } else {
@@ -262,7 +273,7 @@ pub fn render_sidebar(app: &App) {
               <div class="legend-bars"><span class="lb m-add">added</span><span class="lb m-chg">changed</span><span class="lb m-del">removed</span></div>
               <div>{}</div>
               <div>Calls resolved with: {}</div>
-            </details>{warnings}"#,
+            </details>{foot}"#,
             if app.s.view == crate::View::Overview {
                 crate::outline::overview_html(app)
             } else {

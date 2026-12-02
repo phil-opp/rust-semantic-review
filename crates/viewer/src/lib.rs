@@ -94,6 +94,9 @@ pub struct State {
     pub side_all: bool,
     /// Whether the legend at the foot of the sidebar is open.
     pub side_legend: bool,
+    /// Whether the canvas's help on zooming and moving, at the foot of its
+    /// sidebar, is open.
+    pub side_nav: bool,
     pub canvas: canvas::Canvas,
     /// What the canvas was last asked to show from outside it, for the
     /// history entry (see [`nav`]).
@@ -171,6 +174,7 @@ pub fn start() {
             show_unchanged: false,
             side_all: false,
             side_legend: false,
+            side_nav: false,
             canvas: canvas::Canvas::new(None),
             canvas_focus: None,
             canvas_graph: None,
@@ -722,6 +726,10 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
     }
     // The sidebar's legend stays open or closed when the sidebar is drawn
     // again; the browser opens or closes it.
+    if dom::closest(el, ".side-nav > summary").is_some() {
+        app.s.side_nav = !app.s.side_nav;
+        return;
+    }
     if dom::closest(el, ".side-legend > summary").is_some() {
         app.s.side_legend = !app.s.side_legend;
         return;

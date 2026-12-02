@@ -187,6 +187,13 @@ code { font-size: .92em; }
 .side-legend > summary { cursor: pointer; width: fit-content; }
 .side-legend > summary:hover { color: var(--text); }
 .side-legend[open] > summary { margin-bottom: 6px; }
+/* The canvas's help on zooming and moving, right below the list's legend.
+   Only the list for the device's pointer shows. */
+.side-legend + .side-nav { padding-top: 0; }
+.side-nav kbd { font-size: 11px; padding: 0 4px; }
+.side-nav .nw { white-space: nowrap; }
+.nav-touch { display: none; }
+@media (hover: none) and (pointer: coarse) { .side-nav .nav-mouse { display: none; } .side-nav .nav-touch { display: block; } }
 .legend-dots { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .legend-dots > span { display: inline-flex; align-items: center; gap: 5px; }
 .side-h-n { text-transform: none; letter-spacing: 0; margin-left: 4px; }
