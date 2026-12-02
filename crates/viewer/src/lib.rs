@@ -16,6 +16,7 @@ mod dom;
 mod drafts;
 mod files;
 mod graphs;
+mod help;
 mod icons;
 mod impact;
 mod indirect;
@@ -191,6 +192,7 @@ pub fn start() {
     dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
+    help::install();
     side_width::install();
     with_app(nav::start);
 }

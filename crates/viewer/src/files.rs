@@ -1635,7 +1635,7 @@ pub fn manifests_html(d: &Data) -> String {
         .collect();
     format!(
         r#"<h2>Dependencies and package settings {}</h2>{cards}"#,
-        crate::pages::help_html("Changes in Cargo.toml and lock files.")
+        crate::help::html("Changes in Cargo.toml and lock files.")
     )
 }
 
@@ -1721,7 +1721,7 @@ pub fn other_files_html(d: &Data) -> String {
     }
     let mut html = format!(
         r#"<h2>Changed files {}</h2>"#,
-        crate::pages::help_html(
+        crate::help::html(
             "Each changed file, by language, except Rust code that the sections above show as items."
         )
     );
