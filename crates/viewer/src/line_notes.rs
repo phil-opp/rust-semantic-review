@@ -812,7 +812,7 @@ pub fn on_click(app: &mut crate::App, el: &Element, ev: &web_sys::Event) -> bool
 }
 
 /// Opens the editor for a comment on the selected lines.
-fn open_new(app: &crate::App, verdict: Verdict) {
+fn open_new(app: &mut crate::App, verdict: Verdict) {
     let Some((item, keys, _)) = selected() else {
         return;
     };
@@ -839,8 +839,8 @@ fn open_new(app: &crate::App, verdict: Verdict) {
 /// The id of a comment that is being written, until it is saved.
 const NEW: &str = "lc:new";
 
-/// The dialog for writing a line comment.
-fn open_editor(app: &crate::App, id: &str, verdict: Option<Verdict>) {
+/// The dialog for writing a line comment, docked under its lines.
+fn open_editor(app: &mut crate::App, id: &str, verdict: Option<Verdict>) {
     let Some(n) = STATE.with(|s| s.borrow().notes.get(id).cloned()) else {
         return;
     };
@@ -929,6 +929,17 @@ fn open_editor(app: &crate::App, id: &str, verdict: Option<Verdict>) {
             button(Verdict::Changes, "✗ Request changes"),
         ),
     );
+    // The selected lines of a new comment, else the saved comment, which
+    // shows under its lines.
+    let sel = dom::query_all(".lc-sel");
+    let span = match (sel.first(), sel.last()) {
+        (Some(a), Some(b)) => Some((a.clone(), b.clone())),
+        _ => dom::query_all(".lc-box")
+            .into_iter()
+            .find(|b| dom::data(b, "lc-id").as_deref() == Some(id))
+            .map(|b| (b.clone(), b)),
+    };
+    crate::dock_modal(app, span);
     crate::drafts::restore_editor();
     if let Some(t) = dom::by_id("rv-text").and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
         let _ = t.focus();

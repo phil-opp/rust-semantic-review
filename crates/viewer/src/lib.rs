@@ -279,12 +279,14 @@ pub fn toast(msg: &str) {
 pub fn open_modal(title: &str, body: &str) {
     dom::set_html("modal-title", title);
     dom::set_html("modal-b", body);
+    set_docked(false);
     if let Some(m) = dom::by_id("modal") {
         dom::toggle_class(&m, "hidden", false);
     }
 }
 
 pub fn close_modal() {
+    set_docked(false);
     if let Some(m) = dom::by_id("modal") {
         dom::toggle_class(&m, "hidden", true);
         // Keys go to the page again, not to the hidden comment field.
@@ -294,6 +296,51 @@ pub fn close_modal() {
         {
             let _ = f.blur();
         }
+    }
+}
+
+fn set_docked(on: bool) {
+    if let Some(m) = dom::by_id("modal") {
+        dom::toggle_class(&m, "dock", on);
+    }
+    if let Some(b) = dom::document().body() {
+        dom::toggle_class(&b, "docked", on);
+    }
+}
+
+/// Docks the open dialog (a comment editor) to the bottom of the window,
+/// without the backdrop, so that the page stays visible and can be scrolled
+/// while the comment is written. If the dialog covers what the comment is
+/// for (from the top of `top` to the bottom of `bottom`), the page scrolls
+/// or the canvas pans until it is above the dialog, as far as it fits.
+pub fn dock_modal(app: &mut App, span: Option<(Element, Element)>) {
+    set_docked(true);
+    let (Some((top, bottom)), Some(dock)) = (span, dom::by_id("modal-box")) else {
+        return;
+    };
+    let canvas = dom::closest(&top, "#viewport");
+    let Some(view) = canvas.clone().or_else(|| dom::closest(&top, ".page")) else {
+        return;
+    };
+    let gap = 12.0;
+    // Below the headers that stick to the top of a page.
+    let view_top = view.get_bounding_client_rect().top()
+        + if canvas.is_some() {
+            0.0
+        } else {
+            stuck_cover(&top)
+        };
+    let by = (bottom.get_bounding_client_rect().bottom() - dock.get_bounding_client_rect().top()
+        + gap)
+        .min(top.get_bounding_client_rect().top() - view_top - gap);
+    if by <= 0.0 {
+        return;
+    }
+    if canvas.is_some() {
+        app.s.canvas.pan.y -= by;
+        canvas::apply_pan(&app.s.canvas);
+    } else {
+        view.scroll_by_with_x_and_y(0.0, by);
     }
 }
 
@@ -1364,8 +1411,9 @@ fn new_canvas_for(app: &mut App, unit: &str) {
     app.s.rv_hunk = None;
 }
 
-/// The dialog for writing a unit's comment.
-fn open_editor(app: &App, id: &str, verdict: review::Verdict) {
+/// The dialog for writing a unit's comment, docked under the unit's row or
+/// card.
+fn open_editor(app: &mut App, id: &str, verdict: review::Verdict) {
     let title = match verdict {
         review::Verdict::Changes => "Request changes on",
         _ => "Comment on",
@@ -1378,6 +1426,10 @@ fn open_editor(app: &App, id: &str, verdict: review::Verdict) {
         ),
         &post::editor_html(&app.d, id, verdict),
     );
+    // The whole entry, with its diff, not only the row of its buttons.
+    let row = keys::control(app, id)
+        .map(|c| dom::closest(&c, ".hunk-rv, .ientry, .card").unwrap_or_else(|| keys::row_of(&c)));
+    dock_modal(app, row.map(|r| (r.clone(), r)));
     drafts::restore_editor();
     if let Some(t) = dom::by_id("rv-text").and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
         let _ = t.focus();
@@ -1832,6 +1884,23 @@ fn reveal(control: &Element) {
 /// buttons of the item or file it is in. Else a change of an item, which
 /// the keys go to one after another, would end up under them.
 fn clear_stuck_headers(row: &Element) {
+    let cover = stuck_cover(row);
+    if let Some(row) = row.dyn_ref::<web_sys::HtmlElement>() {
+        // The headers stick at the top of the page's padding, which
+        // scrolling into view leaves out.
+        let margin = if cover > 0.0 { cover + 8.0 } else { 0.0 };
+        let _ = if margin > 0.0 {
+            row.style()
+                .set_property("scroll-margin-top", &format!("{margin}px"))
+        } else {
+            row.style().remove_property("scroll-margin-top").map(|_| ())
+        };
+    }
+}
+
+/// The height of the tallest header that sticks to the top of the page
+/// above `row`, and may cover its top.
+fn stuck_cover(row: &Element) -> f64 {
     let win = dom::window();
     let mut cover = 0.0f64;
     let mut up = row.parent_element();
@@ -1857,17 +1926,7 @@ fn clear_stuck_headers(row: &Element) {
         }
         up = a.parent_element();
     }
-    if let Some(row) = row.dyn_ref::<web_sys::HtmlElement>() {
-        // The headers stick at the top of the page's padding, which
-        // scrolling into view leaves out.
-        let margin = if cover > 0.0 { cover + 8.0 } else { 0.0 };
-        let _ = if margin > 0.0 {
-            row.style()
-                .set_property("scroll-margin-top", &format!("{margin}px"))
-        } else {
-            row.style().remove_property("scroll-margin-top").map(|_| ())
-        };
-    }
+    cover
 }
 
 /// Opens the closed groups (generated files, for example) that `el` is in.
