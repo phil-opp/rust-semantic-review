@@ -846,28 +846,39 @@ fn tests_by_module_html(d: &Data, ids: &[String], grouped: bool) -> String {
         .collect()
 }
 
-/// Module `m`'s path with its crate. The crate is named by its Cargo
-/// package, as the overview's boxes name it, since a library's crate
-/// name can say less (dora's `dora` is `dora-node-api-python`):
-/// "`core::parser`". A target that isn't the library gets a tag with its
-/// kind, and its name when that isn't the package's: "`tool::cli` bin",
-/// "`dora-cli` bin dora", "`calc` test e2e".
+/// Module `m`'s path with its crate, as code names it: "`core::parser`".
+/// A tag follows for a target that isn't a library, with its kind, and
+/// for a crate whose name says something else than its package (beyond
+/// `-` for `_`), with the package, as the overview's boxes name it:
+/// "`tool::cli` bin", "`dora` dora-node-api-python" (dora's Python node
+/// API), "`render` bin · shapes-core", "`e2e::helpers` test · core".
 fn crate_path_html(d: &Data, m: &str) -> String {
     let k = crate_of(m);
     let t = d.target(k);
-    let tag = match t.kind.as_str() {
-        "lib" => String::new(),
-        "build" => r#" <span class="cg-tag">build script</span>"#.to_string(),
-        kind if t.name == t.package => format!(r#" <span class="cg-tag">{}</span>"#, esc(kind)),
-        kind => format!(
-            r#" <span class="cg-tag">{} {}</span>"#,
-            esc(kind),
-            esc_name(&t.name)
+    let name = if t.kind == "lib" {
+        k.to_string()
+    } else {
+        t.name.replace('-', "_")
+    };
+    let kind = match t.kind.as_str() {
+        "lib" => None,
+        "build" => Some("build script"),
+        kind => Some(kind),
+    };
+    let package =
+        (t.name.replace('-', "_") != t.package.replace('-', "_")).then(|| esc_name(&t.package));
+    let tag = match (kind, package) {
+        (None, None) => String::new(),
+        (Some(kind), None) => format!(r#" <span class="cg-tag">{}</span>"#, esc(kind)),
+        (None, Some(p)) => format!(r#" <span class="cg-tag" title="Its package">{p}</span>"#),
+        (Some(kind), Some(p)) => format!(
+            r#" <span class="cg-tag" title="Its kind of target and its package">{} · {p}</span>"#,
+            esc(kind)
         ),
     };
     format!(
         "<code>{}{}</code>{tag}",
-        esc_name(&t.package),
+        esc_name(&name),
         esc_name(&m[k.len()..])
     )
 }
@@ -2031,7 +2042,7 @@ mod tests {
     }
 
     #[test]
-    fn crates_are_named_by_their_package_with_a_tag_for_other_targets() {
+    fn crate_paths_are_tagged_with_their_kind_and_a_package_named_otherwise() {
         let mut d = data(Vec::new());
         let target = |package: &str, kind: &str, name: &str| model::CrateTarget {
             package: package.into(),
@@ -2042,6 +2053,7 @@ mod tests {
         d.out.meta.targets = [
             ("py", target("node-api-python", "lib", "py")),
             ("bin:tool", target("tool", "bin", "tool")),
+            ("lib_name", target("lib-name", "lib", "lib_name")),
             ("bin:cli", target("cli-pkg", "bin", "cli")),
             ("test:e2e", target("core", "test", "e2e")),
         ]
@@ -2061,11 +2073,12 @@ mod tests {
             }
             out
         };
-        assert_eq!(text("py::sample"), "node-api-python::sample");
-        assert_eq!(text("py"), "node-api-python");
+        assert_eq!(text("py::sample"), "py::sample node-api-python");
+        assert_eq!(text("py"), "py node-api-python");
         assert_eq!(text("bin:tool::cmd"), "tool::cmd bin");
-        assert_eq!(text("bin:cli"), "cli-pkg bin cli");
-        assert_eq!(text("test:e2e::helpers"), "core::helpers test e2e");
+        assert_eq!(text("bin:cli"), "cli bin · cli-pkg");
+        assert_eq!(text("test:e2e::helpers"), "e2e::helpers test · core");
+        assert_eq!(text("lib_name"), "lib_name");
         // Without the target, as a lone crate: by its id.
         assert_eq!(text("c::p"), "c::p");
     }
