@@ -384,8 +384,19 @@ a.ref:hover { text-decoration: underline; }
 .irow.removed .sigbox .sig { text-decoration: line-through; text-decoration-color: var(--removed); }
 .collapsed-note { color: var(--muted); font-size: 13px; padding: 6px 0; }
 .empty-state { color: var(--muted); padding: 20px 0; }
-/* Section explanations live in a hover tooltip instead of an intro paragraph. */
-.help { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border: 1px solid var(--border); border-radius: 50%; font: 600 10px var(--sans); color: var(--muted); cursor: help; vertical-align: middle; }
+/* Section explanations live in a popover instead of an intro paragraph
+   (see help.rs): on hover, on keyboard focus, and kept open by a tap or
+   click. On a touch screen, the popover also shows a tapped badge's title. */
+button.help { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: none; box-shadow: none; font: 600 10px var(--sans); line-height: 1; color: var(--muted); cursor: help; vertical-align: middle; }
+button.help:hover, button.help[aria-expanded="true"] { background: none; color: var(--text); border-color: var(--muted); }
+/* A finger needs a larger target than the 15px circle. */
+@media (hover: none) and (pointer: coarse) { button.help::after { content: ""; position: absolute; inset: -12px; } }
+#help-tip {
+  position: fixed; z-index: 100; display: none; max-width: min(360px, calc(100vw - 16px));
+  background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 8px;
+  padding: 8px 11px; font: 400 13px/1.45 var(--sans); color: var(--text); white-space: pre-line; overflow-wrap: anywhere;
+}
+#help-tip.open { display: block; }
 .h-note { font: 400 13px var(--sans); color: var(--muted); margin-left: 6px; }
 .page h3.files-group { font: 600 14px var(--sans); margin: 18px 0 6px; color: var(--muted); }
 .crumbs { font-family: var(--mono); font-size: 14px; margin-bottom: 8px; }
@@ -824,6 +835,10 @@ details.private-def .sigbox { margin-top: 4px; }
 .impl-line { display: flex; align-items: center; gap: 8px; margin: 10px 0 0 18px; font-size: 13px; }
 .impl-line code { background: none; font-size: var(--code-size); }
 .impl-line .grow { flex: 1; }
+/* An impl that heads a card (its methods follow inside): its header is the
+   card's title, like a type's name on its card. */
+.ientry > .impl-line:first-child, .whole > .impl-line:first-child { margin: 0 0 8px; }
+.ientry > .impl-line:first-child > code, .whole > .impl-line:first-child > code { font-size: 15px; font-weight: 600; }
 .impl-line.removed code { text-decoration: line-through; text-decoration-color: var(--removed); }
 
 /* Structure view: segmented mode switch. */
@@ -1463,6 +1478,22 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-pkg .irow.cgraph { background: var(--bg); }
 .cg-pkg-h + .irow.cgraph, .cg-tgt + .irow.cgraph { margin-top: 0; }
 .cg-pkg .irow.cgraph + .cg-tgt { margin-top: 10px; }
+/* A graph's summary or a crate's box folds to its heading, by its button
+   or, in review mode, once all of it is reviewed (see `graphs::fold_html`). */
+.cg-pkg-h { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.cg-pkg-title { min-width: 0; }
+.cg-pkg-sub { display: inline-flex; flex-wrap: wrap; gap: 0 10px; font: 400 13px var(--sans); }
+.cg-pkg-sub > .rv-group { margin-left: 0; }
+.cg-fold-btn { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; margin: 0 -4px 0 -6px; padding: 0; border: none; border-radius: 6px; background: none; box-shadow: none; color: var(--muted); cursor: pointer; }
+.cg-fold-btn:hover { background: var(--bg-alt); color: var(--text); }
+.cg-pkg-h > .cg-fold-btn:hover { background: var(--bg); }
+.cg-fold-btn .icon { width: 16px; height: 16px; fill: currentColor; transition: transform .1s; }
+.cgraph.cgf-shut > .ihead > .cg-fold-btn .icon, .reviewing .cgraph.cgf-done:not(.cgf-open) > .ihead > .cg-fold-btn .icon,
+.cg-pkg.cgf-shut > .cg-pkg-h > .cg-fold-btn .icon, .reviewing .cg-pkg.cgf-done:not(.cgf-open) > .cg-pkg-h > .cg-fold-btn .icon { transform: rotate(-90deg); }
+.cgraph.cgf-shut > .cg-facts, .reviewing .cgraph.cgf-done:not(.cgf-open) > .cg-facts { display: none; }
+.cg-pkg.cgf-shut > :not(.cg-pkg-h), .reviewing .cg-pkg.cgf-done:not(.cgf-open) > :not(.cg-pkg-h) { display: none; }
+.cg-pkg.cgf-shut, .reviewing .cg-pkg.cgf-done:not(.cgf-open) { padding-bottom: 0; }
+@media (max-width: 760px) { .cg-fold-btn { width: 32px; height: 32px; margin: -4px -6px -4px -8px; } }
 /* A module or integration test over its changed tests. */
 .cg-mod-h { font: 400 13px var(--sans); color: var(--muted); margin: 6px 0 2px; overflow-wrap: anywhere; }
 .cg-mod-h:first-child { margin-top: 0; }

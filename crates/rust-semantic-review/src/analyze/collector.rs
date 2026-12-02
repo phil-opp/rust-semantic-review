@@ -217,8 +217,11 @@ impl<'a> Collector<'a> {
                 self.refs.insert(key, r);
             }
         }
+        // Inside a macro, a function's path may be part of a call that only
+        // type information can confirm (see `semantic`); any other item
+        // named there is used.
         if let Some(id) = res.id
-            && !self.in_macro
+            && (!self.in_macro || !self.an.kinds.get(&id).is_some_and(|k| k.is_callable()))
         {
             self.targets.insert(id);
         }
@@ -230,8 +233,13 @@ impl<'a> Collector<'a> {
         let normalize = std::mem::replace(&mut self.normalize, false);
         let in_macro = std::mem::replace(&mut self.in_macro, true);
         if let Ok(exprs) = parser.parse2(tokens.clone()) {
+            self.visit_format_captures(&exprs);
             for mut expr in exprs {
-                self.visit_expr_mut(&mut expr);
+                match &mut expr {
+                    // The name of a named argument is no path.
+                    Expr::Assign(a) if named_arg(a).is_some() => self.visit_expr_mut(&mut a.right),
+                    _ => self.visit_expr_mut(&mut expr),
+                }
             }
         } else if let Ok(mut block) = syn::parse2::<syn::Block>(quote::quote!({ #tokens })) {
             self.visit_block_mut(&mut block);
@@ -239,6 +247,95 @@ impl<'a> Collector<'a> {
         self.normalize = normalize;
         self.in_macro = in_macro;
     }
+
+    /// Resolves the names that string literal arguments of a macro call
+    /// capture as format arguments (`format!("{API}/x")`), except the
+    /// call's named arguments (`t = …`).
+    fn visit_format_captures(&mut self, args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>) {
+        let named: Vec<String> = args
+            .iter()
+            .filter_map(|a| match a {
+                Expr::Assign(a) => named_arg(a).map(|i| i.to_string()),
+                _ => None,
+            })
+            .collect();
+        for arg in args {
+            let Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(lit),
+                ..
+            }) = arg
+            else {
+                continue;
+            };
+            for name in format_captures(&lit.value()) {
+                if named.contains(&name) {
+                    continue;
+                }
+                // Not a keyword (`{self}`) or otherwise invalid.
+                let Ok(mut ident) = syn::parse_str::<syn::Ident>(&name) else {
+                    continue;
+                };
+                ident.set_span(lit.span());
+                let mut path = syn::Path::from(ident);
+                self.handle_path(&mut path, Some(Ns::Value));
+            }
+        }
+    }
+}
+
+/// The name of a named macro argument (`t = x` in `format!("{t}", t = x)`).
+fn named_arg(a: &syn::ExprAssign) -> Option<&syn::Ident> {
+    match &*a.left {
+        Expr::Path(p) => p.path.get_ident(),
+        _ => None,
+    }
+}
+
+/// The names a format string captures: `{name}`, `{name:?}` and the
+/// `width$` and `precision$` of a format spec (`{:>w$.p$}`).
+fn format_captures(s: &str) -> Vec<String> {
+    let is_name = |n: &str| {
+        n.chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && n.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && n != "_"
+    };
+    let mut names = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find(['{', '}']) {
+        // `{{` and `}}` are escaped braces.
+        if rest[i..].starts_with("{{") || rest[i..].starts_with("}}") {
+            rest = &rest[i + 2..];
+            continue;
+        }
+        if rest[i..].starts_with('}') {
+            rest = &rest[i + 1..];
+            continue;
+        }
+        let Some(end) = rest[i..].find('}') else {
+            break;
+        };
+        let inner = &rest[i + 1..i + end];
+        let (arg, spec) = inner.split_once(':').unwrap_or((inner, ""));
+        let arg = arg.trim();
+        if is_name(arg) {
+            names.push(arg.to_string());
+        }
+        // Every part but the last is followed by `$`.
+        let parts: Vec<&str> = spec.split('$').collect();
+        for part in &parts[..parts.len() - 1] {
+            let tail = part
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            if is_name(tail) {
+                names.push(tail.to_string());
+            }
+        }
+        rest = &rest[i + end + 1..];
+    }
+    names
 }
 
 impl VisitMut for Collector<'_> {
@@ -439,5 +536,18 @@ impl<'ast> syn::visit::Visit<'ast> for Bindings {
                 self.visit_block(&block);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_captures;
+
+    #[test]
+    fn format_string_captures() {
+        assert_eq!(format_captures("{API}{path}"), ["API", "path"]);
+        assert_eq!(format_captures("{} {0} {x:?} {{y}} }}"), ["x"]);
+        assert_eq!(format_captures("{:>w$.p$} {v:.*}"), ["w", "p", "v"]);
+        assert_eq!(format_captures("{ _ } {r#type}"), Vec::<String>::new());
     }
 }

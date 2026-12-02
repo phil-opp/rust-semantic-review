@@ -16,6 +16,7 @@ mod dom;
 mod drafts;
 mod files;
 mod graphs;
+mod help;
 mod icons;
 mod impact;
 mod indirect;
@@ -191,6 +192,7 @@ pub fn start() {
     dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
+    help::install();
     side_width::install();
     with_app(nav::start);
 }
@@ -315,6 +317,11 @@ thread_local! {
     /// too, but no `mouseout` follows, so a hover preview it opened would
     /// stay on top of the page.
     static TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the last pointer was a finger.
+pub fn touch() -> bool {
+    TOUCH.get()
 }
 
 fn note_pointer(ev: &PointerEvent) {
@@ -796,6 +803,12 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         }
         return;
     }
+    // A call graph's summary or a crate's box of them on the overview,
+    // folded to its heading or unfolded.
+    if let Some(b) = dom::closest(el, "[data-cg-fold]") {
+        graphs::on_fold_click(&b);
+        return;
+    }
     // A reviewed call graph's card of diffs, folded to its heading.
     if let Some(b) = dom::closest(el, "[data-cgi-toggle]") {
         if let Some(sec) = dom::closest(&b, ".cgi") {
@@ -1155,7 +1168,7 @@ fn load_marks(app: &mut App, loaded: Result<String, String>) {
 /// For a hunk: moves on to the item's next hunk without a verdict, and
 /// when there is none, gives the item the verdict its hunks add up to.
 /// With `same`, an approval also approves the open items with the same
-/// change (see `review::mark_same_change`).
+/// change, and a new impl's or trait's members (see `review::mark_together`).
 fn save_verdict(app: &mut App, id: &str, verdict: review::Verdict, text: String, same: bool) {
     // Only a unit that the review steps (Next ▸, a key, the verdict
     // before) went to moves on to the next one. One that the reviewer
@@ -1198,7 +1211,7 @@ fn save_verdict(app: &mut App, id: &str, verdict: review::Verdict, text: String,
             review::set_mark(&app.d, &item, Some(note));
         }
         if same && review::note(&item).verdict == review::Verdict::Approve {
-            review::mark_same_change(&app.d, &item);
+            review::mark_together(&app.d, &item);
         }
         pages::render_sidebar(app);
         if guided {
@@ -1209,7 +1222,7 @@ fn save_verdict(app: &mut App, id: &str, verdict: review::Verdict, text: String,
         return;
     }
     if same && verdict == review::Verdict::Approve {
-        review::mark_same_change(&app.d, id);
+        review::mark_together(&app.d, id);
     }
     pages::render_sidebar(app);
     if guided {
@@ -1796,6 +1809,7 @@ fn mark_current_later() {
 /// Scrolls the row of a review control into view and highlights it.
 fn reveal(control: &Element) {
     open_groups_around(control);
+    graphs::unfold_around(control);
     listing::focus_around(control);
     let row = keys::row_of(control);
     clear_stuck_headers(&row);

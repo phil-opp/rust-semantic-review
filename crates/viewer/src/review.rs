@@ -159,6 +159,20 @@ struct Review {
     /// For each item whose only change is names that refer to other items
     /// (see [`retarget_key`]), the other items with the same change.
     same: HashMap<String, Vec<String>>,
+    /// For each new or removed impl or trait, its members that are new or
+    /// removed with it (see [`whole_members`]).
+    members: HashMap<String, Members>,
+}
+
+/// See [`whole_members`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Members {
+    ids: Vec<String>,
+    /// "impl" or "trait".
+    of: &'static str,
+    /// Whether they are all methods (else also associated types and
+    /// constants).
+    methods: bool,
 }
 
 /// One separate change in an item's or a file's diff.
@@ -1032,6 +1046,13 @@ pub fn load(d: &Data) {
             .filter_map(|(id, _)| d.item(id))
             .filter(|it| is_unit_item(it)),
     );
+    let members = whole_members(
+        d,
+        units
+            .iter()
+            .filter_map(|(id, _)| d.item(id))
+            .filter(|it| is_unit_item(it)),
+    );
     crate::line_notes::load(&key);
     REVIEW.with(|r| {
         *r.borrow_mut() = Review {
@@ -1059,6 +1080,7 @@ pub fn load(d: &Data) {
                 .unwrap_or_default(),
             stayed: None,
             same,
+            members,
         }
     });
     apply_mode();
@@ -1117,6 +1139,50 @@ fn same_changes<'a>(items: impl IntoIterator<Item = &'a Item>) -> HashMap<String
         }
     }
     out
+}
+
+/// For each new or removed impl or trait, its methods and other members
+/// that are new or removed with it, which approving it can cover: a new
+/// impl's header rarely needs a review of its own. A trait's impls are
+/// not its members here, as they belong to their types.
+fn whole_members<'a>(
+    d: &Data,
+    items: impl IntoIterator<Item = &'a Item>,
+) -> HashMap<String, Members> {
+    items
+        .into_iter()
+        .filter(|it| matches!(it.info.kind, Kind::Impl | Kind::Trait))
+        .filter(|it| matches!(it.status, Status::Added | Status::Removed))
+        .filter_map(|it| {
+            let members: Vec<&Item> = d
+                .members(it)
+                .into_iter()
+                .filter(|m| m.info.kind != Kind::Impl && m.status == it.status)
+                .filter(|m| is_unit_item(m))
+                .collect();
+            (!members.is_empty()).then(|| {
+                let m = Members {
+                    ids: members.iter().map(|m| m.info.id.clone()).collect(),
+                    of: it.info.kind.label(),
+                    methods: members.iter().all(|m| m.info.kind.is_callable()),
+                };
+                (it.info.id.clone(), m)
+            })
+        })
+        .collect()
+}
+
+/// The members of new or removed impl or trait `id` (see
+/// [`whole_members`]) that still need a review.
+fn open_members_of(id: &str) -> Members {
+    let mut m = REVIEW.with(|r| r.borrow().members.get(id).cloned().unwrap_or_default());
+    m.ids.retain(|o| mark(o) != Some(Mark::Done));
+    m
+}
+
+/// The ids of [`open_members_of`].
+pub fn open_members(id: &str) -> Vec<String> {
+    open_members_of(id).ids
 }
 
 /// The other items with the same change as `id` (see [`same_changes`])
@@ -1550,10 +1616,12 @@ pub fn set_mark(d: &Data, id: &str, note: Option<Note>) {
 }
 
 /// Approves the other items with the same change as `id` (see
-/// [`open_same_change`]), without a comment: one on `id` stays there,
-/// rather than being repeated once per item in a posted review.
-pub fn mark_same_change(d: &Data, id: &str) {
-    for other in open_same_change(id) {
+/// [`open_same_change`]) and, for a new or removed impl or trait, its
+/// members that still need a review (see [`open_members`]), without a
+/// comment: one on `id` stays there, rather than being repeated once per
+/// item in a posted review.
+pub fn mark_together(d: &Data, id: &str) {
+    for other in open_same_change(id).into_iter().chain(open_members(id)) {
         set_mark(d, &other, Some(Note::default()));
     }
 }
@@ -1636,6 +1704,13 @@ pub fn open_count<'a>(ids: impl IntoIterator<Item = &'a str>) -> usize {
     ids.into_iter()
         .filter(|id| matches!(mark(id), Some(Mark::Open | Mark::Stale)))
         .count()
+}
+
+/// Whether a group of units is reviewed: at least one has a mark (so not
+/// before the review starts) and none needs a review any more. Such a
+/// group starts folded on the overview in review mode.
+pub fn all_reviewed<'a>(ids: impl IntoIterator<Item = &'a str> + Clone) -> bool {
+    ids.clone().into_iter().any(|id| mark(id).is_some()) && open_count(ids) == 0
 }
 
 /// The first unit after `after` (or from the start) in review order (see
@@ -1784,6 +1859,20 @@ fn actions(id: &str) -> String {
         return format!(
             r#"<span class="rv-same" title="Their only change is the same: the same names now refer to the same other items.">Same change as {others}.</span><button class="rv-btn approve" data-rv-act="approve" data-rv-all title="Approve this item and the {same} others, and go on to the next item if Next ▸ led here, except on the canvas (a)">✓ Approve all {all}</button><button class="rv-btn approve" data-rv-act="approve" title="Approve only this item">✓ Only this</button><button class="rv-btn changes" data-rv-act="changes" title="Say what to change in this item (r)">✗ Request changes</button><button class="rv-btn comment" data-rv-act="comment" title="Comment on this item (c)">✎ Comment</button>"#,
             all = same + 1
+        );
+    }
+    let members = open_members_of(id);
+    if !members.ids.is_empty() {
+        let n = members.ids.len();
+        let noun = if members.methods { "method" } else { "item" };
+        let what = if n == 1 {
+            format!("its {noun}")
+        } else {
+            format!("its {n} {noun}s")
+        };
+        let kind = members.of;
+        return format!(
+            r#"<button class="rv-btn approve" data-rv-act="approve" data-rv-all title="Approve the {kind} and {what} not reviewed yet, and go on to the next item if Next ▸ led here, except on the canvas (a)">✓ Approve all</button><button class="rv-btn changes" data-rv-act="changes" title="Say what to change in this {kind} (r)">✗ Request changes</button><button class="rv-btn comment" data-rv-act="comment" title="Comment on this {kind} (c)">✎ Comment</button>"#
         );
     }
     let n = hunks_of(id).len();
@@ -1944,7 +2033,8 @@ fn update_groups() {
         dom::toggle_class(&el, "done", done);
     }
     for el in dom::query_all(".rv-group") {
-        let Some(row) = dom::closest(&el, ".irow") else {
+        // A row, or a crate's box of call graphs on the overview.
+        let Some(row) = dom::closest(&el, ".irow, .cg-pkg") else {
             continue;
         };
         let ids: Vec<String> = dom::query_all_in(&row, "[data-rv-it]")
@@ -2028,6 +2118,66 @@ pub fn update_progress() {
 mod tests {
     use super::*;
     use model::{Meta, Output, Status};
+
+    /// A new impl can be approved with its new methods, or alone.
+    #[test]
+    fn a_new_impl_is_approved_with_its_methods() {
+        let item = |id: &str, kind, status| Item {
+            info: model::ItemInfo {
+                id: id.into(),
+                kind,
+                module: "c".into(),
+                ..Default::default()
+            },
+            status,
+            ..Default::default()
+        };
+        let imp_id = "c::<impl Write for Vec<u8>>";
+        let write_now = "c::<impl Write for Vec<u8>>::write_now";
+        let flush = "c::<impl Write for Vec<u8>>::flush";
+        let mut imp = item(imp_id, Kind::Impl, Status::Added);
+        imp.info.children = vec![write_now.into(), flush.into()];
+        let items = [
+            imp,
+            item(write_now, Kind::Method, Status::Added),
+            // Changed, not new with the impl: not covered.
+            item(flush, Kind::Method, Status::Changed),
+        ];
+        let d = Data::new(model::Output {
+            meta: Default::default(),
+            crates: vec!["c".into()],
+            items: items
+                .into_iter()
+                .map(|it| (it.info.id.clone(), it))
+                .collect(),
+            externals: Default::default(),
+            files: Vec::new(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let members = whole_members(&d, d.items());
+        assert_eq!(members.len(), 1);
+        REVIEW.with(|r| {
+            *r.borrow_mut() = Review {
+                members,
+                ..Default::default()
+            }
+        });
+        let html = actions(imp_id);
+        assert!(html.contains("data-rv-all"), "{html}");
+        assert!(html.contains("✓ Approve all</button>"), "{html}");
+        assert!(html.contains("and its method not reviewed yet"), "{html}");
+        assert_eq!(open_members(imp_id), [write_now]);
+        // Once the method is reviewed, the impl's buttons are the usual
+        // ones.
+        REVIEW.with(|r| {
+            let mut r = r.borrow_mut();
+            r.prints.insert(write_now.into(), 1);
+            r.marks.insert(write_now.into(), 1);
+        });
+        assert_eq!(actions(imp_id), ACTIONS);
+        REVIEW.with(|r| *r.borrow_mut() = Review::default());
+    }
 
     fn item(id: &str, kind: Kind, module: &str, file: &str, line: usize, status: Status) -> Item {
         let mut it = Item {
@@ -2294,6 +2444,7 @@ mod tests {
                 saved: Vec::new(),
                 stayed: None,
                 same: HashMap::new(),
+                members: HashMap::new(),
             }
         });
     }

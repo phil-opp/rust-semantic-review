@@ -245,6 +245,14 @@ pub fn code_html(d: &Data, text: &str, links: Links) -> String {
                 .map_or(chars.len(), |p| i + p);
             span(&mut out, "cm", &chars[i..end]);
             i = end;
+        } else if c == '/' && next == Some('*') {
+            // A block comment, such as the `/* 20 lines */` of an elided
+            // value.
+            let end = (i + 2..chars.len())
+                .find(|&j| chars[j - 1] == '*' && chars[j] == '/' && j > i + 2)
+                .map_or(chars.len(), |j| j + 1);
+            span(&mut out, "cm", &chars[i..end]);
+            i = end;
         } else if c == '"'
             || (c == 'r' && matches!(next, Some('"') | Some('#')) && is_raw_string(&chars[i..]))
         {

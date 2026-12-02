@@ -20,7 +20,7 @@
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
 use crate::graphs::{Graph, Graphs};
-use model::{Item, Kind};
+use model::{Item, Kind, Status};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -249,7 +249,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
     } else {
         format!(
             r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
-            crate::pages::help_html(
+            crate::help::html(
                 "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to. Changed tests that reach no graph follow the changed files, at the end of the page."
             )
         )
@@ -260,7 +260,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
     } else {
         format!(
             r#"<h2>Diffs of other tests {}</h2>{body}"#,
-            crate::pages::help_html(
+            crate::help::html(
                 "The changed tests and test helpers that reach no call graph, with their diffs, by module or integration test. They come last, after the changes to the code itself."
             )
         )
@@ -372,9 +372,7 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     // A section whose items are all reviewed starts folded to its heading
     // in review mode. Only when the overview is rendered, so that the
     // last mark doesn't fold the items away under the pointer.
-    let units = s.groups.iter().flatten().map(String::as_str);
-    let reviewed = units.clone().any(|id| crate::review::mark(id).is_some())
-        && crate::review::open_count(units) == 0;
+    let reviewed = crate::review::all_reviewed(s.groups.iter().flatten().map(String::as_str));
     let (class, toggle) = if reviewed {
         (
             "cgi cgi-done",
@@ -583,11 +581,13 @@ fn group_html(
     with_module: bool,
     reach_above: bool,
 ) -> String {
-    let rows: String = ids
+    let rows: Vec<String> = ids
         .iter()
         .enumerate()
-        .filter_map(|(k, id)| Some((k, d.item(id)?)))
-        .map(|(k, it)| {
+        .map(|(k, id)| {
+            let Some(it) = d.item(id) else {
+                return String::new();
+            };
             let caller = callers.get(it.info.id.as_str()).map_or("", String::as_str);
             let lead = format!("{caller}{}", trait_line_html(d, it, &ids[..k]));
             if k == 0 {
@@ -599,12 +599,49 @@ fn group_html(
             }
         })
         .collect();
-    let class = if reach_above {
-        "ientry reach-above"
+    let mut class = if reach_above {
+        "ientry reach-above".to_string()
     } else {
-        "ientry"
+        "ientry".to_string()
     };
-    format!(r#"<div class="{class}">{rows}</div>"#)
+    // A new or removed impl or trait and its members that are new or
+    // removed with it, which its approval covers (see
+    // `review::open_members`), in one marked card.
+    let mut html = String::new();
+    let mut k = 0;
+    while k < ids.len() {
+        let whole = d
+            .item(&ids[k])
+            .filter(|it| matches!(it.info.kind, Kind::Impl | Kind::Trait))
+            .filter(|it| matches!(it.status, Status::Added | Status::Removed));
+        let end = whole.map_or(k + 1, |w| {
+            k + 1
+                + ids[k + 1..]
+                    .iter()
+                    .take_while(|m| {
+                        d.item(m).is_some_and(|m| {
+                            m.status == w.status
+                                && m.info.parent.as_deref() == Some(w.info.id.as_str())
+                        })
+                    })
+                    .count()
+        });
+        let part = rows[k..end].concat();
+        match whole.filter(|_| end > k + 1) {
+            // The whole group: marked as a whole.
+            Some(w) if k == 0 && end == ids.len() => {
+                class.push_str(&format!(" whole whole-{}", w.status.css()));
+                html.push_str(&part);
+            }
+            Some(w) => html.push_str(&format!(
+                r#"<div class="whole whole-{}">{part}</div>"#,
+                w.status.css()
+            )),
+            None => html.push_str(&part),
+        }
+        k = end;
+    }
+    format!(r#"<div class="{class}">{html}</div>"#)
 }
 
 /// For a trait's method, or a method of a trait impl, that is not listed

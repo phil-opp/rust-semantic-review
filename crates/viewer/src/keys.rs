@@ -216,7 +216,8 @@ fn verdict(app: &mut App, v: Verdict) {
         // Keeps a comment written earlier.
         let text = review::note(&id).text;
         // Like the first approve button: for an item with the same change
-        // as others, "Approve all".
+        // as others, "Approve all"; for a new impl or trait, "Approve all" with
+        // its methods.
         crate::save_verdict(app, &id, v, text, true);
     } else {
         crate::open_editor(app, &id, v);

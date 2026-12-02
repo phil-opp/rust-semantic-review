@@ -338,7 +338,7 @@ pub fn overview_html(d: &Data) -> String {
     };
     format!(
         r#"<h2>Review threads {} <span class="h-note">{}</span></h2><div class="rt-overview">{placed}{rest}</div>"#,
-        crate::pages::help_html(
+        crate::help::html(
             "The pull request's review threads on GitHub when this page was built. Each is also shown under its line, in the item's source."
         ),
         count_label(&refs)
