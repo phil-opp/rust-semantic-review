@@ -384,8 +384,19 @@ a.ref:hover { text-decoration: underline; }
 .irow.removed .sigbox .sig { text-decoration: line-through; text-decoration-color: var(--removed); }
 .collapsed-note { color: var(--muted); font-size: 13px; padding: 6px 0; }
 .empty-state { color: var(--muted); padding: 20px 0; }
-/* Section explanations live in a hover tooltip instead of an intro paragraph. */
-.help { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border: 1px solid var(--border); border-radius: 50%; font: 600 10px var(--sans); color: var(--muted); cursor: help; vertical-align: middle; }
+/* Section explanations live in a popover instead of an intro paragraph
+   (see help.rs): on hover, on keyboard focus, and kept open by a tap or
+   click. On a touch screen, the popover also shows a tapped badge's title. */
+button.help { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: none; box-shadow: none; font: 600 10px var(--sans); line-height: 1; color: var(--muted); cursor: help; vertical-align: middle; }
+button.help:hover, button.help[aria-expanded="true"] { background: none; color: var(--text); border-color: var(--muted); }
+/* A finger needs a larger target than the 15px circle. */
+@media (hover: none) and (pointer: coarse) { button.help::after { content: ""; position: absolute; inset: -12px; } }
+#help-tip {
+  position: fixed; z-index: 100; display: none; max-width: min(360px, calc(100vw - 16px));
+  background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 8px;
+  padding: 8px 11px; font: 400 13px/1.45 var(--sans); color: var(--text); white-space: pre-line; overflow-wrap: anywhere;
+}
+#help-tip.open { display: block; }
 .h-note { font: 400 13px var(--sans); color: var(--muted); margin-left: 6px; }
 .page h3.files-group { font: 600 14px var(--sans); margin: 18px 0 6px; color: var(--muted); }
 .crumbs { font-family: var(--mono); font-size: 14px; margin-bottom: 8px; }
