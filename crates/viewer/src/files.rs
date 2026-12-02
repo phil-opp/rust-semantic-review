@@ -1233,7 +1233,7 @@ fn version_parts(v: &str) -> (Vec<u64>, bool) {
 /// What an update from `old` to `new` is: a downgrade, or which part of
 /// the version changed. For Cargo, by its semver rules: a change of the
 /// leftmost non-zero part is breaking (`0.3` to `0.4` is), others are
-/// compatible.
+/// compatible and get no label (an empty one).
 fn bump(old: &str, new: &str, cargo: bool) -> (&'static str, &'static str) {
     let ((a, a_pre), (b, b_pre)) = (version_parts(old), version_parts(new));
     let n = a.len().max(b.len()).max(3);
@@ -1253,7 +1253,8 @@ fn bump(old: &str, new: &str, cargo: bool) -> (&'static str, &'static str) {
         if first <= leftmost {
             ("lk-major", "breaking")
         } else {
-            ("", "compatible")
+            // Unlabeled: what Cargo picks by itself.
+            ("", "")
         }
     } else {
         match first {
@@ -1261,6 +1262,15 @@ fn bump(old: &str, new: &str, cargo: bool) -> (&'static str, &'static str) {
             1 => ("", "minor"),
             _ => ("", "patch"),
         }
+    }
+}
+
+/// The label of an update, if it gets one: a compatible Cargo update
+/// doesn't.
+fn bump_html(old: &str, new: &str, cargo: bool) -> String {
+    match bump(old, new, cargo) {
+        (_, "") => String::new(),
+        (class, label) => format!(r#"<span class="lk-bump {class}">{label}</span>"#),
     }
 }
 
@@ -1705,24 +1715,16 @@ fn lock_html(d: &Data, path: &str, list: &[LockChange]) -> String {
             )
         } else {
             let (what, links) = match (gone.as_slice(), came.as_slice()) {
-                ([o], [n]) => {
-                    let (class, label) = bump(o, n, cargo);
-                    (
-                        format!(r#"<span class="lk-bump {class}">{label}</span>"#),
-                        crate_links(c, Some(o), n),
-                    )
-                }
+                ([o], [n]) => (bump_html(o, n, cargo), crate_links(c, Some(o), n)),
                 // From several versions to one: compared with the newest.
-                ([.., o], [n]) => {
-                    let (class, label) = bump(o, n, cargo);
-                    (
-                        format!(
-                            r#"<span class="lk-bump {class}">{label}</span><div class="note">from {} versions to one</div>"#,
-                            gone.len()
-                        ),
-                        crate_links(c, Some(o), n),
-                    )
-                }
+                ([.., o], [n]) => (
+                    format!(
+                        r#"{}<div class="note">from {} versions to one</div>"#,
+                        bump_html(o, n, cargo),
+                        gone.len()
+                    ),
+                    crate_links(c, Some(o), n),
+                ),
                 ([], [.., n]) => (
                     r#"<span class="lk-bump">another version added</span>"#.to_string(),
                     crate_links(c, None, n),
@@ -2121,10 +2123,10 @@ mod tests {
 
     #[test]
     fn version_bumps() {
-        assert_eq!(bump("1.0.200", "1.0.210", true).1, "compatible");
+        assert_eq!(bump("1.0.200", "1.0.210", true).1, "");
         assert_eq!(bump("1.4.0", "2.0.0", true).1, "breaking");
         assert_eq!(bump("0.3.9", "0.4.0", true).1, "breaking");
-        assert_eq!(bump("0.3.9", "0.3.10", true).1, "compatible");
+        assert_eq!(bump("0.3.9", "0.3.10", true).1, "");
         assert_eq!(bump("0.0.3", "0.0.4", true).1, "breaking");
         assert_eq!(bump("2.31.0", "2.32.0", false).1, "minor");
         assert_eq!(bump("1.2.0", "1.1.9", true).1, "downgrade");
