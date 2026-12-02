@@ -27,7 +27,9 @@
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
 use model::{Item, Kind, Status};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use web_sys::Element;
 
 /// Rows of a graph shown before the rest is folded.
 const SHOWN_ROWS: usize = 12;
@@ -1258,18 +1260,7 @@ pub fn graph_html(
             &format!(r#"<ul class="cg-tree">{shown}</ul>{folded}"#),
         )
     };
-    let ids = g
-        .rows
-        .iter()
-        .map(|r| r.id.as_str())
-        .chain(g.own_types().map(String::as_str))
-        .chain(
-            g.tests
-                .iter()
-                .chain(&g.helpers)
-                .filter(|t| d.item(t).is_some_and(changed))
-                .map(String::as_str),
-        );
+    let ids = graph_ids(d, g);
     // "Graph 2 of 5", so that a graph's summary and its card of diffs
     // can be matched up. The card's heading says it already.
     let number = if in_section {
@@ -1292,8 +1283,9 @@ pub fn graph_html(
             entries_html(d, g, home),
         );
     }
+    let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
     format!(
-        r#"<div class="irow cgraph" id="cgraph-{i}"><div class="ihead"><span class="cg-roots">{head}{more_roots}</span></div>
+        r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
         <div class="cg-sub">{count}<span class="rv-group">{}</span></div>
         <div class="cg-facts">{}{calls}{}{}</div></div>"#,
@@ -1329,6 +1321,125 @@ pub fn graph_html(
             "Tests",
             &tests_html(d, &g.tests, &g.helpers, home, root_module(d, g))
         ),
+    )
+}
+
+/// The units that a graph's summary lists, whose review state it shows:
+/// its functions, the types and constants only it uses, and its changed
+/// tests and test helpers.
+fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
+    g.rows
+        .iter()
+        .map(|r| r.id.as_str())
+        .chain(g.own_types().map(String::as_str))
+        .chain(
+            g.tests
+                .iter()
+                .chain(&g.helpers)
+                .filter(|t| d.item(t).is_some_and(changed))
+                .map(String::as_str),
+        )
+        .collect()
+}
+
+thread_local! {
+    /// The graph summaries and crate boxes of the overview that the reader
+    /// unfolded (`true`) or folded (`false`), by key (see [`fold_html`]).
+    /// Kept while the page is open, since the overview is drawn anew on
+    /// every switch of tabs, but not across reloads: a fold remembered
+    /// from the page of an earlier push could hide new changes.
+    static FOLDS: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+}
+
+/// The class and the toggle button of a foldable graph summary or crate
+/// box (`what`) that lists units `ids`, by its `key`. It is folded when
+/// the reader folded it, or in review mode when all of `ids` are
+/// reviewed and the reader didn't unfold it. Like the reviewed sections
+/// of diffs, that is decided when the overview is drawn, so that the
+/// last mark doesn't fold the summary away under the pointer.
+fn fold_html(key: &str, ids: &[&str], what: &str) -> (String, String) {
+    let chosen = FOLDS.with(|f| f.borrow().get(key).copied());
+    let done = crate::review::all_reviewed(ids.iter().copied());
+    let class = match chosen {
+        Some(true) => " cgf-open",
+        Some(false) => " cgf-shut",
+        None => "",
+    };
+    let class = format!("{class}{}", if done { " cgf-done" } else { "" });
+    let folded = chosen.map_or(done && crate::review::is_on(), |open| !open);
+    let button = format!(
+        r#"<button class="cg-fold-btn" data-cg-fold="{}" aria-expanded="{}" title="Fold or unfold the {what}" aria-label="Fold or unfold the {what}">{}</button>"#,
+        esc(key),
+        !folded,
+        crate::icons::CHEVRON_DOWN,
+    );
+    (class, button)
+}
+
+/// Whether graph summary or crate box `el` is folded (see [`fold_html`]).
+fn is_folded(el: &Element) -> bool {
+    let has = |c: &str| el.class_list().contains(c);
+    let reviewing = crate::dom::document()
+        .body()
+        .is_some_and(|b| b.class_list().contains("reviewing"));
+    has("cgf-shut") || (reviewing && has("cgf-done") && !has("cgf-open"))
+}
+
+/// Folds or unfolds graph summary or crate box `el`, and remembers it.
+fn set_folded(el: &Element, folded: bool) {
+    let Some(btn) = el
+        .query_selector(":scope > .ihead > .cg-fold-btn, :scope > .cg-pkg-h > .cg-fold-btn")
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let key = crate::dom::data(&btn, "cg-fold").unwrap_or_default();
+    FOLDS.with(|f| f.borrow_mut().insert(key, !folded));
+    crate::dom::toggle_class(el, "cgf-open", !folded);
+    crate::dom::toggle_class(el, "cgf-shut", folded);
+    let _ = btn.set_attribute("aria-expanded", if folded { "false" } else { "true" });
+}
+
+/// A click on the fold button of a graph summary or crate box.
+pub fn on_fold_click(btn: &Element) {
+    if let Some(el) = crate::dom::closest(btn, ".irow.cgraph, .cg-pkg") {
+        set_folded(&el, !is_folded(&el));
+    }
+}
+
+/// Unfolds the graph summary or crate box that `el` is, and those it is
+/// in, so that a jump to it shows it.
+pub fn unfold_around(el: &Element) {
+    let mut at = Some(el.clone());
+    while let Some(el) = at {
+        if el.matches(".irow.cgraph, .cg-pkg").unwrap_or(false) && is_folded(&el) {
+            set_folded(&el, false);
+        }
+        at = el.parent_element();
+    }
+}
+
+/// The box of the graphs `range` of package of crate `k`, which hold
+/// `body`: its title, the number of graphs and their review state.
+fn package_html(
+    d: &Data,
+    gs: &Graphs,
+    k: &str,
+    range: std::ops::Range<usize>,
+    body: &str,
+) -> String {
+    let n = range.len();
+    let ids: Vec<&str> = gs.graphs[range]
+        .iter()
+        .flat_map(|g| graph_ids(d, g))
+        .collect();
+    let (class, button) = fold_html(&format!("p:{}", package_of(d, k)), &ids, "crate's graphs");
+    format!(
+        r#"<section class="cg-pkg{class}"><div class="cg-pkg-h">{button}<span class="cg-pkg-title">{}</span><span class="cg-pkg-sub"><span class="dim">{n} graph{}</span><span class="rv-group">{}</span></span></div>{body}</section>"#,
+        box_title_html(d, gs, k),
+        if n == 1 { "" } else { "s" },
+        crate::review::group_html(ids.iter().copied()),
     )
 }
 
@@ -1402,29 +1513,34 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     };
     // When grouped, each package's graphs are in a box of their own, under
     // its name, and those of each of its targets under the target's.
+    let n = gs.graphs.len();
     let mut graphs = String::new();
-    for (i, g) in gs.graphs.iter().enumerate() {
-        let (package, target) = heads(d, gs, i, i.checked_sub(1));
-        let home = gs.home(i);
-        if let (true, Some(h)) = (package, home) {
-            if i > 0 {
-                graphs.push_str("</section>");
+    let mut start = 0;
+    while start < n {
+        // The graphs of a package (all of them when not grouped): up to
+        // the next package heading.
+        let end = match gs.home(start) {
+            Some(_) => (start + 1..n)
+                .find(|&j| heads(d, gs, j, Some(j - 1)).0)
+                .unwrap_or(n),
+            None => n,
+        };
+        let mut body = String::new();
+        for i in start..end {
+            let home = gs.home(i);
+            if let ((_, true), Some(h)) = (heads(d, gs, i, i.checked_sub(1)), home) {
+                body.push_str(&format!(
+                    r#"<div class="cg-tgt">{}</div>"#,
+                    target_html(d, h)
+                ));
             }
-            graphs.push_str(&format!(
-                r#"<section class="cg-pkg"><div class="cg-pkg-h">{}</div>"#,
-                box_title_html(d, gs, h)
-            ));
+            body.push_str(&graph_html(d, i, n, &gs.graphs[i], home, false));
         }
-        if let (true, Some(h)) = (target, home) {
-            graphs.push_str(&format!(
-                r#"<div class="cg-tgt">{}</div>"#,
-                target_html(d, h)
-            ));
+        match gs.home(start) {
+            Some(h) => graphs.push_str(&package_html(d, gs, h, start..end, &body)),
+            None => graphs.push_str(&body),
         }
-        graphs.push_str(&graph_html(d, i, gs.graphs.len(), g, home, false));
-    }
-    if gs.by_crate && !gs.graphs.is_empty() {
-        graphs.push_str("</section>");
+        start = end;
     }
     // When grouped, the lists after the graphs name each item's crate.
     let place = gs.by_crate.then_some("");

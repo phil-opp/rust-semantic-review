@@ -1458,6 +1458,22 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-pkg .irow.cgraph { background: var(--bg); }
 .cg-pkg-h + .irow.cgraph, .cg-tgt + .irow.cgraph { margin-top: 0; }
 .cg-pkg .irow.cgraph + .cg-tgt { margin-top: 10px; }
+/* A graph's summary or a crate's box folds to its heading, by its button
+   or, in review mode, once all of it is reviewed (see `graphs::fold_html`). */
+.cg-pkg-h { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.cg-pkg-title { min-width: 0; }
+.cg-pkg-sub { display: inline-flex; flex-wrap: wrap; gap: 0 10px; font: 400 13px var(--sans); }
+.cg-pkg-sub > .rv-group { margin-left: 0; }
+.cg-fold-btn { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; margin: 0 -4px 0 -6px; padding: 0; border: none; border-radius: 6px; background: none; box-shadow: none; color: var(--muted); cursor: pointer; }
+.cg-fold-btn:hover { background: var(--bg-alt); color: var(--text); }
+.cg-pkg-h > .cg-fold-btn:hover { background: var(--bg); }
+.cg-fold-btn .icon { width: 16px; height: 16px; fill: currentColor; transition: transform .1s; }
+.cgraph.cgf-shut > .ihead > .cg-fold-btn .icon, .reviewing .cgraph.cgf-done:not(.cgf-open) > .ihead > .cg-fold-btn .icon,
+.cg-pkg.cgf-shut > .cg-pkg-h > .cg-fold-btn .icon, .reviewing .cg-pkg.cgf-done:not(.cgf-open) > .cg-pkg-h > .cg-fold-btn .icon { transform: rotate(-90deg); }
+.cgraph.cgf-shut > .cg-facts, .reviewing .cgraph.cgf-done:not(.cgf-open) > .cg-facts { display: none; }
+.cg-pkg.cgf-shut > :not(.cg-pkg-h), .reviewing .cg-pkg.cgf-done:not(.cgf-open) > :not(.cg-pkg-h) { display: none; }
+.cg-pkg.cgf-shut, .reviewing .cg-pkg.cgf-done:not(.cgf-open) { padding-bottom: 0; }
+@media (max-width: 760px) { .cg-fold-btn { width: 32px; height: 32px; margin: -4px -6px -4px -8px; } }
 /* A module or integration test over its changed tests. */
 .cg-mod-h { font: 400 13px var(--sans); color: var(--muted); margin: 6px 0 2px; overflow-wrap: anywhere; }
 .cg-mod-h:first-child { margin-top: 0; }

@@ -372,9 +372,7 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     // A section whose items are all reviewed starts folded to its heading
     // in review mode. Only when the overview is rendered, so that the
     // last mark doesn't fold the items away under the pointer.
-    let units = s.groups.iter().flatten().map(String::as_str);
-    let reviewed = units.clone().any(|id| crate::review::mark(id).is_some())
-        && crate::review::open_count(units) == 0;
+    let reviewed = crate::review::all_reviewed(s.groups.iter().flatten().map(String::as_str));
     let (class, toggle) = if reviewed {
         (
             "cgi cgi-done",
