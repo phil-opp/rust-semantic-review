@@ -10,6 +10,7 @@ use super::{
         vis_prefix, wrap_fn_sig, wrap_trait_methods,
     },
 };
+use crate::decl_macros::DeclMacro;
 use model::{Call, ItemInfo, Kind, Ref, Use, UseCtx};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::spanned::Spanned;
@@ -195,13 +196,11 @@ impl Analyzer {
                             let body = norm_expr(&s.expr);
                             shorten_expr(&mut s.expr);
                             let vis = s.vis.clone();
-                            (
-                                attrs,
-                                vis,
-                                unparse(Item::Static(s)).trim().to_string(),
-                                body,
-                                Some(span),
-                            )
+                            let mut sig = unparse(Item::Static(s)).trim().to_string();
+                            if let Some(mac) = self.macro_statics.get(&p.id) {
+                                sig = decl_macro_sig(*mac, &sig);
+                            }
+                            (attrs, vis, sig, body, Some(span))
                         }
                         Item::Type(t) => {
                             let mut t = t.clone();
@@ -612,6 +611,16 @@ impl Analyzer {
             expanded: None,
         })
     }
+}
+
+/// The signature of a static that a `thread_local!` or `lazy_static!`
+/// call declares, as written there: `thread_local! { static N: u8 = 0; }`.
+fn decl_macro_sig(mac: DeclMacro, sig: &str) -> String {
+    let sig = match mac {
+        DeclMacro::ThreadLocal => sig.to_string(),
+        DeclMacro::LazyStatic => sig.replacen("static ", "static ref ", 1),
+    };
+    format!("{}! {{ {sig} }}", mac.name())
 }
 
 /// The `unsafe` code of an item itself: for an impl or a trait only its

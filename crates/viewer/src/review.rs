@@ -451,9 +451,10 @@ pub fn is_unit_item(it: &Item) -> bool {
 }
 
 /// Files that get a mark: the ones the overview lists under "Changed
-/// files".
+/// files". An analyzed Rust file is listed only for its changes outside
+/// every item: changed lines, or changed parts such as a macro call.
 pub fn is_unit_file(f: &ChangedFile) -> bool {
-    !f.analyzed || f.outside_items > 0
+    !f.analyzed || f.outside_items > 0 || !f.parts.is_empty()
 }
 
 /// Hash of what a reviewer looks at for an item: its signature, docs and
@@ -2191,6 +2192,27 @@ mod tests {
             warnings: Vec::new(),
             semver_checks: None,
         })
+    }
+
+    #[test]
+    fn an_analyzed_file_with_only_changed_parts_gets_a_mark() {
+        let mut f = ChangedFile {
+            path: "src/lib.rs".into(),
+            status: Status::Changed,
+            lang: "rust".into(),
+            analyzed: true,
+            ..Default::default()
+        };
+        assert!(!is_unit_file(&f));
+        // A changed macro call: its lines count as the part's, not as
+        // lines outside items, but it is listed and needs a verdict.
+        f.parts.push(model::PartChange {
+            name: "register!".into(),
+            kind: "macro call".into(),
+            status: Status::Changed,
+            ..Default::default()
+        });
+        assert!(is_unit_file(&f));
     }
 
     #[test]

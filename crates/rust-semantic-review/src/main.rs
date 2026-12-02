@@ -3,6 +3,7 @@
 mod analyze;
 mod commits;
 mod css;
+mod decl_macros;
 mod files;
 mod javascript;
 mod lockfile;

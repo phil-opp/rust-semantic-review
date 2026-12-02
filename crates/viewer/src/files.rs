@@ -1708,7 +1708,7 @@ pub fn other_files_html(d: &Data) -> String {
         .out
         .files
         .iter()
-        .filter(|f| !f.analyzed || f.outside_items > 0 || !f.parts.is_empty())
+        .filter(|f| crate::review::is_unit_file(f))
         .filter(|f| crate::commit_filter::file_in(&f.path))
         .collect();
     let (new, others): (Vec<&ChangedFile>, Vec<&ChangedFile>) =

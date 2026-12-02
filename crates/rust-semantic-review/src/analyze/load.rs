@@ -10,6 +10,7 @@ use super::{
 };
 use model::{Kind, Ref};
 use quote::ToTokens;
+use std::borrow::Cow;
 use std::path::Path;
 use std::rc::Rc;
 use syn::visit_mut::VisitMut;
@@ -201,7 +202,25 @@ impl Analyzer {
         src: &Rc<SrcFile>,
         dir: &Path,
     ) {
+        // The statics of a `thread_local!` or `lazy_static!` call are
+        // items of their own, with the call's attributes (`#[cfg(test)]`).
+        let mut expanded = Vec::with_capacity(items.len());
         for item in items {
+            match item {
+                Item::Macro(m) => match crate::decl_macros::macro_statics(m) {
+                    Some((mac, statics)) => {
+                        for mut s in statics {
+                            s.attrs.splice(0..0, m.attrs.iter().cloned());
+                            expanded.push((Cow::Owned(Item::Static(s)), Some(mac)));
+                        }
+                    }
+                    None => expanded.push((Cow::Borrowed(item), None)),
+                },
+                _ => expanded.push((Cow::Borrowed(item), None)),
+            }
+        }
+        for (item, mac) in &expanded {
+            let item: &Item = item;
             let test = self.is_test_code(module, item_attrs(item));
             let push = |an: &mut Analyzer, name: String, kind: Kind| -> String {
                 let id = an.unique_id(&format!("{module}::{name}"), item_attrs(item), kind);
@@ -262,7 +281,10 @@ impl Analyzer {
                     push(self, c.ident.to_string(), Kind::Const);
                 }
                 Item::Static(s) => {
-                    push(self, s.ident.to_string(), Kind::Static);
+                    let id = push(self, s.ident.to_string(), Kind::Static);
+                    if let Some(mac) = mac {
+                        self.macro_statics.insert(id, *mac);
+                    }
                 }
                 Item::Type(t) => {
                     push(self, t.ident.to_string(), Kind::TypeAlias);
