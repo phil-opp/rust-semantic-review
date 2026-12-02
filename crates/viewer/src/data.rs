@@ -358,12 +358,13 @@ impl Data {
 
     /// Everything shown about an item's definition, in order, with
     /// neighboring parts that changed the same way under one marker.
+    /// `tail`: what follows the docs, such as the source.
     pub fn item_body_html(
         &self,
         it: &Item,
         scope: &str,
         full_docs: bool,
-        src: Option<Seg>,
+        tail: impl IntoIterator<Item = Seg>,
     ) -> String {
         let mut segs = Vec::new();
         if it.info.kind != Kind::Mod {
@@ -371,7 +372,7 @@ impl Data {
         }
         segs.extend(self.exports_segs(it));
         segs.extend(self.docs_segs(it, full_docs));
-        segs.extend(src);
+        segs.extend(tail);
         marked_html(segs)
     }
 
