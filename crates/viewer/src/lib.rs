@@ -302,6 +302,14 @@ pub fn close_modal() {
 fn set_docked(on: bool) {
     if let Some(m) = dom::by_id("modal") {
         dom::toggle_class(&m, "dock", on);
+        // Centered under the page or canvas, not under the sidebar too.
+        let left = dom::by_id("main")
+            .filter(|_| on)
+            .map(|main| main.get_bounding_client_rect().left());
+        match left {
+            Some(left) => dom::set_style(&m, "left", &format!("{left}px")),
+            None => dom::set_style(&m, "left", ""),
+        }
     }
     if let Some(b) = dom::document().body() {
         dom::toggle_class(&b, "docked", on);
