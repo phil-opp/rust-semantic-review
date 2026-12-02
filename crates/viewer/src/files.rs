@@ -936,7 +936,13 @@ pub fn review_hunks(f: &ChangedFile) -> Vec<crate::review::Hunk> {
 
 /// The changes of a file, as [`review_hunks`], also when it has only one.
 pub fn file_changes(f: &ChangedFile) -> Vec<crate::review::Hunk> {
-    if f.status != Status::Changed || f.generated.is_some() || f.too_large || f.lang == "binary" {
+    // A package file is reviewed as a whole, by its summary.
+    if f.status != Status::Changed
+        || f.generated.is_some()
+        || f.too_large
+        || f.lang == "binary"
+        || package_file(f)
+    {
         return Vec::new();
     }
     // The changed lines that a box can hold: for an analyzed Rust file all
@@ -1153,6 +1159,13 @@ fn file_body(d: &Data, f: &ChangedFile) -> String {
         String::new()
     };
     let structured = match f.lang.as_str() {
+        _ if !f.lock.is_empty() => lock_html(&f.path, &f.lock),
+        _ if !f.manifest.is_empty() => manifest_html(&f.manifest),
+        // Compared, and no setting changed.
+        _ if package_file(f) && !f.hunks.is_empty() && f.status == Status::Changed => {
+            r#"<div class="note">No setting changed: only comments or formatting.</div>"#
+                .to_string()
+        }
         "python" | "javascript" | "yaml" | "rust" if !f.parts.is_empty() => {
             parts_html(d, &f.path, &f.parts, &f.lang)
         }
@@ -1166,15 +1179,6 @@ fn file_body(d: &Data, f: &ChangedFile) -> String {
             (Some(o), Some(n)) => markdown_html(d, o, n, Some(&f.path)),
             _ => String::new(),
         },
-        // Listed under "Dependencies and package settings" already.
-        _ if !f.lock.is_empty() => {
-            r#"<div class="note">The packages whose locked versions changed are listed at the top.</div>"#
-                .to_string()
-        }
-        _ if !f.manifest.is_empty() => {
-            r#"<div class="note">Dependency and package changes are listed at the top.</div>"#
-                .to_string()
-        }
         _ => String::new(),
     };
     let lines = if f.lang == "binary" {
@@ -1666,62 +1670,59 @@ fn lock_html(path: &str, list: &[LockChange]) -> String {
     }
 }
 
-/// `Cargo.toml` and lock file changes, shown first in the overview.
+/// Whether a file is a package file: a `Cargo.toml` or a lock file whose
+/// packages were compared. Its card, with its summary, its line diff and
+/// its review mark, is under "Dependencies and package settings" at the
+/// top of the overview, and nowhere else.
+pub fn package_file(f: &ChangedFile) -> bool {
+    !f.manifest.is_empty()
+        || !f.lock.is_empty()
+        || f.path == "Cargo.toml"
+        || f.path.ends_with("/Cargo.toml")
+}
+
+/// The cards of the package files, shown first in the overview.
 pub fn manifests_html(d: &Data) -> String {
-    let list: Vec<&ChangedFile> = d
+    let cards: String = d
         .out
         .files
         .iter()
-        .filter(|f| {
-            (!f.manifest.is_empty() || !f.lock.is_empty()) && crate::commit_filter::file_in(&f.path)
-        })
+        .filter(|f| package_file(f) && crate::commit_filter::file_in(&f.path))
+        .map(|f| file_card(d, f))
         .collect();
-    if list.is_empty() {
+    if cards.is_empty() {
         return String::new();
     }
-    let cards: String = list
-        .iter()
-        .map(|f| {
-            // The same review mark as the file's entry under "Changed
-            // files".
-            let (kind, body) = if f.lock.is_empty() {
-                ("manifest", manifest_html(&f.manifest))
-            } else {
-                ("lock file", lock_html(&f.path, &f.lock))
-            };
-            format!(
-                r#"<div class="ientry file"><div class="irow"><div class="ihead"><span class="title-name">{}</span><span class="kind">{kind}</span></div><div class="iacts">{}</div></div>{body}</div>"#,
-                esc(&f.path),
-                crate::review::control_html(&crate::review::file_unit(&f.path)),
-            )
-        })
-        .collect();
     format!(
         r#"<h2>Dependencies and package settings {}</h2>{cards}"#,
-        crate::pages::help_html("Changes in Cargo.toml and lock files.")
+        crate::pages::help_html(
+            "Changes in Cargo.toml and lock files, each with its line diff below."
+        )
     )
 }
 
-/// The groups of the overview's "Changed files", in their order.
+/// The groups of changed files, in review order. Package files are shown
+/// under "Dependencies and package settings" at the top of the overview,
+/// the others under "Changed files".
 const GROUPS: [&str; 8] = [
+    "Package files",
     "Rust code outside items",
     "Python",
     "JavaScript",
     "CSS",
     "YAML",
     "Docs",
-    "Package files",
     "Other files",
 ];
 
 /// The group of a changed file under "Changed files": its language or
 /// kind.
 fn file_group(f: &ChangedFile) -> &'static str {
-    if f.analyzed || f.lang == "rust" {
-        return GROUPS[0];
-    }
-    if !f.manifest.is_empty() || !f.lock.is_empty() {
+    if package_file(f) {
         return "Package files";
+    }
+    if f.analyzed || f.lang == "rust" {
+        return "Rust code outside items";
     }
     match f.lang.as_str() {
         "python" => "Python",
@@ -1771,7 +1772,7 @@ pub fn other_files_html(d: &Data) -> String {
         .out
         .files
         .iter()
-        .filter(|f| crate::review::is_unit_file(f))
+        .filter(|f| crate::review::is_unit_file(f) && !package_file(f))
         .filter(|f| crate::commit_filter::file_in(&f.path))
         .collect();
     let (new, others): (Vec<&ChangedFile>, Vec<&ChangedFile>) =
