@@ -256,6 +256,168 @@ fn weight(x: u32) -> u32 {
 }
 
 #[test]
+fn call_moved_to_the_caller_is_marked_as_moved() {
+    // A short call moved from a function into its caller, where it now
+    // names the function through its module and borrows its argument.
+    let base = write_crate(&[
+        (
+            "src/lib.rs",
+            "pub mod screen;
+pub struct App;
+pub fn run() {
+    let mut app = App;
+    screen::open(&mut app);
+}
+",
+        ),
+        (
+            "src/screen.rs",
+            "use crate::App;
+/// Opens the screen.
+pub fn open(app: &mut App) {
+    load_theme(app);
+    draw(app);
+}
+fn load_theme(_app: &App) {}
+fn draw(_app: &App) {}
+",
+        ),
+    ]);
+    let head = write_crate(&[
+        (
+            "src/lib.rs",
+            "pub mod screen;
+pub struct App;
+pub fn run() {
+    let mut app = App;
+    screen::load_theme(&app);
+    screen::open(&mut app);
+}
+",
+        ),
+        (
+            "src/screen.rs",
+            "use crate::App;
+/// Opens the screen.
+pub fn open(app: &mut App) {
+    draw(app);
+}
+pub fn load_theme(_app: &App) {}
+fn draw(_app: &App) {}
+",
+        ),
+    ]);
+    let out = analyze_dirs(base.path(), head.path());
+    let open = &out.items["t::screen::open"];
+    let run = &out.items["t::run"];
+    assert_eq!(
+        open.moved_lines,
+        [model::MovedLines {
+            side: '-',
+            start: 2,
+            len: 1,
+            other: "t::run".into(),
+            other_line: 5,
+            extracted: false,
+        }]
+    );
+    assert_eq!(
+        run.moved_lines,
+        [model::MovedLines {
+            side: '+',
+            start: 2,
+            len: 1,
+            other: "t::screen::open".into(),
+            other_line: 4,
+            extracted: false,
+        }]
+    );
+}
+
+#[test]
+fn short_lines_without_a_unique_call_are_not_moved() {
+    // `draw(app)` is removed twice and added once: which one moved is
+    // unclear. `x + 1` calls nothing.
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub fn a(x: u32) -> u32 {
+    draw(x);
+    x + 1
+}
+pub fn b(x: u32) {
+    draw(x);
+}
+pub fn c(x: u32) -> u32 {
+    x
+}
+fn draw(_x: u32) {}
+",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub fn a(x: u32) -> u32 {
+    x
+}
+pub fn b(_x: u32) {}
+pub fn c(x: u32) -> u32 {
+    draw(x);
+    x + 1
+}
+fn draw(_x: u32) {}
+",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    assert!(out.items.values().all(|it| it.moved_lines.is_empty()));
+}
+
+#[test]
+fn replaced_or_requalified_lines_are_not_moved() {
+    // `draw(x)` in `a` was replaced by another call, and the `draw(x)` that
+    // `b` adds is a new one. The line in `c` only names `Command` through
+    // an import now.
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub fn a(x: u32) {
+    draw(x);
+}
+pub fn b(x: u32) -> u32 {
+    x
+}
+pub fn c() -> bool {
+    std::process::Command::new(\"cargo\").status().is_ok()
+}
+fn draw(_x: u32) {}
+fn paint(_x: u32) {}
+",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "use std::process::Command;
+pub fn a(x: u32) {
+    paint(x);
+}
+pub fn b(x: u32) -> u32 {
+    draw(x);
+    x
+}
+pub fn c() -> bool {
+    Command::new(\"cargo\").status().is_ok()
+}
+fn draw(_x: u32) {}
+fn paint(_x: u32) {}
+",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let moved: Vec<_> = out
+        .items
+        .values()
+        .filter(|it| !it.moved_lines.is_empty())
+        .map(|it| (&it.info.id, &it.moved_lines))
+        .collect();
+    assert!(moved.is_empty(), "{moved:?}");
+}
+
+#[test]
 fn short_or_reindented_lines_are_not_moved() {
     let base = write_crate(&[(
         "src/lib.rs",
