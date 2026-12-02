@@ -9,3 +9,6 @@ pub const LINK: &str = r#"<svg class="icon" viewBox="0 0 16 16" aria-hidden="tru
 
 /// An arrow back (`undo-16`).
 pub const UNDO: &str = r#"<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.22 6.28a.749.749 0 0 1 0-1.06l3.5-3.5a.749.749 0 1 1 1.06 1.06L3.561 5h7.188l.001.007L10.749 5c.058 0 .116.007.171.019A4.501 4.501 0 0 1 10.5 14H8.796a.75.75 0 0 1 0-1.5H10.5a3 3 0 1 0 0-6H3.561L5.78 8.72a.749.749 0 1 1-1.06 1.06l-3.5-3.5Z"/></svg>"#;
+
+/// A chevron pointing down (`chevron-down-16`).
+pub const CHEVRON_DOWN: &str = r#"<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.78 5.22a.749.749 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.06 0L3.22 6.28a.749.749 0 1 1 1.06-1.06L8 8.939l3.72-3.719a.749.749 0 0 1 1.06 0Z"/></svg>"#;

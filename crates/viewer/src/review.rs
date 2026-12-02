@@ -1706,6 +1706,13 @@ pub fn open_count<'a>(ids: impl IntoIterator<Item = &'a str>) -> usize {
         .count()
 }
 
+/// Whether a group of units is reviewed: at least one has a mark (so not
+/// before the review starts) and none needs a review any more. Such a
+/// group starts folded on the overview in review mode.
+pub fn all_reviewed<'a>(ids: impl IntoIterator<Item = &'a str> + Clone) -> bool {
+    ids.clone().into_iter().any(|id| mark(id).is_some()) && open_count(ids) == 0
+}
+
 /// The first unit after `after` (or from the start) in review order (see
 /// [`call_order`]) that still needs a review, wrapping around.
 pub fn next_open(after: Option<&str>) -> Option<String> {
@@ -2026,7 +2033,8 @@ fn update_groups() {
         dom::toggle_class(&el, "done", done);
     }
     for el in dom::query_all(".rv-group") {
-        let Some(row) = dom::closest(&el, ".irow") else {
+        // A row, or a crate's box of call graphs on the overview.
+        let Some(row) = dom::closest(&el, ".irow, .cg-pkg") else {
             continue;
         };
         let ids: Vec<String> = dom::query_all_in(&row, "[data-rv-it]")

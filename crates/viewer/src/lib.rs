@@ -803,6 +803,12 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         }
         return;
     }
+    // A call graph's summary or a crate's box of them on the overview,
+    // folded to its heading or unfolded.
+    if let Some(b) = dom::closest(el, "[data-cg-fold]") {
+        graphs::on_fold_click(&b);
+        return;
+    }
     // A reviewed call graph's card of diffs, folded to its heading.
     if let Some(b) = dom::closest(el, "[data-cgi-toggle]") {
         if let Some(sec) = dom::closest(&b, ".cgi") {
@@ -1803,6 +1809,7 @@ fn mark_current_later() {
 /// Scrolls the row of a review control into view and highlights it.
 fn reveal(control: &Element) {
     open_groups_around(control);
+    graphs::unfold_around(control);
     listing::focus_around(control);
     let row = keys::row_of(control);
     clear_stuck_headers(&row);
