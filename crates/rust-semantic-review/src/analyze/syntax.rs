@@ -401,11 +401,28 @@ pub(super) fn fix_private_marker(s: &str) -> String {
         .to_string()
 }
 
+/// Replaces a long value (or one with a block) with a placeholder that
+/// [`fix_elided`] turns into `...`, or a string with `"..."`.
 pub(super) fn shorten_expr(expr: &mut Expr) {
     let text = expr.to_token_stream().to_string();
     if text.len() > 40 || text.contains('{') {
-        *expr = parse_quote!(_);
+        *expr = match expr {
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(_),
+                ..
+            }) => parse_quote!("..."),
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::ByteStr(_),
+                ..
+            }) => parse_quote!(b"..."),
+            _ => parse_quote!(__elided__),
+        };
     }
+}
+
+/// Shows the placeholder of [`shorten_expr`] as `...`.
+pub(super) fn fix_elided(s: &str) -> String {
+    s.replace("__elided__", "...")
 }
 
 pub(super) fn vis_prefix(vis: &Visibility) -> String {
