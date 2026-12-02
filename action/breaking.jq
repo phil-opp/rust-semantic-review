@@ -8,10 +8,11 @@
 # PR's code, so all of it is reduced to what such a list needs: the ids are
 # only used encoded in the link, and the texts keep a few characters only,
 # none that make a link, mention, reference or markup. Code (in backticks)
-# stays code.
+# stays code, and may keep `#` (as in `#[non_exhaustive]`): GitHub makes no
+# reference of it inside a code span.
 def count: if type == "number" and . >= 0 and . == floor then . else error("not a count") end;
 def str: if type == "string" then .[:300] else "" end;
-def code: gsub("[^A-Za-z0-9_:<>,&'*()!?=+ .\\[\\]-]"; "") | if . == "" then "" else "`\(.)`" end;
+def code: gsub("[^A-Za-z0-9_:<>,&'*()!?=+ .#\\[\\]-]"; "") | if . == "" then "" else "`\(.)`" end;
 def plain: gsub("[^A-Za-z0-9 ,;:'()-]"; "");
 # Text with code in backticks, e.g. "variant `B` added".
 def text: str | [splits("`")] | to_entries
