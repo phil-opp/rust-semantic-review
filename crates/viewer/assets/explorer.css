@@ -280,6 +280,11 @@ details.src.src-chg > summary b { color: var(--changed); }
 .mark > .docs .dblk > :first-child { margin-top: 0; }
 .mark > .docs .dblk > :last-child { margin-bottom: 0; }
 .export { font-size: 13px; }
+/* A trait's implementations, under its docs. */
+.impls { font-size: 13px; margin: 6px 0; }
+.impls .impl-for { white-space: nowrap; }
+.impls-more > summary { cursor: pointer; color: var(--muted); }
+.impls-more > .impls-list { margin: 4px 0 0 14px; }
 .ext-note { font-size: 12.5px; color: var(--muted); margin: 6px 0; }
 .kw { color: var(--kw); }
 .str { color: var(--str); }
@@ -1419,6 +1424,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-facts .cgi-mod code { color: var(--muted); }
 /* "↳ called by f" on top of a function's card. */
 .cg-caller { font: 13px var(--sans); color: var(--muted); margin: -2px 0 6px; }
+/* Above a member row inside a group: its caller, or "in trait …". */
+.irow + .cg-caller, .impl-line + .cg-caller { margin-top: 10px; }
 /* Reached from the same public items as the graph's band says. */
 .ientry.reach-above > .irow:not(.member) .impact { display: none; }
 .cgi .irow, .cgi .impl-line, .cgraph { scroll-margin-top: 52px; }

@@ -452,8 +452,95 @@ pub fn row_body(d: &Data, it: &Item, scope: &str) -> String {
         crate::unsafety::lines_html(&it.unsafe_code),
         d.api_reasons_html(it),
         crate::impact::line_html(d, it),
-        d.item_body_html(it, scope, false, row_source(d, it))
+        d.item_body_html(
+            it,
+            scope,
+            false,
+            implementers_seg(d, it).into_iter().chain(row_source(d, it))
+        )
     )
+}
+
+/// A trait's implementations in the analyzed crates, like rust-analyzer
+/// lists them: the added, changed and removed ones by the type they are
+/// for, each linked to its impl, and the unchanged ones folded.
+fn implementers_seg(d: &Data, it: &Item) -> Option<crate::code::Seg> {
+    if it.info.kind != Kind::Trait {
+        return None;
+    }
+    let mut impls: Vec<(String, &Item)> = d
+        .members(it)
+        .into_iter()
+        .filter(|m| {
+            m.info.kind == Kind::Impl
+                && m.info.trait_ref.as_ref().and_then(|r| r.id.as_deref()) == Some(&it.info.id)
+        })
+        .map(|m| {
+            let ty = crate::data::impl_parts(&m.info.sig)
+                .1
+                .unwrap_or_else(|| m.info.name.clone());
+            (ty, m)
+        })
+        .collect();
+    if impls.is_empty() {
+        return None;
+    }
+    impls.sort_by(|a, b| a.0.cmp(&b.0));
+    let link = |(ty, m): &(String, &Item)| {
+        let badge = match m.status {
+            Status::Added => r#" <span class="st st-added badge">new</span>"#,
+            Status::Removed => r#" <span class="st st-removed badge">removed</span>"#,
+            _ if changed(m) || d.members(m).into_iter().any(changed) => {
+                r#" <span class="st st-changed badge">changed</span>"#
+            }
+            _ => "",
+        };
+        format!(
+            r#"<span class="impl-for"><a class="ref" data-id="{}" data-kind="impl"{} title="{}"><code>{}</code></a>{badge}</span>"#,
+            esc(&m.info.id),
+            crate::nav::item_href(&m.info.id),
+            esc(&m.info.name),
+            esc_name(ty),
+        )
+    };
+    let (touched, rest): (Vec<_>, Vec<_>) = impls
+        .iter()
+        .partition(|(_, m)| changed(m) || d.members(m).into_iter().any(changed));
+    let list = |v: &[&(String, &Item)]| v.iter().map(|x| link(x)).collect::<Vec<_>>().join(", ");
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let more = if rest.is_empty() {
+        String::new()
+    } else {
+        let summary = if touched.is_empty() {
+            format!(
+                "Implemented for {} type{}, none changed",
+                rest.len(),
+                plural(rest.len())
+            )
+        } else {
+            format!(
+                "{} unchanged implementation{}",
+                rest.len(),
+                plural(rest.len())
+            )
+        };
+        format!(
+            r#"<details class="impls-more"><summary>{summary}</summary><div class="impls-list">{}</div></details>"#,
+            list(&rest)
+        )
+    };
+    let head = if touched.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="impls-list"><span class="dim">Implemented for</span> {}</div>"#,
+            list(&touched)
+        )
+    };
+    Some(crate::code::Seg::new(
+        "",
+        format!(r#"<div class="impls">{head}{more}</div>"#),
+    ))
 }
 
 /// An item row's source section: what changed in the body or the
@@ -475,17 +562,7 @@ pub fn row_source(d: &Data, it: &Item) -> Option<crate::code::Seg> {
 
 /// A trait impl of a listed type, as one line.
 pub fn impl_line(d: &Data, m: &Item, badge: bool) -> String {
-    use crate::code::{Links, code_html};
-    let header = code_html(
-        d,
-        &m.info.sig,
-        Links::Sig {
-            refs: &m.info.sig_refs,
-            at: &m.info.sig_links,
-            base: 0,
-            diff_of: None,
-        },
-    );
+    let header = impl_header_html(d, m);
     format!(
         r#"<div class="impl-line {}" data-id="{}"><code>{header}</code> {}{}<span class="grow"></span>{}<a class="btn" data-open="{}"{} title="Open on the canvas">Open ▸</a></div>"#,
         m.status.css(),
@@ -499,6 +576,22 @@ pub fn impl_line(d: &Data, m: &Item, badge: bool) -> String {
         crate::review::control_html(&m.info.id),
         esc(&m.info.id),
         crate::nav::item_href(&m.info.id),
+    )
+}
+
+/// An impl's header, `impl Trait for Type`, with the trait and the type
+/// linked.
+pub fn impl_header_html(d: &Data, m: &Item) -> String {
+    use crate::code::{Links, code_html};
+    code_html(
+        d,
+        &m.info.sig,
+        Links::Sig {
+            refs: &m.info.sig_refs,
+            at: &m.info.sig_links,
+            base: 0,
+            diff_of: None,
+        },
     )
 }
 
@@ -1097,6 +1190,74 @@ pub fn render_module_page(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::strip_html_comments;
+
+    /// New and changed impls are listed by their type, unchanged ones
+    /// folded.
+    #[test]
+    fn trait_lists_its_implementations() {
+        use model::{Item, ItemInfo, Kind, Meta, Output, Ref, Status};
+        let item = |id: &str, kind, status, sig: &str| Item {
+            info: ItemInfo {
+                id: id.into(),
+                kind,
+                name: sig.into(),
+                module: "c".into(),
+                sig: sig.into(),
+                trait_ref: (kind == Kind::Impl).then(|| Ref {
+                    id: Some("c::Write".into()),
+                    path: "c::Write".into(),
+                    member: None,
+                }),
+                ..Default::default()
+            },
+            status,
+            ..Default::default()
+        };
+        let mut tr = item("c::Write", Kind::Trait, Status::Changed, "pub trait Write");
+        tr.info.children = vec!["c::impl-a".into(), "c::impl-b".into(), "c::impl-c".into()];
+        let items = [
+            tr,
+            item(
+                "c::impl-a",
+                Kind::Impl,
+                Status::Added,
+                "impl Write for Vec<u8>",
+            ),
+            item(
+                "c::impl-b",
+                Kind::Impl,
+                Status::Unchanged,
+                "impl Write for File",
+            ),
+            item(
+                "c::impl-c",
+                Kind::Impl,
+                Status::Unchanged,
+                "impl Write for Socket",
+            ),
+        ];
+        let d = crate::data::Data::new(Output {
+            meta: Meta::default(),
+            crates: vec!["c".into()],
+            items: items
+                .into_iter()
+                .map(|it| (it.info.id.clone(), it))
+                .collect(),
+            externals: Default::default(),
+            files: Vec::new(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let html = super::implementers_seg(&d, d.item("c::Write").unwrap())
+            .unwrap()
+            .html;
+        let (head, folded) = html.split_once("<details").unwrap();
+        assert!(head.contains("Implemented for"), "{html}");
+        assert!(head.contains(r#"data-id="c::impl-a""#), "{html}");
+        assert!(head.contains("Vec&lt;u8&gt;"), "{html}");
+        assert!(folded.contains("2 unchanged implementations"), "{html}");
+        assert!(folded.find("File") < folded.find("Socket"), "{html}");
+    }
 
     #[test]
     fn html_comments_are_removed_outside_code() {
