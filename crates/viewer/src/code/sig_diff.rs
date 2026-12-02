@@ -323,17 +323,11 @@ fn change_note_html(text: &str, change: Option<PieceChange>) -> String {
     }
 }
 
-/// Doc comments with more lines than this (or longer than
-/// [`LONG_DOCS_CHARS`]) are shown folded under their note: their start,
-/// fading out, and a toggle that shows the rest.
-const LONG_DOCS_LINES: usize = 15;
-const LONG_DOCS_CHARS: usize = 1000;
-
 /// A field's or variant's doc comment under its note, in full unless it is
 /// long.
 fn member_docs_html(d: &Data, docs: &str) -> String {
     let html = crate::code::docs_html(d, docs, &BTreeMap::new());
-    if docs.lines().count() > LONG_DOCS_LINES || docs.chars().count() > LONG_DOCS_CHARS {
+    if crate::code::is_long_docs(docs) {
         format!(
             r#"<div class="docs note-docs folded">{html}</div><details class="note-unfold"><summary></summary></details>"#
         )

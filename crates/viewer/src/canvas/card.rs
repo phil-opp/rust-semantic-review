@@ -2,7 +2,7 @@
 
 use super::open::Related;
 use super::{Canvas, Group};
-use crate::code::{Links, code_html, docs_html, esc};
+use crate::code::{Links, code_html, esc};
 use crate::data::{Data, changed, kind_order};
 use crate::impact::CardImpact;
 use model::{Item, Kind, Status, UseCtx};
@@ -253,18 +253,9 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     let body = if folded {
         crate::code::marked_html(d.sig_segs(it, scope))
     } else if d.external(id).is_some() {
-        // External docs (e.g. the standard library's) can be long: first
-        // paragraph, the rest expandable.
-        let first = crate::code::first_paragraph(&it.info.docs);
-        let more = if first.len() < it.info.docs.trim().len() {
-            format!(
-                r#"<details class="docs-old"><summary>full documentation</summary><div class="docs">{}</div></details>"#,
-                docs_html(d, &it.info.docs, &BTreeMap::new())
-            )
-        } else {
-            String::new()
-        };
-        crate::code::marked_html(d.sig_segs(it, scope)) + &d.docs_block_html(it, false) + &more
+        // External docs (e.g. the standard library's) can be long: folded,
+        // except for their `# Safety` sections.
+        crate::code::marked_html(d.sig_segs(it, scope)) + &d.docs_block_html(it, false)
     } else {
         d.item_body_html(
             it,
