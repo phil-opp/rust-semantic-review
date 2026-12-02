@@ -710,6 +710,12 @@ pub struct Meta {
     /// holds it. The page's permalinks point at that artifact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_url: Option<String>,
+    /// The server that posts reviews from the page to GitHub as the signed-in
+    /// user (`review-backend/` in this repository), e.g.
+    /// `https://rust-semantic-review.example.workers.dev`. Without it, the
+    /// page offers the command and the Markdown only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_backend: Option<String>,
     /// For `stage`: the page compares the git index with the working tree,
     /// and its verdicts choose what to stage instead of a review.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -56,6 +56,15 @@ inputs:
   syntax-only:
     description: Skip rust-analyzer (faster, but method calls stay unresolved).
     default: "false"
+  review-backend:
+    description: >-
+      The address of a review backend (see `review-backend/README.md`), e.g.
+      `https://rust-semantic-review.example.workers.dev`. The page then
+      offers a "Post review" button that posts the review with the
+      reviewer's own GitHub account, after they confirm it on the backend's
+      page. Its GitHub App must be installed on the repository. Empty: the
+      page offers the GitHub CLI command and the Markdown only.
+    default: ""
   semver-checks:
     description: >-
       Also run cargo-semver-checks, which catches breaking changes the
@@ -286,6 +295,7 @@ runs:
         REPO: ${{ inputs.repository }}
         COMMENT: ${{ inputs.comment }}
         SYNTAX_ONLY: ${{ inputs.syntax-only }}
+        REVIEW_BACKEND: ${{ inputs.review-backend }}
         SEMVER_CHECKS: ${{ inputs.semver-checks }}
         TRUST: ${{ steps.check.outputs.trust }}
         TARGET: ${{ steps.key.outputs.target }}
@@ -334,6 +344,7 @@ runs:
         page="$dir/rust-semantic-review-${PR}${short:+-$short}.html"
         args=()
         if [ "$SYNTAX_ONLY" = "true" ]; then args+=(--syntax-only); fi
+        if [ -n "$REVIEW_BACKEND" ]; then args+=(--review-backend "$REVIEW_BACKEND"); fi
         # Runs the PR's code too (see "Check the inputs").
         if [ "$SEMVER_CHECKS" = "true" ]; then args+=(--semver-checks); fi
         if [ -n "$prev" ] && [ "$prev" != "$HEAD_SHA" ]; then

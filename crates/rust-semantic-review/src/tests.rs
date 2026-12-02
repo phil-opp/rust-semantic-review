@@ -24,6 +24,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             versions: Default::default(),
             targets: Default::default(),
             run_url: None,
+            review_backend: None,
             stage: None,
         },
     )
@@ -2413,4 +2414,30 @@ fn crate_targets_name_the_package_and_target() {
             "examples/pipe/filter/Cargo.toml"
         )
     );
+}
+
+#[test]
+fn review_backend_addresses() {
+    use crate::parse_backend as p;
+    assert_eq!(
+        p("https://rsr.example.workers.dev/").as_deref(),
+        Ok("https://rsr.example.workers.dev")
+    );
+    assert_eq!(
+        p("http://localhost:8787").as_deref(),
+        Ok("http://localhost:8787")
+    );
+    for bad in [
+        "http://example.com",
+        "http://localhost.example.com",
+        "rsr.example.workers.dev",
+        "https://",
+        "https://a.dev/review",
+        "https://a.dev?x",
+        "https://user@a.dev",
+        "javascript:alert(1)",
+        "https://a.dev\"><script>",
+    ] {
+        assert!(p(bad).is_err(), "{bad}");
+    }
 }
