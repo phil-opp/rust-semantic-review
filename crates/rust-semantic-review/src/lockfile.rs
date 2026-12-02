@@ -205,6 +205,7 @@ pub fn compare(path: &str, old: &str, new: &str) -> Vec<LockChange> {
             },
             crates_io: cargo && side.crates_io(name),
             info: None,
+            advisories: Vec::new(),
             name: name.clone(),
             old: ov,
             new: nv,

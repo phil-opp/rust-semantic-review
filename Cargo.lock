@@ -2111,6 +2111,7 @@ dependencies = [
  "ra_ap_syntax",
  "ra_ap_vfs",
  "salsa",
+ "semver",
  "serde",
  "serde_json",
  "similar",

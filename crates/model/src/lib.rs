@@ -714,6 +714,19 @@ pub struct Meta {
     /// and its verdicts choose what to stage instead of a review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<StageMeta>,
+    /// The RustSec advisory database that the `Cargo.lock` packages were
+    /// checked against, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisory_db: Option<AdvisoryDb>,
+}
+
+/// A copy of the RustSec advisory database.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdvisoryDb {
+    /// When its last commit was made (`YYYY-MM-DD`), if it is a git
+    /// clone: advisories published since then are missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
 }
 
 /// What a `stage` page was made from, so that applying its choices can
@@ -1255,6 +1268,28 @@ pub struct LockChange {
     /// with `--syntax-only`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<CrateInfo>,
+    /// The RustSec advisories for its locked versions, from the database
+    /// that [`Meta::advisory_db`] describes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advisories: Vec<Advisory>,
+}
+
+/// A RustSec advisory for a locked package.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Advisory {
+    /// E.g. `RUSTSEC-2026-0594`.
+    pub id: String,
+    pub title: String,
+    /// For an informational advisory: `unmaintained`, `unsound` or
+    /// `notice`. `None` for a vulnerability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub informational: Option<String>,
+    /// It affects one of the base's locked versions.
+    #[serde(default)]
+    pub old: bool,
+    /// It affects one of the head's locked versions.
+    #[serde(default)]
+    pub new: bool,
 }
 
 /// How a locked package is used.

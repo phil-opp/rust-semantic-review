@@ -1,0 +1,15 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+# Not part of the surrounding workspace.
+[workspace]
+
+[dependencies]
+dora-message = { git = "https://github.com/dora-rs/dora", branch = "main" }
+itoa = "1"
+lazy_static = "1.4"
+log = "0.4"
+thiserror = "1"
+url = "2.5"

@@ -37,6 +37,7 @@ jobs:
 | `update-comment` | `false` | Keep one comment per PR and update it on every push, instead of a new comment per push. Nobody is notified of an update. Earlier pushes' pages are listed in a folded section. |
 | `syntax-only` | `false` | Skip rust-analyzer: faster, but method calls stay unresolved. |
 | `trust-project-code` | `auto` | Run the PR's build scripts and proc macros, so calls into generated code resolve. `auto`: on under `pull_request`, off when another event analyzes a PR. Refused under `pull_request_target`. |
+| `advisories` | `true` | Flag `Cargo.lock` packages with RustSec advisories. Clones the advisory database (about 13 MB) on each run. |
 | `semver-checks` | `false` | Also run cargo-semver-checks. Builds the PR's code; refused under `pull_request_target`. |
 | `cache` | `true` | Cache the built tool (about 10 MB), so it is built once per version. |
 | `cache-dependencies` | `false` | Also cache the tool's build dependencies (about 200 MB), for faster builds of new versions. |
@@ -109,6 +110,7 @@ To try it without installing, `cargo run --release -- <args>` in the clone build
 | `--syntax-only` | Skip rust-analyzer. |
 | `--trust-project-code` | Run build scripts and proc macros. Only in a sandbox. |
 | `--target-dir DIR` | With trust: keep the build between runs. |
+| `--advisory-db DIR` | A clone of the RustSec advisory database, to flag `Cargo.lock` packages with advisories (default: `cargo audit`'s copy, if any). |
 | `--semver-checks` | Also run cargo-semver-checks (`cargo install cargo-semver-checks`). Only in a sandbox. |
 | `--base REV` | `pr`: compare against this revision instead of the merge base. |
 | `--since COMMIT` | `pr`: also write a page of what changed since an earlier commit of the PR. |

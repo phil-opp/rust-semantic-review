@@ -1,5 +1,6 @@
 //! Rust Semantic Review: shows a pull request as changed Rust items.
 
+mod advisories;
 mod analyze;
 mod commits;
 mod css;
@@ -87,6 +88,13 @@ struct Cli {
     /// at the artifact (see the action's `post-comment.sh`).
     #[arg(long, global = true)]
     run_url: Option<String>,
+    /// A clone of the RustSec advisory database
+    /// (https://github.com/rustsec/advisory-db), to flag the changed
+    /// `Cargo.lock` packages that advisories affect. Defaults to the one
+    /// `cargo audit` keeps in `$CARGO_HOME/advisory-db`, if there is one.
+    /// Nothing is fetched.
+    #[arg(long, global = true, env = "RUST_SEMANTIC_REVIEW_ADVISORY_DB")]
+    advisory_db: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -251,6 +259,17 @@ fn main() -> Result<()> {
         loaded: Default::default(),
     };
     let (mut output, mut since) = analyze_all(&checkout, &how);
+    match advisories::open(cli.advisory_db.as_deref()) {
+        Ok(Some(db)) => {
+            for o in std::iter::once(&mut output).chain(since.as_mut()) {
+                advisories::apply(&db, o);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("warning: {e}; the lock file's packages are not checked for advisories")
+        }
+    }
     if cli.semver_checks {
         eprintln!("running cargo-semver-checks: build scripts and proc macros may run");
         // Base and head: the page of the changes since an earlier commit
@@ -457,6 +476,7 @@ fn analyze_all(
         targets: Default::default(),
         run_url: None,
         stage: checkout.stage.clone(),
+        advisory_db: None,
     };
     let since = match &checkout.since {
         Some(source::Since::Changes(s)) => {
