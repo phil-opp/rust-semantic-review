@@ -12,6 +12,7 @@ mod card;
 mod detour;
 mod edges;
 mod events;
+mod hints;
 mod layout;
 mod open;
 mod reflow;
@@ -24,6 +25,7 @@ pub use events::{
     active_item_of_card, highlight_card_of, on_click, on_dblclick, on_details_toggle,
     on_pointer_down, on_pointer_move, on_pointer_up, on_unfold, on_wheel, swallow_click,
 };
+pub use hints::html as hints_html;
 pub use layout::{show_impact, show_items, show_module_graph};
 pub use open::{open, open_for_review};
 pub use undo::{Saved, after_change, before_change, restore, save, undo};
