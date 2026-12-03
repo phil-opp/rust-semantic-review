@@ -709,7 +709,7 @@ impl Data {
     }
 
     /// For a member of an impl: `Type::name` and the trait, if any.
-    fn impl_member_name(&self, it: &Item) -> Option<(String, Option<String>)> {
+    pub fn impl_member_name(&self, it: &Item) -> Option<(String, Option<String>)> {
         let self_name = self.impl_self_name(it)?;
         let parent = self.item(it.info.parent.as_deref()?)?;
         let (trait_text, _) = impl_parts(&parent.info.sig);
