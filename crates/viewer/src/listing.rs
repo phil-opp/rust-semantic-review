@@ -26,7 +26,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{Element, IntersectionObserver, IntersectionObserverEntry};
+use web_sys::{
+    Element, IntersectionObserver, IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry,
+};
 
 /// What a section of the list holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -680,6 +682,8 @@ fn trait_line_html(d: &Data, it: &Item, before: &[String]) -> String {
 thread_local! {
     /// Renders the bodies of the rows that come near the view.
     static OBSERVER: RefCell<Option<IntersectionObserver>> = const { RefCell::new(None) };
+    /// Keeps each call graph's heading height in its section's `--cgi-h`.
+    static HEADINGS: RefCell<Option<ResizeObserver>> = const { RefCell::new(None) };
     /// The data the rows are rendered from.
     static DATA: RefCell<Option<Rc<Data>>> = const { RefCell::new(None) };
     /// The rows whose bodies were rendered: the next render of the
@@ -732,6 +736,39 @@ pub fn observe(d: &Rc<Data>) {
         let Some(o) = o.as_ref() else { return };
         o.disconnect();
         for el in crate::dom::query_all_in(&root.clone().into(), ".lazy-body") {
+            o.observe(&el);
+        }
+    });
+    observe_headings(&root);
+}
+
+/// Keeps the height of each call graph's sticky heading in `--cgi-h` on
+/// its section, so that the review buttons of the item being read stick
+/// right below it instead of under it (see `.cgi .irow` in the CSS). The
+/// heading is taller where its buttons wrap, as on a phone.
+fn observe_headings(root: &Element) {
+    HEADINGS.with(|o| {
+        let mut o = o.borrow_mut();
+        if o.is_none() {
+            let cb = Closure::<dyn FnMut(js_sys::Array)>::new(|entries: js_sys::Array| {
+                for e in entries
+                    .iter()
+                    .filter_map(|e| e.dyn_into::<ResizeObserverEntry>().ok())
+                {
+                    let h = e.target();
+                    let (_, height) = crate::dom::offset_size(&h);
+                    // A hidden heading has no height: keep the last one.
+                    if let (true, Some(section)) = (height > 0.0, h.parent_element()) {
+                        crate::dom::set_style(&section, "--cgi-h", &format!("{height}px"));
+                    }
+                }
+            });
+            *o = ResizeObserver::new(cb.as_ref().unchecked_ref()).ok();
+            cb.forget();
+        }
+        let Some(o) = o.as_ref() else { return };
+        o.disconnect();
+        for el in crate::dom::query_all_in(&root.clone().into(), ".cgi > .cgi-h") {
             o.observe(&el);
         }
     });
