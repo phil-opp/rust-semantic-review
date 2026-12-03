@@ -26,23 +26,175 @@ pub struct Site {
 /// they must be written `#[unsafe(…)]`.
 const UNSAFE_ATTRS: [&str; 3] = ["no_mangle", "export_name", "link_section"];
 
+/// A lint level, weakest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Allow,
+    Warn,
+    Deny,
+    Forbid,
+}
+
+impl Level {
+    /// A level as Cargo's `[lints]` and the lint attributes name it.
+    /// `expect` silences the lint like `allow`.
+    fn parse(s: &str) -> Option<Level> {
+        Some(match s {
+            "allow" | "expect" => Level::Allow,
+            "warn" => Level::Warn,
+            "deny" => Level::Deny,
+            "forbid" => Level::Forbid,
+            _ => return None,
+        })
+    }
+}
+
+/// The lint levels that decide whether the body of an `unsafe fn` is
+/// unsafe code: `unsafe_op_in_unsafe_fn`, and `warnings`, which turns a
+/// warning into an error when denied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lints {
+    pub unsafe_op_in_unsafe_fn: Level,
+    pub warnings: Level,
+}
+
+impl Lints {
+    /// The defaults of an edition: `unsafe_op_in_unsafe_fn` warns since
+    /// Rust 2024 and is allowed before. An unknown edition counts as an
+    /// old one.
+    pub fn of_edition(edition: Option<u16>) -> Lints {
+        Lints {
+            unsafe_op_in_unsafe_fn: if edition.is_some_and(|e| e >= 2024) {
+                Level::Warn
+            } else {
+                Level::Allow
+            },
+            warnings: Level::Warn,
+        }
+    }
+
+    /// Sets lint `name` (as in Cargo's `[lints.rust]` or a lint attribute)
+    /// to `level`. A `forbid`den lint can't be allowed again: rustc
+    /// rejects that.
+    pub fn set(&mut self, name: &str, level: Level) {
+        let slot = match name.replace('-', "_").as_str() {
+            // The lint and the edition group that has it.
+            "unsafe_op_in_unsafe_fn" | "rust_2024_compatibility" => {
+                &mut self.unsafe_op_in_unsafe_fn
+            }
+            "warnings" => &mut self.warnings,
+            _ => return,
+        };
+        if *slot != Level::Forbid {
+            *slot = level;
+        }
+    }
+
+    /// These levels with the lint attributes in `attrs` applied, in order:
+    /// `#![deny(unsafe_op_in_unsafe_fn)]`, `#[allow(warnings)]`. Under
+    /// `cfg_attr` they are left out, since they may not apply.
+    pub fn with_attrs(mut self, attrs: &[syn::Attribute]) -> Lints {
+        for a in attrs {
+            let Some(level) = a
+                .path()
+                .get_ident()
+                .and_then(|i| Level::parse(&i.to_string()))
+            else {
+                continue;
+            };
+            let Ok(list) = a.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                continue;
+            };
+            for meta in list {
+                // `reason = "…"` is no lint.
+                if let syn::Meta::Path(p) = meta
+                    && let Some(name) = p.get_ident()
+                {
+                    self.set(&name.to_string(), level);
+                }
+            }
+        }
+        self
+    }
+
+    /// The lint levels set in a package's `[lints.rust]` table (or the
+    /// workspace's, which `lints` is then): each `"deny"` or
+    /// `{ level = "deny", priority = 1 }`, applied lowest priority first
+    /// as Cargo passes them to rustc, so higher ones win.
+    pub fn with_cargo_lints(mut self, lints: &toml::Table) -> Lints {
+        let Some(rust) = lints.get("rust").and_then(|r| r.as_table()) else {
+            return self;
+        };
+        let mut set: Vec<(i64, &str, Level)> = rust
+            .iter()
+            .filter_map(|(name, v)| {
+                let (level, priority) = match v {
+                    toml::Value::String(l) => (l.as_str(), 0),
+                    toml::Value::Table(t) => (
+                        t.get("level")?.as_str()?,
+                        t.get("priority").and_then(|p| p.as_integer()).unwrap_or(0),
+                    ),
+                    _ => return None,
+                };
+                Some((priority, name.as_str(), Level::parse(level)?))
+            })
+            .collect();
+        set.sort_by_key(|&(priority, name, _)| (priority, name));
+        for (_, name, level) in set {
+            self.set(name, level);
+        }
+        self
+    }
+
+    /// Whether rustc rejects an unsafe operation outside an `unsafe` block
+    /// in an `unsafe fn`: then only those blocks are unsafe code, not the
+    /// whole body. A warning is not enough, since code that only warns
+    /// still builds.
+    pub fn splits_fn_bodies(self) -> bool {
+        match self.unsafe_op_in_unsafe_fn {
+            Level::Allow => false,
+            Level::Warn => self.warnings >= Level::Deny,
+            Level::Deny | Level::Forbid => true,
+        }
+    }
+}
+
 /// The `unsafe` code in `tokens`, in source order. Code inside a site
-/// (an `unsafe` block inside an `unsafe fn`) is part of it, not a site of
-/// its own.
-pub fn sites(tokens: TokenStream) -> Vec<Site> {
+/// (an `unsafe` block inside an `unsafe impl`) is part of it, not a site
+/// of its own. The body of an `unsafe fn` is part of it too, unless
+/// `split_fn_bodies`: then the site is the function's signature, and the
+/// `unsafe` blocks in its body are sites of their own (see
+/// [`Lints::splits_fn_bodies`]).
+pub fn sites(tokens: TokenStream, split_fn_bodies: bool) -> Vec<Site> {
     let mut out = Vec::new();
-    scan(&tokens.into_iter().collect::<Vec<_>>(), &mut out);
+    scan(
+        &tokens.into_iter().collect::<Vec<_>>(),
+        split_fn_bodies,
+        &mut out,
+    );
     out
 }
 
-fn scan(tokens: &[TokenTree], out: &mut Vec<Site>) {
+fn scan(tokens: &[TokenTree], split: bool, out: &mut Vec<Site>) {
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
             TokenTree::Ident(id) if id == "unsafe" => {
                 let end = site_end(tokens, i);
                 let kind = kind_after(&tokens[i + 1..=end]);
-                out.push(site(kind, &tokens[i..=end]));
+                if split
+                    && kind == UnsafeKind::Fn
+                    && end > i
+                    && let TokenTree::Group(body) = &tokens[end]
+                    && body.delimiter() == Delimiter::Brace
+                {
+                    out.push(site(kind, &tokens[i..end]));
+                    scan(&body.stream().into_iter().collect::<Vec<_>>(), split, out);
+                } else {
+                    out.push(site(kind, &tokens[i..=end]));
+                }
                 i = end + 1;
                 continue;
             }
@@ -80,7 +232,7 @@ fn scan(tokens: &[TokenTree], out: &mut Vec<Site>) {
                     continue;
                 }
             }
-            TokenTree::Group(g) => scan(&g.stream().into_iter().collect::<Vec<_>>(), out),
+            TokenTree::Group(g) => scan(&g.stream().into_iter().collect::<Vec<_>>(), split, out),
             _ => {}
         }
         i += 1;
@@ -284,7 +436,7 @@ mod tests {
     use super::*;
 
     fn of(code: &str) -> Vec<Site> {
-        sites(code.parse().unwrap())
+        sites(code.parse().unwrap(), false)
     }
 
     fn kinds(code: &str) -> Vec<(UnsafeKind, String, (u32, u32))> {
@@ -364,5 +516,89 @@ mod tests {
         let a = of("fn f() { unsafe { a(1, 2) } }");
         let b = of("fn f() {\n    // SAFETY: fine.\n    unsafe {\n        a(1, 2)\n    }\n}");
         assert!(compare(&a, &b).is_empty());
+    }
+
+    #[test]
+    fn a_split_unsafe_fn_is_its_signature_and_its_blocks() {
+        let code = "pub unsafe fn f(p: *mut u8) {\n    let q = p.add(1);\n    unsafe {\n        *q = 1;\n    }\n}";
+        let s = sites(code.parse().unwrap(), true);
+        let got: Vec<_> = s
+            .iter()
+            .map(|s| (s.kind, s.what.as_str(), s.lines))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (UnsafeKind::Fn, "unsafe fn f", (1, 1)),
+                (UnsafeKind::Block, "unsafe { … }", (3, 5)),
+            ]
+        );
+        // Only the signature and the blocks count: safe code in the body
+        // changing is no change.
+        let other = "pub unsafe fn f(p: *mut u8) {\n    let q = p.add(2);\n    unsafe {\n        *q = 1;\n    }\n}";
+        assert!(compare(&s, &sites(other.parse().unwrap(), true)).is_empty());
+        // A declaration without a body is the same either way.
+        let decl = "trait T { unsafe fn raw(&self); }";
+        assert_eq!(
+            sites(decl.parse().unwrap(), true),
+            sites(decl.parse().unwrap(), false)
+        );
+    }
+
+    fn lints(edition: u16, cargo: &str, attrs: &str) -> Lints {
+        let file: syn::File = syn::parse_str(attrs).unwrap();
+        Lints::of_edition(Some(edition))
+            .with_cargo_lints(&cargo.parse::<toml::Table>().unwrap())
+            .with_attrs(&file.attrs)
+    }
+
+    #[test]
+    fn fn_bodies_split_only_where_rustc_rejects_unsafe_ops() {
+        let splits = |e, cargo, attrs| lints(e, cargo, attrs).splits_fn_bodies();
+        // The defaults: allowed before Rust 2024, a warning since.
+        assert!(!splits(2021, "", ""));
+        assert!(!splits(2024, "", ""));
+        // Denied in the crate root, or in Cargo.toml.
+        assert!(splits(2021, "", "#![deny(unsafe_op_in_unsafe_fn)]"));
+        assert!(splits(2021, "", "#![forbid(unsafe_op_in_unsafe_fn)]"));
+        assert!(splits(
+            2021,
+            "[rust]\nunsafe_op_in_unsafe_fn = \"deny\"",
+            ""
+        ));
+        assert!(splits(
+            2021,
+            "[rust]\nunsafe-op-in-unsafe-fn = { level = \"forbid\" }",
+            ""
+        ));
+        assert!(splits(2021, "", "#![deny(rust_2024_compatibility)]"));
+        // A warning that `warnings` turns into an error.
+        assert!(splits(2024, "", "#![deny(warnings)]"));
+        assert!(splits(2024, "[rust]\nwarnings = \"deny\"", ""));
+        assert!(!splits(2021, "", "#![deny(warnings)]"));
+        // Attributes in the code override Cargo.toml, unless forbidden.
+        assert!(!splits(
+            2021,
+            "[rust]\nunsafe_op_in_unsafe_fn = \"deny\"",
+            "#![allow(unsafe_op_in_unsafe_fn, reason = \"old code\")]"
+        ));
+        assert!(splits(
+            2021,
+            "",
+            "#![forbid(unsafe_op_in_unsafe_fn)]\n#![allow(unsafe_op_in_unsafe_fn)]"
+        ));
+        // In Cargo.toml, the higher priority wins: here the lint over its group.
+        assert!(!splits(
+            2021,
+            "[rust]\nrust_2024_compatibility = { level = \"deny\", priority = -1 }\n\
+             unsafe_op_in_unsafe_fn = \"allow\"",
+            ""
+        ));
+        // A lint under `cfg_attr` may not apply.
+        assert!(!splits(
+            2021,
+            "",
+            "#![cfg_attr(not(test), deny(unsafe_op_in_unsafe_fn))]"
+        ));
     }
 }

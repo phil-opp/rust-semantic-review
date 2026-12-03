@@ -249,6 +249,7 @@ impl Analyzer {
                     self_ty: None,
                     impl_ctx: None,
                     outer_generics: Vec::new(),
+                    lints: an.lints_of(module),
                 });
                 id
             };
@@ -327,6 +328,7 @@ impl Analyzer {
                             self_ty: Some(trait_id.clone()),
                             impl_ctx: None,
                             outer_generics: generic_names(&t.generics),
+                            lints: self.lints_of(module).with_attrs(&t.attrs),
                         });
                     }
                 }
@@ -421,15 +423,13 @@ impl Analyzer {
                     if test {
                         self.test_ids.insert(id.clone());
                     }
-                    self.modules.insert(
-                        id.clone(),
-                        ModData {
-                            parent: Some(module.to_string()),
-                            ..Default::default()
-                        },
-                    );
                     let mut attrs = m.attrs.clone();
                     attrs.extend(file_attrs);
+                    let lints = self.lints_of(module);
+                    self.modules.insert(
+                        id.clone(),
+                        ModData::new(Some(module.to_string()), lints.with_attrs(&attrs)),
+                    );
                     self.pending.push(Pending {
                         id: id.clone(),
                         name,
@@ -443,12 +443,20 @@ impl Analyzer {
                         self_ty: None,
                         impl_ctx: None,
                         outer_generics: Vec::new(),
+                        lints,
                     });
                     self.collect_items(&id, &child_items, &child_src, &child_dir);
                 }
                 _ => {}
             }
         }
+    }
+
+    /// The lint levels inside `module`.
+    fn lints_of(&self, module: &str) -> crate::unsafety::Lints {
+        self.modules
+            .get(module)
+            .map_or(crate::unsafety::Lints::of_edition(None), |m| m.lints)
     }
 
     fn register_assoc(&mut self, owner: &str, name: &str, id: &str, kind: Kind) {
@@ -557,6 +565,7 @@ impl Analyzer {
                             test_only: test,
                         })),
                         outer_generics: generic_names(&item.generics),
+                        lints: self.lints_of(&raw.module),
                     });
                     (impl_id.clone(), impl_id)
                 }
@@ -625,6 +634,7 @@ impl Analyzer {
                     self_ty: self_id.clone(),
                     impl_ctx: Some(ctx.clone()),
                     outer_generics: generic_names(&item.generics),
+                    lints: self.lints_of(&raw.module).with_attrs(&item.attrs),
                 });
             }
         }
