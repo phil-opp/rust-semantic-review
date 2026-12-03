@@ -1214,8 +1214,15 @@ body.reviewing .hunk.fhunk > .irow.member, .hunk.fhunk:has(> .hunk-rv .rvc.done,
 .sbs .rt-row { grid-column: 1 / -1; max-width: 760px; }
 .rthread { border: 1px solid var(--border); border-left: 3px solid var(--changed); border-radius: 6px; background: var(--bg); margin: 4px 0; }
 .rthread.resolved { border-left-color: var(--added); }
-.rthread > summary { cursor: pointer; padding: 4px 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 13px; }
+.rthread > summary { cursor: pointer; padding: 4px 10px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 13px; list-style: none; }
+.rthread > summary::-webkit-details-marker { display: none; }
+.rthread > summary:hover { background: var(--panel); }
 .rthread > summary .rt-gh { margin-left: auto; }
+/* Folded, a thread shows the start of its first comment. */
+.rt-fold::before { content: "▸"; display: inline-block; width: 1em; color: var(--muted); transition: transform 0.1s; }
+.rthread[open] > summary .rt-fold::before { transform: rotate(90deg); }
+.rt-preview { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); padding-left: calc(1em + 8px); }
+.rthread[open] > summary .rt-preview { display: none; }
 .rt-state { font-size: 12px; font-weight: 600; }
 .rt-unresolved { color: var(--changed); }
 .rt-resolved { color: var(--added); }

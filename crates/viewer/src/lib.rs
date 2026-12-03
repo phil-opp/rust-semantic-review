@@ -189,6 +189,7 @@ pub fn start() {
         d,
     };
     settings::load();
+    threads::load_folds();
     review::load(&app.d);
     nav::learn_artifact(&app);
     let title = app.d.header_html();
@@ -643,6 +644,7 @@ fn install_listeners() {
             return;
         };
         files::on_details_toggle(&el);
+        threads::on_details_toggle(&el);
         with_app(|app| canvas::on_details_toggle(app, &el));
     });
     if let Some(input) = dom::by_id("search") {
