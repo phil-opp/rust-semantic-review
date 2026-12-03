@@ -1482,9 +1482,15 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 #view-overview.cgi-focus .cgi-foot { display: flex; justify-content: flex-end; padding: 4px 0 10px; }
 .cgi-step .dim { font: 13px var(--sans); white-space: nowrap; }
 .cgi-shown:first-of-type .cgi-step [data-cgi-step="-1"], .cgi-shown:last-of-type [data-cgi-step="1"] { display: none; }
+/* Inside a call graph's card, the name and review buttons of the item
+   being read stick right below the graph's heading, not under it, so that
+   the buttons stay in reach on a long item. `--cgi-h` is the heading's
+   height (see `listing::observe_headings`). */
+.cgi .irow:has(> .iacts) > .ihead, .cgi .irow > .iacts { top: calc(var(--cgi-h, 41px) - 22px); }
 @media (max-width: 760px) {
   .cgi { --cgi-pad: 6px; }
   .cgi-h { top: -14px; }
+  .cgi .irow > .iacts { top: calc(var(--cgi-h, 41px) - 14px); }
 }
 
 /* Changed call graphs (overview): one card per graph, its parts
