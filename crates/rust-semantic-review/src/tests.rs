@@ -1095,6 +1095,75 @@ fn semantic_path_calls_link_where_the_path_starts() {
     assert_eq!(link(&analysis).as_deref(), Some("other::f"));
 }
 
+/// Calls in the value of a constant or static are resolved like those of
+/// a function: `const HOOK: Hook = other::Hook::new(…)` next to a glob
+/// import that the syntax alone can't see through (dora-rs/dora#4384).
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_calls_in_constant_values() {
+    let ext = write_crate(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"ext\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub mod prelude {}\n"),
+    ]);
+    let dir = write_crate(&[
+        (
+            "Cargo.toml",
+            &format!(
+                "[package]\nname = \"t\"\nversion = \"0.1.0\"\n\
+                 [dependencies]\next = {{ path = {:?} }}\n\
+                 other = {{ path = \"other\" }}\n\
+                 [workspace]\nmembers = [\"other\"]\n",
+                ext.path()
+            ),
+        ),
+        (
+            "other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "other/src/lib.rs",
+            "pub struct Hook(fn());\n\
+             impl Hook {\n\
+             \x20   pub const fn new(f: fn()) -> Self {\n\
+             \x20       Self(f)\n\
+             \x20   }\n\
+             }\n",
+        ),
+        (
+            "src/lib.rs",
+            "use ext::prelude::*;\n\
+             \n\
+             fn g() {}\n\
+             \n\
+             const HOOK: other::Hook = other::Hook::new(g);\n\
+             static ALSO: other::Hook = other::Hook::new(g);\n",
+        ),
+    ]);
+    let root = dir.path();
+    let mut analysis = Analyzer::run(root, &crate::source::find_crates(root));
+    crate::semantic::refine(
+        root,
+        root,
+        std::slice::from_ref(&root.to_path_buf()),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    for id in ["t::HOOK", "t::ALSO"] {
+        let info = &analysis.items[id].info;
+        let calls: Vec<_> = info.calls.iter().map(|c| c.to.as_str()).collect();
+        assert_eq!(calls, ["other::Hook::new"], "{id}");
+        assert_eq!(info.unresolved_calls, 0, "{id}");
+        // A function named but not called stays a use.
+        assert!(info.uses.iter().any(|u| u.to == "t::g"), "{id}");
+    }
+}
+
 /// A test that imports the function it tests inside its body and calls it
 /// only inside `assert_eq!`: rust-analyzer resolves those call sites.
 #[cfg(feature = "semantic")]

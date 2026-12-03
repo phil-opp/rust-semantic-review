@@ -159,9 +159,7 @@ pub fn refine(
         let ids: Vec<String> = analysis
             .items
             .iter()
-            .filter(|(id, item)| {
-                item.info.kind.is_callable() && item.name_pos.is_some() && !done.contains(*id)
-            })
+            .filter(|(id, item)| has_calls(item) && item.name_pos.is_some() && !done.contains(*id))
             .map(|(id, _)| id.clone())
             .collect();
         let ctx = Resolver {
@@ -267,6 +265,15 @@ pub fn refine(
 /// barely more memory: what rust-analyzer computes for one function it
 /// keeps for all. The cap is a guess: it was only measured up to 4 cores,
 /// and the threads wait for each other more often the more there are.
+/// Whether `item` has calls to resolve: a function, or a constant or
+/// static whose value calls something (`const HOOK: Hook = Hook::new(f)`).
+fn has_calls(item: &crate::analyze::ItemData) -> bool {
+    let kind = item.info.kind;
+    kind.is_callable()
+        || matches!(kind, Kind::Const | Kind::Static | Kind::AssocConst)
+            && !item.call_sites.is_empty()
+}
+
 fn threads() -> usize {
     std::env::var("RUST_SEMANTIC_REVIEW_THREADS")
         .ok()
@@ -344,9 +351,9 @@ impl Resolver<'_> {
         results
     }
 
-    /// Asks rust-analyzer what the function `id` calls. Every call site
-    /// found by the syntactic pass is checked, including method calls and
-    /// calls inside macro invocations.
+    /// Asks rust-analyzer what the function (or constant or static) `id`
+    /// calls. Every call site found by the syntactic pass is checked,
+    /// including method calls and calls inside macro invocations.
     fn resolve(&self, ra: &ra_ap_ide::Analysis, texts: &mut Texts, id: &str) -> Option<Resolved> {
         let (vfs, paths, by_name_pos) = (self.vfs, self.paths, self.by_name_pos);
         let item = &self.analysis.items[id];
@@ -367,8 +374,12 @@ impl Resolver<'_> {
         let result = catch_unwind(AssertUnwindSafe(|| {
             ra.outgoing_calls(&call_config, position(item.name_pos.unwrap()))
         }));
-        let Ok(Ok(Some(calls))) = result else {
-            return None;
+        let calls = match result {
+            Ok(Ok(Some(calls))) => calls,
+            // The call hierarchy may only know functions: the value of a
+            // constant or static is checked site by site below.
+            _ if !item.info.kind.is_callable() => Vec::new(),
+            _ => return None,
         };
 
         // Where each call goes, by the range of its call site.

@@ -18,7 +18,7 @@ The workspace has three crates:
    - Gives every item, including methods, a stable id independent of file and `impl` block, e.g. `crate::ast::Expr::<impl Display>::fmt`.
    - Resolves every path in signatures and bodies: `crate`/`self`/`super`/`Self`, imports, renames, globs, re-exports and the prelude.
    - Renders signatures in rustdoc style with [`prettyplease`](https://docs.rs/prettyplease), and records calls, uses and intra-doc links.
-3. **Call resolution** (`semantic.rs`): rust-analyzer, linked as a library, is asked for each function's outgoing calls.
+3. **Call resolution** (`semantic.rs`): rust-analyzer, linked as a library, is asked for the outgoing calls of each function, and of each constant and static whose value calls something.
    - It loads the workspace with all features enabled, without running build scripts and without expanding procedural macros.
    - Its type-checked answers decide the calls. Every call site the syntactic pass found is checked, including method calls and calls inside macros (with "go to definition" where the call hierarchy doesn't list them). Sites that can't be resolved are counted on the card, not guessed. A call of a standard library method that only forwards to a trait impl (`into`, `try_into`, `to_string`, `parse`) counts as a call of that impl (`From::from`, `TryFrom::try_from`, `Display::fmt`, `FromStr::from_str`) when "go to definition" leads to one in the analyzed crates, as it does in an editor.
    - If loading fails, the syntactic results are used and the page says so.
