@@ -29,6 +29,8 @@ if [ -n "$SINCE_URL" ]; then SINCE_PAGE=$(page_link "$SINCE_URL" "$SINCE_ARTIFAC
 
 # The breaking changes, with links into the page (see breaking.jq).
 breaking=$(jq -r --arg url "$URL" --arg id "$ARTIFACT_ID" -f "$(dirname "$0")/breaking.jq" <<< "${COUNTS:-null}")
+# The new package versions, which may trigger a release (see versions.jq).
+versions=$(jq -r -f "$(dirname "$0")/versions.jq" <<< "${COUNTS:-null}")
 
 {
   echo "### Rust Semantic Review"
@@ -37,6 +39,10 @@ breaking=$(jq -r --arg url "$URL" --arg id "$ARTIFACT_ID" -f "$(dirname "$0")/br
   if [ -n "$SINCE_URL" ]; then
     echo
     echo "[Changes since ${PREVIOUS:0:7}]($SINCE_PAGE): $SINCE_SUMMARY"
+  fi
+  if [ -n "$versions" ]; then
+    echo
+    echo "$versions"
   fi
   if [ -n "$breaking" ]; then
     echo
@@ -146,7 +152,13 @@ elif [ -n "$fresh" ] && [[ "$SINCE" == unavailable* ]]; then
 - The changes since $PREVIOUS, the previous comment's commit, could not be shown ${SINCE#unavailable }."
 fi
 # For the whole PR, not only the changes since the previous comment: the
-# question is whether merging it breaks the API.
+# questions are whether merging it releases a new version and whether it
+# breaks the API.
+if [ -n "$versions" ]; then
+  body="$body
+
+$versions"
+fi
 if [ -n "$breaking" ]; then
   body="$body
 
