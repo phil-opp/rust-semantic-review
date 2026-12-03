@@ -362,7 +362,9 @@ fn package_key_rank(key: &str) -> (u8, &str) {
     }
 }
 
-fn manifest_html(entries: &[ManifestChange]) -> String {
+/// `release`: whether to mark the `[package]` and the
+/// `[workspace.package]` version (see [`crate::release::marked_rows`]).
+fn manifest_html(entries: &[ManifestChange], release: (bool, bool)) -> String {
     let mut sorted: Vec<&ManifestChange> = entries.iter().collect();
     // Stable: other entries keep their order, by name.
     sorted.sort_by(|a, b| {
@@ -385,7 +387,17 @@ fn manifest_html(entries: &[ManifestChange]) -> String {
                 (Some(_), None) => ("m-del", "removed"),
                 _ => ("m-chg", "changed"),
             };
-            let name = format!("<code>{}</code>", esc(&e.name));
+            let marked = e.name == "version"
+                && match e.section.as_str() {
+                    "package" => release.0,
+                    "workspace.package" => release.1,
+                    _ => false,
+                };
+            let name = format!(
+                "<code>{}</code>{}",
+                esc(&e.name),
+                if marked { crate::release::ROW_TAG } else { "" }
+            );
             html.push_str(&manifest_rows(class, what, &name, &manifest_lines(e)));
         }
     }
@@ -1160,7 +1172,9 @@ fn file_body(d: &Data, f: &ChangedFile) -> String {
     };
     let structured = match f.lang.as_str() {
         _ if !f.lock.is_empty() => lock_html(d, &f.path, &f.lock),
-        _ if !f.manifest.is_empty() => manifest_html(&f.manifest),
+        _ if !f.manifest.is_empty() => {
+            manifest_html(&f.manifest, crate::release::marked_rows(d, &f.path))
+        }
         // Compared, and no setting changed.
         _ if package_file(f) && !f.hunks.is_empty() && f.status == Status::Changed => {
             r#"<div class="note">No setting changed: only comments or formatting.</div>"#
@@ -1334,7 +1348,7 @@ fn bump(old: &str, new: &str, cargo: bool) -> (&'static str, &'static str) {
 
 /// The label of an update, if it gets one: a compatible Cargo update
 /// doesn't.
-fn bump_html(old: &str, new: &str, cargo: bool) -> String {
+pub fn bump_html(old: &str, new: &str, cargo: bool) -> String {
     match bump(old, new, cargo) {
         (_, "") => String::new(),
         (class, label) => format!(r#"<span class="lk-bump {class}">{label}</span>"#),
@@ -2233,7 +2247,7 @@ mod tests {
                 new: Some("\"=1.2.0\"".into()),
             }],
         };
-        let html = manifest_html(&[bump("a"), bump("b"), bump("c")]);
+        let html = manifest_html(&[bump("a"), bump("b"), bump("c")], (false, false));
         // Each entry keeps its own row and name.
         assert_eq!(html.matches("<tr class=\"m-chg\"").count(), 3);
         assert!(html.contains("<code>b</code>"));
@@ -2249,7 +2263,7 @@ mod tests {
             new: Some("\"1\"".into()),
             ..Default::default()
         };
-        let html = manifest_html(&[
+        let entries = [
             entry("build-dependencies", "cc"),
             entry("dependencies", "log"),
             entry("dev-dependencies", "proptest"),
@@ -2264,7 +2278,13 @@ mod tests {
             entry("target.'cfg(windows)'.build-dependencies", "winres"),
             entry("workspace", "members"),
             entry("workspace.dependencies", "log"),
-        ]);
+        ];
+        let html = manifest_html(&entries, (false, false));
+        // Only the marked version gets the release tag.
+        assert!(!html.contains("rel-tag"));
+        let marked = manifest_html(&entries, (true, false));
+        assert_eq!(marked.matches("rel-tag").count(), 1);
+        assert!(marked.contains(&format!("<code>version</code>{}", crate::release::ROW_TAG)));
         let sections: Vec<&str> = html
             .split("class=\"mf-sec\">[")
             .skip(1)
