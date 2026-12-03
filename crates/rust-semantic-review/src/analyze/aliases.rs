@@ -165,6 +165,7 @@ fn without_body(p: &Pending) -> Option<Pending> {
         self_ty: p.self_ty.clone(),
         impl_ctx: p.impl_ctx.clone(),
         outer_generics: p.outer_generics.clone(),
+        lints: p.lints,
     })
 }
 

@@ -118,11 +118,23 @@ struct SrcFile {
     lines: Vec<String>,
 }
 
-#[derive(Default)]
 struct ModData {
     parent: Option<String>,
+    /// The lint levels inside the module (see [`crate::unsafety::Lints`]).
+    lints: crate::unsafety::Lints,
     defs: HashMap<String, Vec<String>>,
     uses: Vec<UseEntry>,
+}
+
+impl ModData {
+    fn new(parent: Option<String>, lints: crate::unsafety::Lints) -> ModData {
+        ModData {
+            parent,
+            lints,
+            defs: HashMap::new(),
+            uses: Vec::new(),
+        }
+    }
 }
 
 struct UseEntry {
@@ -162,6 +174,9 @@ struct Pending {
     impl_ctx: Option<Rc<ImplCtx>>,
     /// Generic parameters of the enclosing impl or trait.
     outer_generics: Vec<String>,
+    /// The lint levels where the item is: its module's, with the lint
+    /// attributes of the enclosing impl or trait applied.
+    lints: crate::unsafety::Lints,
 }
 
 struct ImplCtx {
@@ -292,7 +307,9 @@ impl Analyzer {
                 Ok((file, src)) => {
                     let dir = krate.root_file.parent().unwrap().to_path_buf();
                     an.kinds.insert(krate.name.clone(), Kind::Mod);
-                    an.modules.insert(krate.name.clone(), ModData::default());
+                    let lints = krate.lints.with_attrs(&file.attrs);
+                    an.modules
+                        .insert(krate.name.clone(), ModData::new(None, lints));
                     an.pending.push(Pending {
                         id: krate.name.clone(),
                         name: krate.name.clone(),
@@ -306,6 +323,7 @@ impl Analyzer {
                         self_ty: None,
                         impl_ctx: None,
                         outer_generics: Vec::new(),
+                        lints: krate.lints,
                     });
                     an.collect_items(&krate.name, &file.items, &src, &dir);
                 }

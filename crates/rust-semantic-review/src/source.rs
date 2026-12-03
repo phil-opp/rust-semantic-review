@@ -32,6 +32,9 @@ pub struct CrateSrc {
     pub deps: Vec<String>,
     /// Rust edition, which decides the prelude; `None` if unknown.
     pub edition: Option<u16>,
+    /// The levels of the lints that decide whether an `unsafe fn`'s body
+    /// is unsafe code, from the edition and the manifest's `[lints]`.
+    pub lints: crate::unsafety::Lints,
     /// The package's `version` (Cargo's default is 0.0.0); `None` if it
     /// can't be read.
     pub version: Option<String>,
@@ -1002,13 +1005,23 @@ fn workspace_package<'a>(
     dir: &Path,
     key: &str,
 ) -> Option<&'a toml::Value> {
+    workspace_table(manifests, dir, "package")?.get(key)
+}
+
+/// A table of the `[workspace]` that the package in `dir` belongs to:
+/// `package` or `lints`.
+fn workspace_table<'a>(
+    manifests: &'a [(PathBuf, toml::Table)],
+    dir: &Path,
+    key: &str,
+) -> Option<&'a toml::Table> {
     manifests
         .iter()
         .filter(|(path, t)| {
             t.contains_key("workspace") && path.parent().is_some_and(|p| dir.starts_with(p))
         })
         .max_by_key(|(path, _)| path.components().count())
-        .and_then(|(_, t)| t.get("workspace")?.get("package")?.get(key))
+        .and_then(|(_, t)| t.get("workspace")?.get(key)?.as_table())
 }
 
 /// A `package` key, or the workspace's for `key.workspace = true`.
@@ -1118,6 +1131,17 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
             None if !package.contains_key("edition") => Some(2015),
             _ => None,
         };
+        let lints = crate::unsafety::Lints::of_edition(edition);
+        let lints = match value.get("lints").and_then(|l| l.as_table()) {
+            Some(t) if t.get("workspace").and_then(|w| w.as_bool()) == Some(true) => {
+                match workspace_table(&manifests_text, dir, "lints") {
+                    Some(ws) => lints.with_cargo_lints(ws),
+                    None => lints,
+                }
+            }
+            Some(t) => lints.with_cargo_lints(t),
+            None => lints,
+        };
         let version = match package_value(package, &manifests_text, dir, "version") {
             Some(toml::Value::String(v)) => Some(v.clone()),
             None if !package.contains_key("version") => Some("0.0.0".to_string()),
@@ -1143,6 +1167,7 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
                 manifest_dir: dir.to_path_buf(),
                 deps: deps.clone(),
                 edition,
+                lints,
                 version: version.clone(),
                 publish,
                 allow_breaking,
@@ -1175,6 +1200,7 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
                 manifest_dir: dir.to_path_buf(),
                 deps: deps.clone(),
                 edition,
+                lints,
                 version: version.clone(),
                 publish,
                 allow_breaking,

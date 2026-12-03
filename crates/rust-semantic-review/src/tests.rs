@@ -2367,6 +2367,59 @@ fn unsafe_code_is_tracked_per_item() {
     assert!(changes("t::Buf::first").is_empty());
 }
 
+/// Where `unsafe_op_in_unsafe_fn` is denied, only the signature and the
+/// `unsafe` blocks of an `unsafe fn` are unsafe code, not its whole body.
+/// The level comes from the workspace's `[lints]` here, and attributes on
+/// a module, an impl or the function change it.
+#[test]
+fn denied_unsafe_op_in_unsafe_fn_splits_fn_bodies() {
+    let tree = |body: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"t\"]\n\n\
+                 [workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\n"
+                    .to_string(),
+            ),
+            (
+                "t/Cargo.toml",
+                "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                 [lints]\nworkspace = true\n"
+                    .to_string(),
+            ),
+            (
+                "t/src/lib.rs",
+                format!(
+                    "pub unsafe fn split(p: *mut u8) {{\n    {body}\n    unsafe {{ *p = 1 }}\n}}\n\
+                     #[allow(unsafe_op_in_unsafe_fn)]\n\
+                     pub unsafe fn whole(p: *mut u8) {{\n    {body}\n    *p = 1;\n}}\n\
+                     pub struct S;\n\
+                     #[allow(unsafe_op_in_unsafe_fn)]\n\
+                     impl S {{\n    pub unsafe fn whole_in_impl(p: *mut u8) {{\n        {body}\n        *p = 1;\n    }}\n}}\n\
+                     #[allow(unsafe_op_in_unsafe_fn)]\n\
+                     pub mod old {{\n    #[deny(unsafe_op_in_unsafe_fn)]\n    \
+                     pub unsafe fn split_again(p: *mut u8) {{\n        {body}\n        unsafe {{ *p = 1 }}\n    }}\n}}\n"
+                ),
+            ),
+        ];
+        for (path, text) in files {
+            let p = dir.path().join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        dir
+    };
+    let base = tree("let a = 1;");
+    let head = tree("let a = 2;");
+    let out = analyze_dirs(base.path(), head.path());
+    let changed = |id: &str| !out.items[id].unsafe_code.is_empty();
+    assert!(!changed("t::split"));
+    assert!(!changed("t::old::split_again"));
+    assert!(changed("t::whole"));
+    assert!(changed("t::S::whole_in_impl"));
+}
+
 /// A saved analysis, read back, gives the same comparison as analyzing
 /// the tree again, also from another directory (a later run checks the
 /// same tree out elsewhere).
