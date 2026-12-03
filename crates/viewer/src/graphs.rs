@@ -1083,9 +1083,10 @@ fn changed_links(d: &Data, ids: &[String], home: Option<&str>, near: Option<&str
         .collect()
 }
 
-/// The graph's public roots, and where its other roots are reached
-/// from: "`start` via `load`".
-fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
+/// The graph's public roots beyond those in the heading, and where its
+/// other roots are reached from: "`start` via `load`". The second comes
+/// last on the card, after the calls, which are what it is about.
+fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> (String, String) {
     // The roots in the heading are marked there.
     let public: Vec<String> = g
         .roots
@@ -1126,7 +1127,10 @@ fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
     } else {
         bullets(reached, SHOWN_ENTRIES, "more")
     };
-    fact("Public API", &public.join(", ")) + &fact("Reached from", &reached)
+    (
+        fact("Public API", &public.join(", ")),
+        fact("Reached from", &reached),
+    )
 }
 
 /// One graph as an overview entry. A graph of a single function has
@@ -1274,13 +1278,13 @@ pub fn graph_html(
         (true, false) => format!(r#"<span class="dim">{count}</span>"#),
         (false, false) => format!(r#"<span class="dim">{number} · {count}</span>"#),
     };
+    let (public_api, reached) = entries_html(d, g, home);
     if in_section {
         // Under the section's heading, which names the graph: only its
         // structure, since its types and tests follow as cards.
         return format!(
-            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}<span class="rv-group">{}</span></div><div class="cg-facts">{}{calls}</div></div>"#,
+            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}<span class="rv-group">{}</span></div><div class="cg-facts">{public_api}{calls}{reached}</div></div>"#,
             crate::review::group_html(ids),
-            entries_html(d, g, home),
         );
     }
     let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
@@ -1288,7 +1292,7 @@ pub fn graph_html(
         r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
         <div class="cg-sub">{count}<span class="rv-group">{}</span></div>
-        <div class="cg-facts">{}{calls}{}{}</div></div>"#,
+        <div class="cg-facts">{public_api}{calls}{}{}{reached}</div></div>"#,
         crate::nav::href(&crate::nav::Route::Canvas(Some(
             crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
         ))),
@@ -1303,7 +1307,6 @@ pub fn graph_html(
             "Canvas ▸"
         },
         crate::review::group_html(ids),
-        entries_html(d, g, home),
         fact(
             "Types and constants",
             &bullets(
