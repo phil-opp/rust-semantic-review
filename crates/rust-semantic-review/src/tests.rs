@@ -1619,6 +1619,35 @@ fn variants_of_one_path_are_all_kept() {
     );
 }
 
+/// A trait impl for a type with the impl's own parameters keeps its id when
+/// the type gains a lifetime, so it shows as changed, not as removed and
+/// added again ("trait no longer implemented").
+#[test]
+fn impl_keeps_its_id_when_the_type_gains_a_parameter() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub struct R<T>(Vec<T>);\npub trait F { fn f(&self) -> u8; }\n\
+         impl<T> F for R<T> { fn f(&self) -> u8 { 1 } }\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub struct R<'a, T>(&'a [T]);\npub trait F { fn f(&self) -> u8; }\n\
+         impl<'a, T> F for R<'a, T> { fn f(&self) -> u8 { 1 } }\n",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let imp = &out.items["t::R::<impl F>"];
+    assert_eq!(imp.status, Status::Changed);
+    assert_eq!(imp.info.name, "impl F for R<'a, T>");
+    assert_eq!(out.items["t::R::<impl F>::f"].status, Status::Unchanged);
+    let removed: Vec<&str> = out
+        .items
+        .values()
+        .filter(|i| i.status == Status::Removed)
+        .map(|i| i.info.id.as_str())
+        .collect();
+    assert!(removed.is_empty(), "{removed:?}");
+}
+
 #[test]
 fn ambiguous_associated_functions_are_not_resolved() {
     let dir = write_crate(&[(

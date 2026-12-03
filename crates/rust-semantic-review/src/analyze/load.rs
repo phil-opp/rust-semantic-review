@@ -4,8 +4,8 @@ use super::{
     Analyzer, ImplCtx, ModData, Node, Ns, Pending, RawImpl, Res, SrcFile, UseEntry,
     collector::Collector,
     syntax::{
-        flatten_use, generic_names, in_test_target, is_doc_hidden, is_test_only, item_attrs,
-        path_attr, path_segments, strip_body, unparse, unparse_type,
+        applies_own_params, flatten_use, generic_names, in_test_target, is_doc_hidden,
+        is_test_only, item_attrs, path_attr, path_segments, strip_body, unparse, unparse_type,
     },
 };
 use model::{Kind, Ref};
@@ -521,11 +521,13 @@ impl Analyzer {
                     let base = self_id.clone().unwrap_or_else(|| raw.module.clone());
                     // The self type is spelled out when it is more than a
                     // name (`W<u8>`, `&T`), so that impls for `W<u8>` and
-                    // `W<u16>` stay apart.
-                    let bare = self_id
-                        .as_deref()
-                        .and_then(|i| i.rsplit("::").next())
-                        .is_some_and(|n| n == self_display);
+                    // `W<u16>` stay apart. An impl for `W<'a, T>` with the
+                    // impl's own parameters is left bare, so that it keeps
+                    // its id when `W` gains or loses a parameter.
+                    let bare = self_id.as_deref().is_some_and(|i| {
+                        i.rsplit("::").next() == Some(self_display.as_str())
+                            || applies_own_params(&item.self_ty, &item.generics)
+                    });
                     let impl_id = if bare {
                         format!("{base}::<impl {trait_display}>")
                     } else {
