@@ -38,6 +38,8 @@ pub struct CrateSrc {
     /// The package's `version` (Cargo's default is 0.0.0); `None` if it
     /// can't be read.
     pub version: Option<String>,
+    /// The version comes from the workspace (`version.workspace = true`).
+    pub version_from_workspace: bool,
     /// Whether the package may be published (no `publish = false` or
     /// `publish = []`).
     pub publish: bool,
@@ -1147,6 +1149,11 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
             None if !package.contains_key("version") => Some("0.0.0".to_string()),
             _ => None,
         };
+        let version_from_workspace = package
+            .get("version")
+            .and_then(|v| v.get("workspace"))
+            .and_then(|w| w.as_bool())
+            == Some(true);
         let publish = match package_value(package, &manifests_text, dir, "publish") {
             Some(toml::Value::Boolean(b)) => *b,
             Some(toml::Value::Array(registries)) => !registries.is_empty(),
@@ -1169,6 +1176,7 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
                 edition,
                 lints,
                 version: version.clone(),
+                version_from_workspace,
                 publish,
                 allow_breaking,
                 package: name.to_string(),
@@ -1202,6 +1210,7 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
                 edition,
                 lints,
                 version: version.clone(),
+                version_from_workspace,
                 publish,
                 allow_breaking,
                 package: package_name.to_string(),
@@ -1247,14 +1256,7 @@ pub fn crate_targets(base: &Path, head: &Path) -> BTreeMap<String, model::CrateT
     let mut targets = BTreeMap::new();
     for root in [head, base] {
         for c in find_crates(root) {
-            let manifest = c
-                .manifest_dir
-                .join("Cargo.toml")
-                .strip_prefix(root)
-                .map_or_else(
-                    |_| "Cargo.toml".into(),
-                    |p| p.to_string_lossy().replace('\\', "/"),
-                );
+            let manifest = manifest_path(root, &c);
             targets.entry(c.name).or_insert(model::CrateTarget {
                 package: c.package,
                 kind: c.kind.to_string(),
@@ -1264,6 +1266,48 @@ pub fn crate_targets(base: &Path, head: &Path) -> BTreeMap<String, model::CrateT
         }
     }
     targets
+}
+
+/// A crate's manifest, relative to the tree's root.
+fn manifest_path(root: &Path, c: &CrateSrc) -> String {
+    c.manifest_dir
+        .join("Cargo.toml")
+        .strip_prefix(root)
+        .map_or_else(
+            |_| "Cargo.toml".into(),
+            |p| p.to_string_lossy().replace('\\', "/"),
+        )
+}
+
+/// The packages whose version differs between the two trees, matched by
+/// their manifest's path, in the order [`find_crates`] finds them (the
+/// outermost first). Packages that only one tree has are left out: a new
+/// package's first version is no version change.
+pub fn version_changes(base: &Path, head: &Path) -> Vec<model::VersionChange> {
+    let base_versions: BTreeMap<String, Option<String>> = find_crates(base)
+        .into_iter()
+        .map(|c| (manifest_path(base, &c), c.version))
+        .collect();
+    let mut seen = BTreeSet::new();
+    find_crates(head)
+        .into_iter()
+        .filter_map(|c| {
+            let manifest = manifest_path(head, &c);
+            if !seen.insert(manifest.clone()) {
+                return None;
+            }
+            let base = base_versions.get(&manifest)?.clone()?;
+            let head = c.version?;
+            (base != head).then_some(model::VersionChange {
+                package: c.package,
+                manifest,
+                base,
+                head,
+                publish: c.publish,
+                workspace: c.version_from_workspace,
+            })
+        })
+        .collect()
 }
 
 /// The library crates' versions in both trees, by crate name.

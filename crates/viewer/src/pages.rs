@@ -650,6 +650,7 @@ pub fn render_overview(app: &App) {
         {}
         {}
         {}
+        {}
         {}"#,
         d.heading_html(),
         match d.compared_html() {
@@ -657,6 +658,9 @@ pub fn render_overview(app: &App) {
             c => format!(r#"<div class="sub pr-meta">{c}</div>"#),
         },
         crate::commit_filter::banner_html(d),
+        // A new version can trigger a release: right below the PR's
+        // details, before anything else.
+        crate::release::overview_html(d),
         description_html(d),
         crate::threads::overview_html(d),
         crate::files::manifests_html(d),

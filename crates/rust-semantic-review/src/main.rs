@@ -473,6 +473,7 @@ fn analyze_all(
         project: checkout.project.clone(),
         commits: Vec::new(),
         versions: Default::default(),
+        version_changes: Vec::new(),
         targets: Default::default(),
         run_url: None,
         stage: checkout.stage.clone(),
@@ -581,12 +582,14 @@ fn compare(
     };
     let versions = source::crate_versions(base_dir, head_dir);
     let targets = source::crate_targets(base_dir, head_dir);
+    let version_changes = source::version_changes(base_dir, head_dir);
     let mut output = merge::merge(
         base,
         head,
         model::Meta {
             resolution,
             versions,
+            version_changes,
             targets,
             ..meta
         },

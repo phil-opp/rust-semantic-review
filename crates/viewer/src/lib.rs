@@ -30,6 +30,7 @@ mod nav;
 mod outline;
 mod pages;
 mod post;
+mod release;
 mod review;
 mod route;
 mod settings;

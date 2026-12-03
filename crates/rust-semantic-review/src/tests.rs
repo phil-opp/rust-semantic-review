@@ -22,6 +22,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             project: None,
             commits: Vec::new(),
             versions: Default::default(),
+            version_changes: Vec::new(),
             targets: Default::default(),
             run_url: None,
             stage: None,
@@ -2331,6 +2332,72 @@ fn crate_versions_follow_the_workspace_and_publish() {
     assert_eq!(versions["member_crate"], v("1.4.2", "2.0.0", false));
     // Binaries have no API.
     assert_eq!(versions.len(), 2, "{versions:?}");
+}
+
+#[test]
+fn version_changes_cover_every_package_kind() {
+    let tree = |workspace: &str, tool: &str, with_new: bool| {
+        let mut files = vec![
+            ("src/lib.rs", ""),
+            ("member/src/lib.rs", ""),
+            (
+                "member/Cargo.toml",
+                "[package]\nname = \"member-crate\"\nversion.workspace = true\n",
+            ),
+            ("tool/src/main.rs", "fn main() {}"),
+            ("same/src/lib.rs", ""),
+            (
+                "same/Cargo.toml",
+                "[package]\nname = \"same\"\nversion = \"3.0.0\"\n",
+            ),
+        ];
+        if with_new {
+            files.push(("new/src/lib.rs", ""));
+            files.push(("new/Cargo.toml", "[package]\nname = \"new\"\n"));
+        }
+        let dir = write_crate(&files);
+        std::fs::write(
+            dir.path().join("tool/Cargo.toml"),
+            format!("[package]\nname = \"tool\"\nversion = \"{tool}\"\npublish = false\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [\"member\", \"tool\", \"same\"]\n[workspace.package]\nversion = \"{workspace}\"\n[package]\nname = \"t\"\nversion.workspace = true\n"
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let (base, head) = (tree("1.4.2", "0.1.0", false), tree("2.0.0", "0.2.0", true));
+    let changes = crate::source::version_changes(base.path(), head.path());
+    let change = |package: &str, manifest: &str, versions: (&str, &str), publish, workspace| {
+        model::VersionChange {
+            package: package.into(),
+            manifest: manifest.into(),
+            base: versions.0.into(),
+            head: versions.1.into(),
+            publish,
+            workspace,
+        }
+    };
+    assert_eq!(
+        changes,
+        [
+            // The root package first, then the others by path. A binary
+            // counts too; unchanged and new packages don't.
+            change("t", "Cargo.toml", ("1.4.2", "2.0.0"), true, true),
+            change(
+                "member-crate",
+                "member/Cargo.toml",
+                ("1.4.2", "2.0.0"),
+                true,
+                true
+            ),
+            change("tool", "tool/Cargo.toml", ("0.1.0", "0.2.0"), false, false),
+        ]
+    );
 }
 
 /// Two packages whose libraries have the same name (as dora's `dora-cli`

@@ -701,6 +701,10 @@ pub struct Meta {
     /// The library crates' versions in `Cargo.toml`, by crate name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub versions: BTreeMap<String, CrateVersion>,
+    /// The packages whose `version` the PR changes, of every kind
+    /// (libraries and binaries), in manifest order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_changes: Vec<VersionChange>,
     /// Each crate's Cargo target, by crate id (`core`, `bin:tool`,
     /// `example:demo`): which package and manifest it comes from.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -838,6 +842,25 @@ pub struct CrateVersion {
     /// it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_breaking_head: bool,
+}
+
+/// A package whose `version` differs between the base and the head. On
+/// some projects, a new version of a package triggers its release.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct VersionChange {
+    /// The package's name in the head, as in its manifest.
+    pub package: String,
+    /// The package's manifest in the head, relative to the analyzed
+    /// directory, e.g. `crates/core/Cargo.toml`.
+    pub manifest: String,
+    pub base: String,
+    pub head: String,
+    /// Whether the head's manifest allows publishing it.
+    pub publish: bool,
+    /// The head takes the version from the workspace
+    /// (`version.workspace = true`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace: bool,
 }
 
 /// A commit of the compared range, and the changes of the page it made.
