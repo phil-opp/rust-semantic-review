@@ -7,7 +7,7 @@
 //! Also whether the sidebar is collapsed, which is remembered per view.
 
 use crate::code::{esc, esc_name};
-use crate::graphs::{self, Graph, Graphs};
+use crate::graphs::{self, Graph, Graphs, Row};
 use crate::review::{self, Mark, Verdict};
 use crate::{App, View, dom};
 use model::Status;
@@ -99,19 +99,54 @@ fn left_html_of<'a>(ids: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
+/// An item's name in the outline. The trait of a trait impl's method is
+/// dimmed after it and kept on one line, so that a long name wraps
+/// between the two rather than inside the trait's name.
+fn name_html(app: &App, id: &str) -> String {
+    let d = &app.d;
+    let Some(it) = d.item(id) else {
+        return esc_name(id);
+    };
+    match d.impl_member_name(it) {
+        Some((name, Some(tr))) => format!(
+            r#"{} <span class="dim ol-tr">({})</span>"#,
+            esc_name(&name),
+            esc(&tr)
+        ),
+        _ => esc_name(&d.display_name(it)),
+    }
+}
+
 /// A graph's name: its roots, at most three.
 fn graph_name(app: &App, g: &Graph) -> String {
     let mut name = g
         .roots
         .iter()
         .take(3)
-        .map(|r| esc_name(&app.d.display_name_of(r)))
+        .map(|r| name_html(app, r))
         .collect::<Vec<_>>()
         .join(" · ");
     if g.roots.len() > 3 {
         name.push_str(&format!(" +{}", g.roots.len() - 3));
     }
     name
+}
+
+/// For a graph with a single root: the root, the rows below it, and the
+/// rows of the trait impl methods that joined the graph (see
+/// [`graphs`]), which follow the root's rows at its depth. None for a
+/// graph with several roots.
+fn split_root(g: &Graph) -> Option<(&str, &[Row], &[Row])> {
+    let (first, rest) = g.rows.split_first()?;
+    if g.roots.len() != 1 || first.depth != 0 || first.id != g.roots[0] {
+        return None;
+    }
+    let end = rest.iter().position(|r| r.depth == 0).unwrap_or(rest.len());
+    let (below, joined) = rest.split_at(end);
+    joined
+        .iter()
+        .all(|r| r.depth > 0 || r.impl_of.is_some())
+        .then_some((first.id.as_str(), below, joined))
 }
 
 /// The package and target headings before the `i`th graph, when the
@@ -176,7 +211,7 @@ fn row_html(app: &App, id: &str, depth: usize, from: Option<&str>, on: &[String]
         from.map_or(String::new(), |f| format!(r#" data-ol-from="{}""#, esc(f))),
         esc(id),
         it.info.kind.css(),
-        esc_name(&d.display_name(it)),
+        name_html(app, id),
         state_html(id),
     )
 }
@@ -313,23 +348,26 @@ pub fn overview_html(app: &App) -> String {
         return String::new();
     }
     let d = &app.d;
+    // Only new and removed items are marked: everything else in a graph
+    // is changed.
+    let tag = |id: &str| match d.item(id).map(|it| it.status) {
+        Some(Status::Added) => r#"<span class="st st-added badge">new</span>"#,
+        Some(Status::Removed) => r#"<span class="st st-removed badge">removed</span>"#,
+        _ => "",
+    };
     let row = |id: &str, depth: usize| {
         let Some(it) = d.item(id) else {
             return String::new();
         };
-        let tag = match it.status {
-            Status::Added => r#"<span class="st st-added badge">new</span>"#,
-            Status::Removed => r#"<span class="st st-removed badge">removed</span>"#,
-            _ => "",
-        };
         format!(
-            r#"<li style="--depth:{}"><a class="tree-row ol-row" data-ol-row="{}"{} title="{}"><span class="ol-nm" data-kind="{}">{}</span>{tag}<span class="cnt">{}</span></a></li>"#,
+            r#"<li style="--depth:{}"><a class="tree-row ol-row" data-ol-row="{}"{} title="{}"><span class="ol-nm" data-kind="{}">{}</span>{}<span class="cnt">{}</span></a></li>"#,
             depth.min(5),
             esc(id),
             crate::nav::row_href(id),
             esc(id),
             it.info.kind.css(),
-            esc_name(&d.display_name(it)),
+            name_html(app, id),
+            tag(id),
             state_html(id),
         )
     };
@@ -339,7 +377,35 @@ pub fn overview_html(app: &App) -> String {
         .iter()
         .enumerate()
         .map(|(i, g)| {
-            let rows: String = g.rows.iter().map(|r| row(&r.id, r.depth)).collect();
+            // A graph with a single root is named after it, so its header
+            // stands for the root's row rather than repeating it, and the
+            // root's callees follow one level less deep.
+            // Trait impl methods that joined the graph get a heading of
+            // their own: the graph doesn't call them.
+            let list = |rows: &[Row], up: usize| -> String {
+                let rows: String = rows.iter().map(|r| row(&r.id, r.depth - up)).collect();
+                if rows.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#"<ul class="tree ol">{rows}</ul>"#)
+                }
+            };
+            let split = split_root(g);
+            let root = split.map(|(r, _, _)| r);
+            let rows = match split {
+                Some((_, below, joined)) => {
+                    let joined = list(joined, 0);
+                    list(below, 1)
+                        + &if joined.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                r#"<div class="ol-sub" title="Listed because the graph uses their type or trait, not because it calls them">Trait impls of its types</div>{joined}"#
+                            )
+                        }
+                }
+                None => list(&g.rows, 0),
+            };
             let types: String = g.own_types().map(|t| row(t, 0)).collect();
             let types = if types.is_empty() {
                 String::new()
@@ -347,10 +413,12 @@ pub fn overview_html(app: &App) -> String {
                 format!(r#"<div class="ol-sub">Types and constants</div><ul class="tree ol">{types}</ul>"#)
             };
             crate_head(app, &gs, i, i.checked_sub(1)) + &format!(
-                r#"<div class="ol-og" data-ol-g="{i}"><a class="tree-row ol-graph" data-goto-cgi="{i}" title="Graph {} of {n}: go to its diffs"><span class="ol-num">{}</span><span class="ol-g-nm">{}</span><span class="cnt">{}</span></a><div class="ol-og-tree"><ul class="tree ol">{rows}</ul>{types}</div></div>"#,
+                r#"<div class="ol-og" data-ol-g="{i}"><a class="tree-row ol-graph"{} data-goto-cgi="{i}" title="Graph {} of {n}: go to its diffs"><span class="ol-num">{}</span><span class="ol-g-nm">{}</span>{}<span class="cnt">{}</span></a><div class="ol-og-tree">{rows}{types}</div></div>"#,
+                root.map_or(String::new(), |r| format!(r#" data-ol-root="{}""#, esc(r))),
                 i + 1,
                 i + 1,
                 graph_name(app, g),
+                root.map_or("", tag),
                 // Its shared types are counted with the shared group.
                 match left_html_of(
                     g.rows
@@ -372,7 +440,7 @@ pub fn overview_html(app: &App) -> String {
         let rows: String = gs.shared.iter().map(|t| row(t, 0)).collect();
         let left = left_html_of(gs.shared.iter().map(String::as_str));
         format!(
-            r#"<div class="ol-og" data-ol-g="shared"><a class="tree-row ol-graph" data-goto-cgi="shared" title="Types and constants that several graphs use: go to their diffs"><span class="ol-num"></span><span class="ol-g-nm">Used by several graphs</span><span class="cnt">{}</span></a><div class="ol-og-tree"><ul class="tree ol">{rows}</ul></div></div>"#,
+            r#"<div class="ol-og ol-shared" data-ol-g="shared"><a class="tree-row ol-graph" data-goto-cgi="shared" title="Types and constants that several graphs use: go to their diffs"><span class="ol-g-nm">Used by several graphs</span><span class="cnt">{}</span></a><div class="ol-og-tree"><ul class="tree ol">{rows}</ul></div></div>"#,
             match left {
                 s if s.is_empty() => gs.shared.len().to_string(),
                 s => s,
@@ -421,8 +489,12 @@ pub fn sync_overview() {
     for g in dom::query_all_in(&side.clone().into(), "[data-ol-g]") {
         dom::toggle_class(&g, "cur", dom::data(&g, "ol-g") == graph);
     }
-    for r in dom::query_all_in(&side.into(), "[data-ol-row]") {
+    for r in dom::query_all_in(&side.clone().into(), "[data-ol-row]") {
         dom::toggle_class(&r, "sel", dom::data(&r, "ol-row") == id);
+    }
+    // A graph's header that stands for its root.
+    for r in dom::query_all_in(&side.into(), "[data-ol-root]") {
+        dom::toggle_class(&r, "sel", dom::data(&r, "ol-root") == id);
     }
 }
 
