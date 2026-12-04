@@ -103,8 +103,8 @@ pre, .sig, .sbs { font-size: var(--code-size); }
 code { font-size: .92em; }
 
 /* Header */
-/* Two rows: what is shown (brand, PR title, settings, search), then how
-   to look at it (views, review). The PR title gets the room of the first. */
+/* Two rows: what is shown (brand, PR title, commits, settings), then how
+   to look at it (views, a search in the current view, review). The PR title gets the room of the first. */
 #top {
   flex: none;
   height: 92px;
@@ -143,12 +143,15 @@ code { font-size: .92em; }
 .search { position: relative; }
 #search { font: inherit; font-size: 13px; padding: 5px 10px; width: 220px; border: 1px solid var(--control); border-radius: 6px; background: var(--bg); color: var(--text); }
 #search-results {
-  position: absolute; right: 0; top: 32px; width: 420px; max-height: 60vh; overflow: auto;
+  position: absolute; left: 0; top: 32px; width: 420px; max-height: 60vh; overflow: auto;
   background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); z-index: 50; display: none;
 }
 #search-results.open { display: block; }
+#search-results .sr-h { padding: 6px 10px 2px; cursor: default; font: 600 11.5px var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 #search-results div { padding: 4px 10px; cursor: pointer; font-family: var(--mono); font-size: 13px; }
-#search-results div:hover, #search-results div.sel { background: var(--bg-alt); }
+#search-results div[data-i]:hover, #search-results div.sel { background: var(--bg-alt); }
+#search-results .act { float: right; margin-left: 10px; font: 12px var(--sans); color: var(--muted); visibility: hidden; }
+#search-results .act.on, #search-results div:hover > .act, #search-results div.sel > .act { visibility: visible; }
 
 #layout { display: flex; flex: 1; min-height: 0; position: relative; }
 /* Opens the sidebar drawer on a narrow screen. */
@@ -1325,12 +1328,10 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   #side-btn { display: inline-block; }
   #pr-title .hd-main { font-size: 14px; }
   #pr-title .hd-sub { display: none; }
-  .search { flex: 0 1 140px; min-width: 90px; }
   #search { width: 100%; }
   #search-results { width: min(420px, calc(100vw - 20px)); }
-  /* The settings button is not at the right edge (the search follows it),
-     so the panel is placed on the screen instead of under the button,
-     where its left part was cut off. */
+  /* The settings panel is placed on the screen instead of under the
+     button, so that its left part is never cut off. */
   #settings { position: fixed; right: 10px; top: 48px; width: min(280px, calc(100vw - 20px)); }
   /* The row wraps instead of scrolling sideways, where the review controls
      ended up off screen. The view tabs keep one line and scroll sideways

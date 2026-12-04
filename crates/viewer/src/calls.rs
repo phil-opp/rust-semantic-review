@@ -6,8 +6,9 @@
 //! and the trail at the top leads back.
 //!
 //! On a phone, the links that elsewhere open the canvas (an item's
-//! "Open ▸", "Internal call graph ▸", a name on a page) open this view
-//! instead; see [`crate::open_item`].
+//! "Calls ▸", "Internal call graph ▸", a name on a page) open this view
+//! instead; see [`crate::open_item`]. On any screen, the search opens
+//! an item here that its module page doesn't list.
 
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
