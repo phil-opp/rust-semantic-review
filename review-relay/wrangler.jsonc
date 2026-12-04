@@ -1,0 +1,28 @@
+// Cloudflare Workers configuration. See README.md for the setup.
+{
+  "name": "review-relay",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-01",
+  // Builds the Rust code to WebAssembly on every `wrangler deploy`.
+  "build": {
+    "command": "cargo install -q worker-build@0.9.0 && worker-build --release"
+  },
+  // Request logs are off: they would hold the one-time code of the sign-in
+  // callback's address (useless without the PKCE verifier, but still).
+  "observability": { "enabled": false },
+  "vars": {
+    // The GitHub App's client ID (not its app ID), from its settings page.
+    "GITHUB_CLIENT_ID": "",
+    // The app's name in https://github.com/apps/<name>: links its
+    // installation when it can't reach a repository. Optional.
+    "GITHUB_APP_SLUG": "",
+    // Repositories this server posts to, e.g. "phil-opp/*, dora-rs/dora".
+    // Empty allows every repository the app is installed on.
+    "ALLOWED_REPOS": "",
+    // GitHub logins that may post, e.g. "phil-opp". Empty allows everyone
+    // who can see a repository the app is installed on.
+    "ALLOWED_USERS": ""
+  }
+  // The one secret, set with `npx wrangler secret put GITHUB_CLIENT_SECRET`:
+  // a client secret of the GitHub App.
+}

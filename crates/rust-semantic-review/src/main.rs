@@ -88,6 +88,13 @@ struct Cli {
     /// at the artifact (see the action's `post-comment.sh`).
     #[arg(long, global = true)]
     run_url: Option<String>,
+    /// The server that posts reviews from the page to GitHub, as the
+    /// signed-in user (see `review-relay/README.md`), e.g.
+    /// `https://review-relay.example.workers.dev`. The page's
+    /// "Finish your review" dialog then offers a "Post review" button that
+    /// opens it. Only for pages of pull requests.
+    #[arg(long, global = true, value_parser = parse_relay)]
+    review_relay: Option<String>,
     /// A clone of the RustSec advisory database
     /// (https://github.com/rustsec/advisory-db), to flag the changed
     /// `Cargo.lock` packages that advisories affect. Defaults to the one
@@ -95,6 +102,29 @@ struct Cli {
     /// Nothing is fetched.
     #[arg(long, global = true, env = "RUST_SEMANTIC_REVIEW_ADVISORY_DB")]
     advisory_db: Option<PathBuf>,
+}
+
+/// A review relay's address: `https://` (or `http://localhost` for
+/// testing), without a path, a query or credentials, and without the
+/// trailing slash.
+fn parse_relay(s: &str) -> Result<String, String> {
+    let s = s.trim_end_matches('/');
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| {
+            s.strip_prefix("http://")
+                .filter(|h| matches!(h.split(':').next(), Some("localhost" | "127.0.0.1")))
+        })
+        .ok_or("must start with https://")?;
+    let host_ok = !rest.is_empty()
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
+    if host_ok {
+        Ok(s.to_string())
+    } else {
+        Err("must be the server's address only, like https://example.workers.dev".into())
+    }
 }
 
 #[derive(Subcommand)]
@@ -288,6 +318,7 @@ fn main() -> Result<()> {
         }
     }
     output.meta.run_url = cli.run_url.clone();
+    output.meta.review_relay = cli.review_relay.clone();
     // `stage`: the page of the staged changes goes next to the other one,
     // and each links the other.
     let staged_out = with_suffix(&cli.out, "-staged");
@@ -318,6 +349,7 @@ fn main() -> Result<()> {
     match (&checkout.since, since) {
         (Some(source::Since::Changes(s)), Some(mut since)) => {
             since.meta.run_url = cli.run_url.clone();
+            since.meta.review_relay = cli.review_relay.clone();
             eprintln!("changes since {}:", s.commit);
             write_outputs(
                 &since,
@@ -476,6 +508,7 @@ fn analyze_all(
         version_changes: Vec::new(),
         targets: Default::default(),
         run_url: None,
+        review_relay: None,
         stage: checkout.stage.clone(),
         advisory_db: None,
     };
