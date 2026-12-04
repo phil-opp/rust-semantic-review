@@ -162,6 +162,10 @@ struct Review {
     /// For each new or removed impl or trait, its members that are new or
     /// removed with it (see [`whole_members`]).
     members: HashMap<String, Members>,
+    /// For each file of a group of package files with the same change
+    /// (see `files::same_edits`), the other files of its group: a verdict
+    /// on one is a verdict on all.
+    same_files: HashMap<String, Vec<String>>,
 }
 
 /// See [`whole_members`].
@@ -408,6 +412,7 @@ pub fn set_for_test(d: &Data, verdicts: &[(&str, Verdict)]) {
             units: units.into_iter().map(|(id, _)| id).collect(),
             prints,
             hunks,
+            same_files: same_file_groups(d),
             ..Default::default()
         }
     });
@@ -1053,6 +1058,7 @@ pub fn load(d: &Data) {
             .filter_map(|(id, _)| d.item(id))
             .filter(|it| is_unit_item(it)),
     );
+    let same_files = same_file_groups(d);
     crate::line_notes::load(&key);
     REVIEW.with(|r| {
         *r.borrow_mut() = Review {
@@ -1081,6 +1087,7 @@ pub fn load(d: &Data) {
             stayed: None,
             same,
             members,
+            same_files,
         }
     });
     apply_mode();
@@ -1192,6 +1199,32 @@ pub fn open_same_change(id: &str) -> Vec<String> {
     all.into_iter()
         .filter(|o| mark(o) != Some(Mark::Done))
         .collect()
+}
+
+/// The groups of package files with the same change (see
+/// `files::same_edits`), by file unit: each with the others of its group.
+fn same_file_groups(d: &Data) -> HashMap<String, Vec<String>> {
+    let files = d
+        .out
+        .files
+        .iter()
+        .filter(|f| crate::files::package_file(f) && is_unit_file(f));
+    let mut out = HashMap::new();
+    for group in crate::files::same_edits(d, files) {
+        let units: Vec<String> = group.iter().map(|f| file_unit(&f.path)).collect();
+        for u in &units {
+            let others = units.iter().filter(|o| *o != u).cloned().collect();
+            out.insert(u.clone(), others);
+        }
+    }
+    out.retain(|_, others: &mut Vec<String>| !others.is_empty());
+    out
+}
+
+/// The other files with the same change as file unit `id`, which its
+/// verdict also goes to (see [`same_file_groups`]).
+pub fn same_files(id: &str) -> Vec<String> {
+    REVIEW.with(|r| r.borrow().same_files.get(id).cloned().unwrap_or_default())
 }
 
 /// The marks of a PR as one text, to take them to another page: in a
@@ -1550,8 +1583,23 @@ pub fn set_posted(posted: bool) {
 }
 
 /// Marks a unit as reviewed in its current state with a verdict, or
-/// removes the mark (`None`).
+/// removes the mark (`None`). For a file with the same change as others
+/// (see [`same_files`]), they get the same verdict, or lose their mark
+/// too; a comment goes on `id` only, rather than being repeated once
+/// per file in a posted review.
 pub fn set_mark(d: &Data, id: &str, note: Option<Note>) {
+    for other in same_files(id) {
+        // Keeps a comment that the file has from before it was grouped.
+        let plain = note.as_ref().map(|n| Note {
+            verdict: n.verdict,
+            ..self::note(&other)
+        });
+        set_one_mark(d, &other, plain);
+    }
+    set_one_mark(d, id, note);
+}
+
+fn set_one_mark(d: &Data, id: &str, note: Option<Note>) {
     let done = note.is_some();
     let version = done
         .then(|| crate::since::snapshot(d, id))
@@ -1861,6 +1909,14 @@ fn actions(id: &str) -> String {
             all = same + 1
         );
     }
+    let files = same_files(id).len();
+    if files > 0 {
+        let path = esc(id.strip_prefix("file:").unwrap_or(id));
+        let all = files + 1;
+        return format!(
+            r#"<span class="rv-scope" title="These buttons give all {all} files one verdict. A comment goes on {path} only.">All {all} files:</span><button class="rv-btn approve" data-rv-act="approve" title="Approve the change in all {all} files, and go on to the next item if Next ▸ led here, except on the canvas (a)">✓ Approve all</button><button class="rv-btn changes" data-rv-act="changes" title="Say what to change; the comment goes on {path} (r)">✗ Request changes</button><button class="rv-btn comment" data-rv-act="comment" title="Comment on the change; the comment goes on {path} (c)">✎ Comment</button>"#
+        );
+    }
     let members = open_members_of(id);
     if !members.ids.is_empty() {
         let n = members.ids.len();
@@ -1891,8 +1947,17 @@ fn actions(id: &str) -> String {
 
 /// The buttons of a `stage` page: stage or skip, without comments.
 fn stage_actions(id: &str) -> String {
+    let files = same_files(id).len();
     let (what, scope) = if hunk_item(id).is_some() {
         ("this change", String::new())
+    } else if files > 0 {
+        (
+            "the change in all of them",
+            format!(
+                r#"<span class="rv-scope" title="These buttons decide for all {all} files with this change.">All {all} files:</span>"#,
+                all = files + 1
+            ),
+        )
     } else {
         let n = hunks_of(id).len();
         let what = if id.starts_with("file:") {
@@ -2445,6 +2510,7 @@ mod tests {
                 stayed: None,
                 same: HashMap::new(),
                 members: HashMap::new(),
+                same_files: HashMap::new(),
             }
         });
     }

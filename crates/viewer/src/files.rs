@@ -1884,14 +1884,110 @@ pub fn package_file(f: &ChangedFile) -> bool {
         || f.path.ends_with("/Cargo.toml")
 }
 
+/// What makes two `Cargo.toml` changes the same, for [`same_edits`]: the
+/// changed settings, the rows marked for a release, and the changed lines
+/// hunk by hunk, without their line numbers or context. `None` for a file
+/// that is never grouped: anything but a changed `Cargo.toml` with a line
+/// diff, and a file with review threads, which are about that file.
+fn same_edit_key(d: &Data, f: &ChangedFile) -> Option<String> {
+    let cargo = f.path == "Cargo.toml" || f.path.ends_with("/Cargo.toml");
+    if !cargo
+        || f.status != Status::Changed
+        || !f.lock.is_empty()
+        || f.generated.is_some()
+        || f.too_large
+        || f.hunks.is_empty()
+        || d.placement.by_file.contains_key(&f.path)
+    {
+        return None;
+    }
+    let lines: Vec<(char, &str)> = f
+        .hunks
+        .iter()
+        .filter(|l| l.0 != ' ')
+        .map(|l| (l.0, if l.0 == '@' { "" } else { l.1.as_str() }))
+        .collect();
+    let release = crate::release::marked_rows(d, &f.path);
+    serde_json::to_string(&(&f.manifest, release, lines)).ok()
+}
+
+/// The package files in groups of the same change: `Cargo.toml` files
+/// whose change is the same (see [`same_edit_key`]) are one group, in the
+/// order of their first file; every other file is a group of its own.
+/// Such a group is reviewed as one: a verdict on one of its files is a
+/// verdict on all (see `review::set_mark`).
+pub fn same_edits<'a>(
+    d: &Data,
+    files: impl IntoIterator<Item = &'a ChangedFile>,
+) -> Vec<Vec<&'a ChangedFile>> {
+    let mut groups: Vec<Vec<&ChangedFile>> = Vec::new();
+    let mut by_key: BTreeMap<String, usize> = BTreeMap::new();
+    for f in files {
+        match same_edit_key(d, f) {
+            Some(key) => match by_key.get(&key) {
+                Some(&i) => groups[i].push(f),
+                None => {
+                    by_key.insert(key, groups.len());
+                    groups.push(vec![f]);
+                }
+            },
+            None => groups.push(vec![f]),
+        }
+    }
+    groups
+}
+
+/// One card for package files with the same change: the files it was
+/// made in, then the change once, as the card of one of them would show
+/// it. Its review controls are those of the first file that still needs
+/// a review, and give every file the verdict.
+fn same_edit_card(d: &Data, files: &[&ChangedFile]) -> String {
+    let f = files
+        .iter()
+        .find(|f| {
+            crate::review::mark(&crate::review::file_unit(&f.path))
+                != Some(crate::review::Mark::Done)
+        })
+        .unwrap_or(&files[0]);
+    let list: String = files
+        .iter()
+        .map(|o| {
+            let unit = crate::review::file_unit(&o.path);
+            let done = crate::review::mark(&unit) == Some(crate::review::Mark::Done);
+            format!(
+                r#"<li data-same-file="{}"><code class="rv-it{}" data-rv-it="{}">{}</code></li>"#,
+                esc(&o.path),
+                if done { " done" } else { "" },
+                esc(&unit),
+                esc(&o.path)
+            )
+        })
+        .collect();
+    format!(
+        r#"<div class="ientry file same-edit" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">Same change in {} files</span>{}</div><div class="iacts">{} <span class="dim">each</span>{}</div></div><ul class="same-files">{list}</ul><div class="note">Shown as <code>{}</code> has it; the line numbers differ in the other files.</div>{}</div>"#,
+        esc(&f.path),
+        files.len(),
+        crate::logos::lang_html(&f.lang),
+        stats(f.added, f.removed),
+        crate::review::control_html(&crate::review::file_unit(&f.path)),
+        esc(&f.path),
+        file_body(d, f),
+    )
+}
+
 /// The cards of the package files, shown first in the overview.
 pub fn manifests_html(d: &Data) -> String {
-    let cards: String = d
+    let shown = d
         .out
         .files
         .iter()
-        .filter(|f| package_file(f) && crate::commit_filter::file_in(&f.path))
-        .map(|f| file_card(d, f))
+        .filter(|f| package_file(f) && crate::commit_filter::file_in(&f.path));
+    let cards: String = same_edits(d, shown)
+        .iter()
+        .map(|g| match g.as_slice() {
+            [f] => file_card(d, f),
+            _ => same_edit_card(d, g),
+        })
         .collect();
     if cards.is_empty() {
         return String::new();
@@ -2232,6 +2328,91 @@ mod tests {
         list.iter()
             .map(|h| (h.key.as_str(), h.name.as_str(), &h.old[..], &h.new[..]))
             .collect()
+    }
+
+    #[test]
+    fn identical_manifest_changes_share_a_card() {
+        let lints = |path: &str, before: &str| ChangedFile {
+            manifest: vec![ManifestChange {
+                section: "lints".into(),
+                name: "workspace".into(),
+                old: None,
+                new: Some("true".into()),
+                keys: Vec::new(),
+            }],
+            ..changed(
+                path,
+                "toml",
+                &format!("[package]\nname = \"x\"\n{before}"),
+                &format!("[package]\nname = \"x\"\n{before}\n[lints]\nworkspace = true\n"),
+            )
+        };
+        let other = ChangedFile {
+            manifest: vec![ManifestChange {
+                section: "dependencies".into(),
+                name: "serde".into(),
+                old: None,
+                new: Some("\"1\"".into()),
+                keys: Vec::new(),
+            }],
+            ..changed(
+                "c/Cargo.toml",
+                "toml",
+                "[package]\n",
+                "[package]\nserde = \"1\"\n",
+            )
+        };
+        let out = model::Output {
+            meta: Default::default(),
+            crates: Vec::new(),
+            items: Default::default(),
+            files: vec![
+                lints("a/Cargo.toml", "edition = \"2024\"\n"),
+                other,
+                // Other context and line numbers: still the same change.
+                lints("b/Cargo.toml", "\n[features]\ndefault = []\n"),
+            ],
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        };
+        let d = Data::new(out);
+        let groups: Vec<Vec<&str>> = same_edits(&d, &d.out.files)
+            .iter()
+            .map(|g| g.iter().map(|f| f.path.as_str()).collect())
+            .collect();
+        assert_eq!(
+            groups,
+            [vec!["a/Cargo.toml", "b/Cargo.toml"], vec!["c/Cargo.toml"]]
+        );
+        crate::review::set_for_test(&d, &[]);
+        let html = manifests_html(&d);
+        assert!(html.contains("Same change in 2 files"), "{html}");
+        assert!(
+            html.contains(r#"<li data-same-file="b/Cargo.toml">"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"data-file="c/Cargo.toml""#), "{html}");
+        assert!(!html.contains(r#"data-file="b/Cargo.toml""#), "{html}");
+        // One set of buttons, for both files.
+        assert!(html.contains("All 2 files:"), "{html}");
+        let card = &html[..html.find(r#"data-file="c/Cargo.toml""#).unwrap()];
+        assert_eq!(card.matches("data-rv-act=\"approve\"").count(), 1, "{html}");
+        assert_eq!(
+            crate::review::same_files("file:a/Cargo.toml"),
+            ["file:b/Cargo.toml"]
+        );
+        // Once the first is reviewed, the card's buttons are the other's.
+        crate::review::set_for_test(
+            &d,
+            &[("file:a/Cargo.toml", crate::review::Verdict::Approve)],
+        );
+        let html = manifests_html(&d);
+        assert!(html.contains(r#"data-rv="file:b/Cargo.toml""#), "{html}");
+        assert!(
+            html.contains(r#"<code class="rv-it done" data-rv-it="file:a/Cargo.toml">"#),
+            "{html}"
+        );
     }
 
     #[test]
