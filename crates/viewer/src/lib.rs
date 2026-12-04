@@ -1870,9 +1870,19 @@ fn anchor_el(view: View, anchor: &nav::Anchor) -> Option<Element> {
     let sec = dom::by_id(&format!("view-{}", view.name()))?;
     match anchor {
         nav::Anchor::Item(id) => item_row_in(&sec, id),
-        nav::Anchor::File(path) => dom::query_all_in(&sec.into(), ".ientry.file[data-file]")
-            .into_iter()
-            .find(|c| dom::data(c, "file").as_deref() == Some(path.as_str())),
+        nav::Anchor::File(path) => {
+            let sec: web_sys::Node = sec.into();
+            dom::query_all_in(&sec, ".ientry.file[data-file]")
+                .into_iter()
+                .find(|c| dom::data(c, "file").as_deref() == Some(path.as_str()))
+                // A file of a card for several files with the same change.
+                .or_else(|| {
+                    dom::query_all_in(&sec, "[data-same-file]")
+                        .into_iter()
+                        .find(|li| dom::data(li, "same-file").as_deref() == Some(path.as_str()))
+                        .and_then(|li| dom::closest(&li, ".ientry.file"))
+                })
+        }
     }
 }
 

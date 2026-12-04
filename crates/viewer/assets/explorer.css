@@ -933,6 +933,12 @@ details.private-def .sigbox { margin-top: 4px; }
 
 /* Other changed files. */
 .ientry.file .irow { padding-top: 0; }
+/* A card for package files with the same change: the files, then the change once. */
+.same-files { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: 13px; }
+.same-files code { overflow-wrap: anywhere; }
+.same-diff + .same-diff { margin-top: 10px; }
+.same-diff-h { font-size: 13px; font-weight: 600; margin: 6px 0 2px; }
+.ientry.same-edit .title-name { font-family: inherit; }
 .ientry.file > details.src, .ientry.file > .mark, .ientry.file > .irow.member, .ientry.file > .manifest { margin-top: 8px; }
 .hunks { margin: 4px 0 0; background: var(--bg-code); border-radius: 4px; overflow-x: auto; padding: 4px 0; font-size: var(--code-size); }
 .hunks .ln { display: block; padding: 0 8px 0 4px; white-space: pre; }
