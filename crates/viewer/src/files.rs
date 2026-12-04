@@ -1133,6 +1133,11 @@ const UNTRACKED_CHIP: &str = r#"<span class="st st-unchanged" title="Not in the 
 /// What a file's card shows below its heading: the changed code that
 /// belongs to no item, the file's structured changes and its line diff.
 fn file_body(d: &Data, f: &ChangedFile) -> String {
+    file_body_with(d, f, true)
+}
+
+/// [`file_body`], without the line diff unless `lines`.
+fn file_body_with(d: &Data, f: &ChangedFile, lines: bool) -> String {
     // An analyzed file's items are on its module's page; what is left here
     // is code that belongs to no item.
     let module = f
@@ -1195,7 +1200,9 @@ fn file_body(d: &Data, f: &ChangedFile) -> String {
         },
         _ => String::new(),
     };
-    let lines = if f.lang == "binary" {
+    let lines = if !lines {
+        String::new()
+    } else if f.lang == "binary" {
         r#"<div class="note">Binary file, not shown.</div>"#.to_string()
     } else if f.too_large {
         r#"<div class="note">Too large to compare line by line.</div>"#.to_string()
@@ -1938,9 +1945,9 @@ pub fn same_edits<'a>(
 }
 
 /// One card for package files with the same change: the files it was
-/// made in, then the change once, as the card of one of them would show
-/// it. Its review controls are those of the first file that still needs
-/// a review, and give every file the verdict.
+/// made in, the changed settings once, and each file's line diff with its
+/// own line numbers. Its review controls are those of the first file that
+/// still needs a review, and give every file the verdict.
 fn same_edit_card(d: &Data, files: &[&ChangedFile]) -> String {
     let f = files
         .iter()
@@ -1963,15 +1970,34 @@ fn same_edit_card(d: &Data, files: &[&ChangedFile]) -> String {
             )
         })
         .collect();
+    let diffs: String = files
+        .iter()
+        .map(|o| {
+            format!(
+                r#"<div class="same-diff"><div class="same-diff-h"><code>{}</code></div>{}</div>"#,
+                esc(&o.path),
+                diff_html(
+                    d,
+                    &o.hunks,
+                    &o.lang,
+                    &Diff {
+                        path: Some(&o.path),
+                        gaps: &o.gaps,
+                        ..Default::default()
+                    }
+                )
+            )
+        })
+        .collect();
     format!(
-        r#"<div class="ientry file same-edit" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">Same change in {} files</span>{}</div><div class="iacts">{} <span class="dim">each</span>{}</div></div><ul class="same-files">{list}</ul><div class="note">Shown as <code>{}</code> has it; the line numbers differ in the other files.</div>{}</div>"#,
+        r#"<div class="ientry file same-edit" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">Same change in {} files</span>{}</div><div class="iacts">{} <span class="dim">each</span>{}</div></div><ul class="same-files">{list}</ul>{}<details class="src"><summary>Line diffs <span class="dim">· {} files</span></summary>{diffs}</details></div>"#,
         esc(&f.path),
         files.len(),
         crate::logos::lang_html(&f.lang),
         stats(f.added, f.removed),
         crate::review::control_html(&crate::review::file_unit(&f.path)),
-        esc(&f.path),
-        file_body(d, f),
+        file_body_with(d, f, false),
+        files.len(),
     )
 }
 
@@ -2394,6 +2420,11 @@ mod tests {
         );
         assert!(html.contains(r#"data-file="c/Cargo.toml""#), "{html}");
         assert!(!html.contains(r#"data-file="b/Cargo.toml""#), "{html}");
+        // Each file's own line diff.
+        for path in ["a/Cargo.toml", "b/Cargo.toml"] {
+            let h = format!(r#"<div class="same-diff-h"><code>{path}</code></div>"#);
+            assert!(html.contains(&h), "{html}");
+        }
         // One set of buttons, for both files.
         assert!(html.contains("All 2 files:"), "{html}");
         let card = &html[..html.find(r#"data-file="c/Cargo.toml""#).unwrap()];
