@@ -9,8 +9,11 @@
 
 use crate::code::{esc, esc_name, markdown_file_html};
 use crate::data::Data;
+use crate::dom;
 use model::{Item, Kind, ReviewThread, Status};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use web_sys::Element;
 
 /// Where each thread is shown, by its index in `PrMeta::threads`.
 #[derive(Default)]
@@ -185,13 +188,95 @@ fn date(s: &str) -> &str {
     s.get(..10).unwrap_or(s)
 }
 
-/// A thread with all its comments. Resolved ones start folded, and so do
-/// those listed `with_place` (on the overview, away from their code).
+/// The start of a thread's first comment, as one line of at most 90
+/// characters.
+fn snippet(t: &ReviewThread) -> String {
+    t.comments
+        .first()
+        .map(|c| {
+            let line = c.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            let mut s: String = line.chars().take(90).collect();
+            if s.len() < line.len() {
+                s.push('…');
+            }
+            s
+        })
+        .unwrap_or_default()
+}
+
+// Saved per thread (by its URL on GitHub, which names the PR), only where
+// the reader folded or unfolded it against the default.
+const FOLDS_KEY: &str = "rust-semantic-review.thread-folds";
+
+thread_local! {
+    /// Thread URL → whether the reader left it open.
+    static FOLDS: RefCell<BTreeMap<String, bool>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+fn storage() -> Option<web_sys::Storage> {
+    dom::window().local_storage().ok().flatten()
+}
+
+/// Reads which threads the reader folded or unfolded.
+pub fn load_folds() {
+    let saved = storage()
+        .and_then(|s| s.get_item(FOLDS_KEY).ok().flatten())
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    FOLDS.with(|f| *f.borrow_mut() = saved);
+}
+
+/// Whether a thread is shown open: as the reader left it, else open
+/// unless it is resolved or listed away from its code (`with_place`).
+fn starts_open(t: &ReviewThread, with_place: bool) -> bool {
+    FOLDS
+        .with(|f| f.borrow().get(&t.url).copied())
+        .unwrap_or(!t.resolved && !with_place)
+}
+
+/// A thread was folded or unfolded: remembered, and any other copy of it
+/// on the page follows.
+pub fn on_details_toggle(el: &Element) {
+    if !el.class_list().contains("rthread") {
+        return;
+    }
+    let Some(url) = dom::data(el, "rt").filter(|u| !u.is_empty()) else {
+        return;
+    };
+    let open = el.has_attribute("open");
+    let resolved = el.class_list().contains("resolved");
+    let text = FOLDS.with(|f| {
+        let mut f = f.borrow_mut();
+        let before = f.get(&url).copied();
+        // Back to the default of its diff: forgotten.
+        if open == !resolved {
+            f.remove(&url);
+        } else {
+            f.insert(url.clone(), open);
+        }
+        (f.get(&url).copied() != before)
+            .then(|| serde_json::to_string(&*f).ok())
+            .flatten()
+    });
+    if let (Some(text), Some(s)) = (text, storage()) {
+        let _ = s.set_item(FOLDS_KEY, &text);
+    }
+    for other in dom::query_all("details.rthread[data-rt]") {
+        if dom::data(&other, "rt").as_deref() == Some(url.as_str())
+            && other.has_attribute("open") != open
+        {
+            let _ = other.toggle_attribute_with_force("open", open);
+        }
+    }
+}
+
+/// A thread with all its comments, folded to its heading and the start of
+/// its first comment where `starts_open` says so.
 pub fn thread_html(d: &Data, t: &ReviewThread, with_place: bool) -> String {
     let first = t.comments.first();
     let replies = t.comments.len().saturating_sub(1);
     let head = format!(
-        r#"{}{}<span class="dim">{}{}</span>{}"#,
+        r#"<span class="rt-fold" aria-hidden="true"></span>{}{}<span class="dim">{}{}</span>{}<span class="rt-preview">{}</span>"#,
         state_html(t),
         first.map_or(String::new(), |c| author_html(&c.author)),
         if with_place {
@@ -213,7 +298,8 @@ pub fn thread_html(d: &Data, t: &ReviewThread, with_place: bool) -> String {
             )
         } else {
             String::new()
-        }
+        },
+        esc(&snippet(t))
     );
     let comments: String = t
         .comments
@@ -228,12 +314,13 @@ pub fn thread_html(d: &Data, t: &ReviewThread, with_place: bool) -> String {
         })
         .collect();
     format!(
-        r#"<details class="rthread{}"{}><summary>{head}</summary>{comments}</details>"#,
+        r#"<details class="rthread{}" data-rt="{}"{}><summary>{head}</summary>{comments}</details>"#,
         if t.resolved { " resolved" } else { "" },
-        if t.resolved || with_place {
-            ""
-        } else {
+        esc(&t.url),
+        if starts_open(t, with_place) {
             " open"
+        } else {
+            ""
         },
     )
 }
@@ -286,18 +373,6 @@ pub fn overview_html(d: &Data) -> String {
     let mut placed = String::new();
     let mut rest = String::new();
     for (i, t) in all.iter().enumerate() {
-        let snippet: String = t
-            .comments
-            .first()
-            .map(|c| {
-                let line = c.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-                let mut s: String = line.chars().take(90).collect();
-                if s.len() < line.len() {
-                    s.push('…');
-                }
-                s
-            })
-            .unwrap_or_default();
         let link = match d.placement.at.get(&i) {
             Some(Where::Item(id)) => d.item(id).map(|it| {
                 format!(
@@ -324,7 +399,7 @@ pub fn overview_html(d: &Data) -> String {
                 t.comments
                     .first()
                     .map_or(String::new(), |c| author_html(&c.author)),
-                esc(&snippet)
+                esc(&snippet(t))
             )),
             None => rest.push_str(&thread_html(d, t, true)),
         }
@@ -465,8 +540,41 @@ mod tests {
         // The open thread on the base side, right after the removed line.
         let del = html.find(r#"data-t="-""#).unwrap();
         let add = html.find(r#"data-t="+""#).unwrap();
-        let open = html.find(r#"<details class="rthread" open>"#).unwrap();
-        let closed = html.find(r#"<details class="rthread resolved">"#).unwrap();
+        let url = r#"data-rt="https://github.com/o/r/pull/1#discussion_r1""#;
+        let open = html
+            .find(&format!(r#"<details class="rthread" {url} open>"#))
+            .unwrap();
+        let closed = html
+            .find(&format!(r#"<details class="rthread resolved" {url}>"#))
+            .unwrap();
         assert!(del < open && open < add && add < closed);
+    }
+
+    #[test]
+    fn threads_start_as_the_reader_left_them() {
+        let mut resolved = thread("src/lib.rs", 12, false);
+        resolved.resolved = true;
+        resolved.url = "https://github.com/o/r/pull/1#discussion_r2".to_string();
+        let open = thread("src/lib.rs", 12, false);
+        let d = data(Vec::new(), Vec::new());
+        let starts_open = |t: &ReviewThread, with_place: bool| {
+            thread_html(&d, t, with_place).contains(" open><summary>")
+        };
+        assert!(starts_open(&open, false) && !starts_open(&resolved, false));
+        assert!(!starts_open(&open, true));
+        // Folded, the start of the first comment shows, escaped.
+        assert!(
+            thread_html(&d, &open, false)
+                .contains(r#"<span class="rt-preview">Why &lt;b&gt;this&lt;/b&gt;?</span>"#)
+        );
+        FOLDS.with(|f| {
+            let mut f = f.borrow_mut();
+            f.insert(open.url.clone(), false);
+            f.insert(resolved.url.clone(), true);
+        });
+        assert!(!starts_open(&open, false) && starts_open(&resolved, false));
+        // Also where the thread is listed away from its code.
+        assert!(starts_open(&resolved, true));
+        FOLDS.with(|f| f.borrow_mut().clear());
     }
 }

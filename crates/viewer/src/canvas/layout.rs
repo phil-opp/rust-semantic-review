@@ -217,6 +217,24 @@ fn call_flow(
     for (i, &k) in depth.iter().enumerate() {
         cols[k].push(i);
     }
+    // The first column holds the outer functions: the one that leads to
+    // the most cards goes at the top, and the column keeps that order, so
+    // the call graph starts at the top left.
+    let reach = |i: usize| {
+        let mut seen = HashSet::from([i]);
+        let mut todo = vec![i];
+        while let Some(a) = todo.pop() {
+            for &(x, b) in calls {
+                if x == a && seen.insert(b) {
+                    todo.push(b);
+                }
+            }
+        }
+        seen.len()
+    };
+    if let Some(roots) = cols.first_mut() {
+        roots.sort_by_key(|&i| std::cmp::Reverse(reach(i)));
+    }
     let mut pos: Vec<f64> = vec![0.0; sizes.len()];
     let place = |cols: &[Vec<usize>], pos: &mut [f64]| {
         for col in cols {
@@ -226,13 +244,14 @@ fn call_flow(
         }
     };
     place(&cols, &mut pos);
-    // Down the columns by callers, then back up by callees, three times.
+    // Down the columns by callers, then back up by callees (except the
+    // first column), three times.
     for sweep in 0..6 {
         let down = sweep % 2 == 0;
         let order: Vec<usize> = if down {
             (1..n).collect()
         } else {
-            (0..n.saturating_sub(1)).rev().collect()
+            (1..n.saturating_sub(1)).rev().collect()
         };
         for k in order {
             let key = |i: usize| {
@@ -533,6 +552,21 @@ mod tests {
     fn a_column_is_ordered_to_take_out_crossings() {
         // 0 calls 3, 1 calls 2: in the order given they would cross.
         let at = flow(&[(100.0, 100.0); 4], &[0, 0, 1, 1], &[(0, 3), (1, 2)]);
+        assert!(at[3].1 < at[2].1);
+    }
+
+    #[test]
+    fn the_outer_function_goes_at_the_top_left() {
+        // 0 calls 2; 1 calls 3, which calls 4. 1 leads to more cards, so it
+        // goes first, although 0 comes first and its callee would sit
+        // level with 3 either way.
+        let at = flow(
+            &[(100.0, 100.0); 5],
+            &[0, 0, 1, 1, 2],
+            &[(0, 2), (1, 3), (3, 4)],
+        );
+        assert_eq!(at[1], (0.0, 0.0));
+        assert!(at[0].1 > at[1].1);
         assert!(at[3].1 < at[2].1);
     }
 

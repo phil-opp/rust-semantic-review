@@ -12,6 +12,7 @@ mod card;
 mod detour;
 mod edges;
 mod events;
+mod hints;
 mod layout;
 mod open;
 mod reflow;
@@ -24,6 +25,7 @@ pub use events::{
     active_item_of_card, highlight_card_of, on_click, on_dblclick, on_details_toggle,
     on_pointer_down, on_pointer_move, on_pointer_up, on_unfold, on_wheel, swallow_click,
 };
+pub use hints::html as hints_html;
 pub use layout::{show_impact, show_items, show_module_graph};
 pub use open::{open, open_for_review};
 pub use undo::{Saved, after_change, before_change, restore, save, undo};
@@ -190,6 +192,11 @@ impl Canvas {
             panned: false,
             sideways: None,
         }
+    }
+
+    /// Whether a card (or a tab of one) shows the item.
+    pub fn has_card(&self, id: &str) -> bool {
+        self.group_of(id).is_some()
     }
 
     fn group_of(&self, id: &str) -> Option<usize> {
@@ -531,7 +538,7 @@ pub fn render(app: &mut App) {
         if any {
             ""
         } else {
-            "<div>Nothing on the canvas yet.<br>Open items from the <b>Overview</b> or a <b>module page</b>, or use <b>Find item</b>.<br>Click any name in a card to place its item next to it.</div>"
+            "<div>Nothing on the canvas yet.<br>Open items from the <b>Overview</b> or a <b>module page</b>, or use <b>Add to canvas…</b> in the header.<br>Click any name in a card to place its item next to it.</div>"
         },
     );
     apply_pan(c);

@@ -12,6 +12,11 @@
 # API whose change is breaking, in crates that don't allow breaking changes,
 # then cargo-semver-checks' breaking findings that match no item.
 # `breaking_total` counts all of them.
+#
+# `versions` lists the new versions that may trigger a release (see
+# action/versions.jq), as the page's box at the top of the overview has
+# them: of packages that may be published, and of the package at the top
+# of the analyzed directory. `versions_total` counts all of them.
 def kind_label:
   {method: "method", trait_method: "method", assoc_const: "const",
    type_alias: "type", assoc_type: "type"}[.] // .;
@@ -35,6 +40,10 @@ def is_test: (.test // false) or (.test_only // false) or (.id // "" | startswit
    | {item: null, path: .message, kind: "", why: "cargo-semver-checks: \(.title)"}]
   as $unmatched
 | ($breaking_items + $unmatched) as $breaking
+| [(.meta.version_changes // [])[]
+   | select(.publish or .manifest == "Cargo.toml")
+   | {package, base, head, workspace: (.workspace // false)}]
+  as $versions_changed
 | {
     items: ($items | length),
     tests: ([$changed[] | select(is_test)] | length),
@@ -45,5 +54,7 @@ def is_test: (.test // false) or (.test_only // false) or (.id // "" | startswit
              else .semver_checks.findings | length
              end),
     breaking: $breaking[:5],
-    breaking_total: ($breaking | length)
+    breaking_total: ($breaking | length),
+    versions: $versions_changed[:20],
+    versions_total: ($versions_changed | length)
   }

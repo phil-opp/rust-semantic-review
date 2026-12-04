@@ -12,7 +12,7 @@ pub use docs_diff::{
     markdown_diff_segs, marked_html,
 };
 pub use highlight::{Links, code_html, field_line, field_tag, ref_tag, std_docs_url};
-pub use markdown::{docs_html, first_paragraph, markdown_file_html};
+pub use markdown::{doc_sections, docs_html, first_paragraph, is_long_docs, markdown_file_html};
 pub use sig_diff::{note_html, sig_diff_html, structured_diff_html};
 
 /// The start of a line in an inline diff: its old and new line numbers

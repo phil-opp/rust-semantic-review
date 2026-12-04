@@ -103,8 +103,8 @@ pre, .sig, .sbs { font-size: var(--code-size); }
 code { font-size: .92em; }
 
 /* Header */
-/* Two rows: what is shown (brand, PR title, settings, search), then how
-   to look at it (views, review). The PR title gets the room of the first. */
+/* Two rows: what is shown (brand, PR title, commits, settings), then how
+   to look at it (views, a search in the current view, review). The PR title gets the room of the first. */
 #top {
   flex: none;
   height: 92px;
@@ -143,12 +143,15 @@ code { font-size: .92em; }
 .search { position: relative; }
 #search { font: inherit; font-size: 13px; padding: 5px 10px; width: 220px; border: 1px solid var(--control); border-radius: 6px; background: var(--bg); color: var(--text); }
 #search-results {
-  position: absolute; right: 0; top: 32px; width: 420px; max-height: 60vh; overflow: auto;
+  position: absolute; left: 0; top: 32px; width: 420px; max-height: 60vh; overflow: auto;
   background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); z-index: 50; display: none;
 }
 #search-results.open { display: block; }
+#search-results .sr-h { padding: 6px 10px 2px; cursor: default; font: 600 11.5px var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 #search-results div { padding: 4px 10px; cursor: pointer; font-family: var(--mono); font-size: 13px; }
-#search-results div:hover, #search-results div.sel { background: var(--bg-alt); }
+#search-results div[data-i]:hover, #search-results div.sel { background: var(--bg-alt); }
+#search-results .act { float: right; margin-left: 10px; font: 12px var(--sans); color: var(--muted); visibility: hidden; }
+#search-results .act.on, #search-results div:hover > .act, #search-results div.sel > .act { visibility: visible; }
 
 #layout { display: flex; flex: 1; min-height: 0; position: relative; }
 /* Opens the sidebar drawer on a narrow screen. */
@@ -175,7 +178,9 @@ code { font-size: .92em; }
 #sidebar > .tree { padding-left: 6px; }
 /* Long names wrap rather than being cut off. */
 .tree-row { color: inherit; display: flex; align-items: baseline; gap: 6px; padding: 2px 8px; border-radius: 6px; cursor: pointer; overflow-wrap: break-word; }
-.tree-row:hover { background: var(--bg-alt); }
+/* Only for a pointer that hovers: on a touch screen, a tapped row would
+   keep the hover background and look selected. */
+@media (hover: hover) { .tree-row:hover { background: var(--bg-alt); } }
 .tree-row > .dot { align-self: flex-start; margin-top: 3px; }
 .tree-row.sel { background: color-mix(in srgb, var(--link) 8%, var(--bg)); }
 .tree-row .nm { font-family: var(--mono); font-size: 13px; color: var(--mod); min-width: 0; }
@@ -187,6 +192,13 @@ code { font-size: .92em; }
 .side-legend > summary { cursor: pointer; width: fit-content; }
 .side-legend > summary:hover { color: var(--text); }
 .side-legend[open] > summary { margin-bottom: 6px; }
+/* The canvas's help on zooming and moving, right below the list's legend.
+   Only the list for the device's pointer shows. */
+.side-legend + .side-nav { padding-top: 0; }
+.side-nav kbd { font-size: 11px; padding: 0 4px; }
+.side-nav .nw { white-space: nowrap; }
+.nav-touch { display: none; }
+@media (hover: none) and (pointer: coarse) { .side-nav .nav-mouse { display: none; } .side-nav .nav-touch { display: block; } }
 .legend-dots { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .legend-dots > span { display: inline-flex; align-items: center; gap: 5px; }
 .side-h-n { text-transform: none; letter-spacing: 0; margin-left: 4px; }
@@ -328,7 +340,7 @@ a.ref:hover { text-decoration: underline; }
 /* Docs */
 .docs { font-size: 14.5px; }
 .docs p { margin: 6px 0; }
-.docs h1, .docs h2, .docs h3, .docs h4, .docs h5, .docs h6 { font-size: 15px; font-weight: 600; margin: 10px 0 4px; border: none; padding: 0; }
+.docs h1, .docs h2, .docs h3, .docs h4, .docs h5, .docs h6, .page .docs h1 { font-size: 15px; font-weight: 600; margin: 10px 0 4px; border: none; padding: 0; }
 .docs table { border-collapse: collapse; font-size: 13px; }
 .docs td, .docs th { border: 1px solid var(--border); padding: 2px 6px; }
 .docs pre { background: var(--bg-code); padding: 6px 8px; border-radius: 6px; overflow-x: auto; }
@@ -343,7 +355,7 @@ a.ref:hover { text-decoration: underline; }
 .docs :is(p, li, dt, dd, blockquote, h1, h2, h3, h4, h5, h6), .md-h { max-width: 48rem; }
 .docs pre { width: fit-content; min-width: min(48rem, 100%); max-width: 100%; }
 /* A code block of a doc comment, and whether `cargo test` runs it: a
-   label above it, green for a doc test, amber for one that is only
+   label above it, green for a doctest, amber for one that is only
    compiled, gray for none. */
 .docs .dcode { margin: 6px 0; }
 .docs .dcode > pre { margin: 2px 0 0; }
@@ -354,7 +366,19 @@ a.ref:hover { text-decoration: underline; }
 /* Lines that rustdoc hides (`# line`): part of the test, so shown, but
    gray and slanted. */
 .docs .dhid, .docs .dhid * { color: var(--muted); font-style: italic; }
-.docs-old { margin-top: 4px; font-size: 13px; color: var(--muted); }
+/* Long docs in a listing: their start, fading out (to whatever is behind
+   them, in either theme), until the toggle below them is opened. */
+.docs .dblk.folded { max-height: 12em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 40%, transparent); }
+.docs .dblk.folded:has(+ .dunfold[open]) { max-height: none; mask-image: none; }
+.docs .dunfold { margin: 0 0 6px; }
+.docs .dunfold summary { cursor: pointer; color: var(--link); font-size: 12.5px; list-style: none; }
+.docs .dunfold summary::-webkit-details-marker { display: none; }
+.docs .dunfold summary::before { content: "Show all documentation ▾"; }
+.docs .dunfold[open] summary::before { content: "Show less ▴"; }
+/* A `# Safety` section: never folded, and marked with the stripe of
+   unsafe code. */
+.docs .dblk.safety { margin: 6px 0; padding-left: 12px; background: var(--hazard) left top / 4px 100% no-repeat; }
+.docs .dblk.safety > :first-child { margin-top: 0; }
 .docs-old summary { cursor: pointer; }
 
 /* Pages: overview and modules */
@@ -752,6 +776,13 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .unsafe-box.gone { border-color: var(--border); }
 .unsafe-box h2 { margin-top: 4px; }
 .unsafe-sign { display: inline-block; color: #111111; background: var(--unsafe); border-radius: 3px; padding: 0 5px; font-size: .9em; }
+/* New package versions, which can trigger a release (see release.rs). */
+.release-box { --muted: light-dark(#59636e, #b1b8c0); margin: 12px 0 20px; padding: 10px 14px; border: 1px solid var(--changed); border-left-width: 4px; border-radius: 6px; background: var(--changed-bg); }
+.release-box h2, .page .release-box h2 { margin: 0 0 6px; }
+.rel-sign { color: var(--changed); }
+.rel-list { margin: 0; padding-left: 20px; }
+.rel-list li { margin: 3px 0; overflow-wrap: anywhere; }
+.rel-tag { margin-left: 6px; padding: 0 5px; border: 1px solid var(--changed); border-radius: 10px; color: var(--changed); font: 600 11px var(--sans); white-space: nowrap; }
 .unsafe-row { padding: 6px 0; border-top: 1px solid var(--border); }
 .unsafe-row:first-of-type { border-top: none; }
 .unsafe-row .kind { margin-right: 6px; }
@@ -1219,8 +1250,15 @@ body.reviewing .hunk.fhunk > .irow.member, .hunk.fhunk:has(> .hunk-rv .rvc.done,
 .sbs .rt-row { grid-column: 1 / -1; max-width: 760px; }
 .rthread { border: 1px solid var(--border); border-left: 3px solid var(--changed); border-radius: 6px; background: var(--bg); margin: 4px 0; }
 .rthread.resolved { border-left-color: var(--added); }
-.rthread > summary { cursor: pointer; padding: 4px 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 13px; }
+.rthread > summary { cursor: pointer; padding: 4px 10px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 13px; list-style: none; }
+.rthread > summary::-webkit-details-marker { display: none; }
+.rthread > summary:hover { background: var(--panel); }
 .rthread > summary .rt-gh { margin-left: auto; }
+/* Folded, a thread shows the start of its first comment. */
+.rt-fold::before { content: "▸"; display: inline-block; width: 1em; color: var(--muted); transition: transform 0.1s; }
+.rthread[open] > summary .rt-fold::before { transform: rotate(90deg); }
+.rt-preview { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); padding-left: calc(1em + 8px); }
+.rthread[open] > summary .rt-preview { display: none; }
 .rt-state { font-size: 12px; font-weight: 600; }
 .rt-unresolved { color: var(--changed); }
 .rt-resolved { color: var(--added); }
@@ -1314,12 +1352,10 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   #side-btn { display: inline-block; }
   #pr-title .hd-main { font-size: 14px; }
   #pr-title .hd-sub { display: none; }
-  .search { flex: 0 1 140px; min-width: 90px; }
   #search { width: 100%; }
   #search-results { width: min(420px, calc(100vw - 20px)); }
-  /* The settings button is not at the right edge (the search follows it),
-     so the panel is placed on the screen instead of under the button,
-     where its left part was cut off. */
+  /* The settings panel is placed on the screen instead of under the
+     button, so that its left part is never cut off. */
   #settings { position: fixed; right: 10px; top: 48px; width: min(280px, calc(100vw - 20px)); }
   /* The row wraps instead of scrolling sideways, where the review controls
      ended up off screen. The view tabs keep one line and scroll sideways
@@ -1487,9 +1523,15 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 #view-overview.cgi-focus .cgi-foot { display: flex; justify-content: flex-end; padding: 4px 0 10px; }
 .cgi-step .dim { font: 13px var(--sans); white-space: nowrap; }
 .cgi-shown:first-of-type .cgi-step [data-cgi-step="-1"], .cgi-shown:last-of-type [data-cgi-step="1"] { display: none; }
+/* Inside a call graph's card, the name and review buttons of the item
+   being read stick right below the graph's heading, not under it, so that
+   the buttons stay in reach on a long item. `--cgi-h` is the heading's
+   height (see `listing::observe_headings`). */
+.cgi .irow:has(> .iacts) > .ihead, .cgi .irow > .iacts { top: calc(var(--cgi-h, 41px) - 22px); }
 @media (max-width: 760px) {
   .cgi { --cgi-pad: 6px; }
   .cgi-h { top: -14px; }
+  .cgi .irow > .iacts { top: calc(var(--cgi-h, 41px) - 14px); }
 }
 
 /* Changed call graphs (overview): one card per graph, its parts
@@ -1586,7 +1628,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    Call depth is indented with a guide line per level, as in the overview's
    graphs. */
 .ol-g-h { display: flex; align-items: baseline; gap: 6px; padding: 6px 14px 2px; font-family: var(--mono); font-size: 12.5px; font-weight: 600; }
-.ol-g-h .cnt, .ol-graph .cnt { margin-left: auto; font: 11px var(--sans); color: var(--muted); }
+/* The count keeps its line when a long name wraps. */
+.ol-g-h .cnt, .ol-graph .cnt { flex: none; margin-left: auto; font: 11px var(--sans); color: var(--muted); white-space: nowrap; }
 .ol-g-nm { min-width: 0; overflow-wrap: break-word; }
 .tree.ol { padding-left: 6px; }
 .tree.ol > li { padding-left: calc(var(--depth, 0) * 14px);
@@ -1600,7 +1643,11 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ol-row .badge { flex: none; }
 .ol-unch { flex: none; font-size: 11px; color: var(--muted); }
 .ol-row .cnt { flex: none; font-size: 12px; }
-.ol-sub { padding: 6px 14px 0 22px; font-size: 11px; color: var(--muted); }
+/* A trait impl's trait after its method's name. */
+.ol-tr { white-space: nowrap; }
+.ol-graph .badge { flex: none; }
+/* Lined up with the names of the rows below it. */
+.ol-sub { padding: 6px 14px 0 14px; font-size: 11px; color: var(--muted); }
 /* A crate's call graphs in a multi-crate PR, under its kind and name. */
 .ol-crate { padding: 10px 14px 2px; font-size: 12px; overflow-wrap: anywhere; }
 .ol-crate code { font-size: 12px; font-weight: 600; }
@@ -1609,13 +1656,24 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ol-chg { color: var(--removed); font-weight: 700; }
 .ol-cmt, .ol-stale { color: var(--changed); font-weight: 700; }
 .ol-graph .ol-g-nm { font-family: var(--mono); font-size: 12.5px; }
-/* The overview's call graphs: the tree of the graph in view unfolds. */
-.ol-og-tree { display: none; padding: 2px 0 4px 22px; }
+/* The overview's call graphs: the tree of the graph in view unfolds,
+   under the graph's name (which stands for its root, when it has one).
+   Only the item in view has a background; its graph's name is bold. */
+.ol-og-tree { display: none; padding: 0 0 4px 22px; }
 /* Space between the graphs, so that each reads as a group. */
 .ol-og + .ol-og { margin-top: 6px; }
 .ol-og.cur { margin-bottom: 10px; }
 .ol-og.cur > .ol-og-tree { display: block; }
-.ol-og.cur > .ol-graph { background: var(--bg-alt); font-weight: 600; }
+.ol-og.cur > .ol-og-tree:empty { display: none; }
+.ol-og.cur > .ol-graph { font-weight: 600; }
+/* A header that stands for its root, selected: not the color of `.sel`. */
+.ol-graph.sel { color: inherit; }
+/* The types that several graphs use: after the graphs, set apart from
+   them, and not numbered like one. */
+.ol-og.ol-shared { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--border); }
+.ol-shared > .ol-graph { padding-left: 14px; }
+.ol-shared > .ol-graph .ol-g-nm { font: 12px var(--sans); color: var(--muted); }
+.ol-shared > .ol-og-tree { padding-left: 0; }
 .ol-num { flex: none; min-width: 1.4em; font: 11px var(--sans); color: var(--muted); text-align: right; }
 /* Collapsing the sidebar, per view: « at its top right hides it, and a
    thin strip with » in its place shows it again. On a narrow screen the

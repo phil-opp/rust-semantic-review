@@ -19,10 +19,15 @@
 //! impl, called by `format!`) is the exception: its graph joins the first
 //! graph that uses its type, after that graph's own functions, so that it
 //! is listed with the type rather than alone. That says only where the
-//! type is used, not that the graph calls the method. Likewise, an
-//! uncalled method of a changed trait joins the first graph that uses
-//! the trait or calls another of its methods, so that the overview can
-//! list it right after the trait.
+//! type is used, not that the graph calls the method. The same goes for
+//! an inherent method of a changed type that no function calls, such as
+//! a constructor called only in a constant's value
+//! (`const HOOK: Hook = Hook::new(…)`): it joins a graph that lists such
+//! a constant, else the first graph that uses the type, and the overview
+//! lists it right after the type. Likewise, an uncalled method of a
+//! changed trait joins the first graph that uses the trait or calls
+//! another of its methods, so that the overview can list it right after
+//! the trait.
 
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
@@ -467,28 +472,45 @@ pub fn graphs(d: &Data) -> Graphs {
     out
 }
 
-/// The type of trait impl method `id` that no resolved call reaches,
-/// apart from tests: `fmt` of `impl Display for Token` gives `Token`.
+/// The type that method `id` is listed for when no function calls it,
+/// apart from tests (see the module docs): `fmt` of `impl Display for
+/// Token` gives `Token`, and so does `Token::new` of a changed `Token`.
 /// For such a method of a changed trait: the trait.
 fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
     let it = d.item(id)?;
     let ty = if it.info.kind == Kind::TraitMethod {
         d.item(it.info.parent.as_deref()?)
             .filter(|t| t.info.kind == Kind::Trait && changed(t))?
-    } else {
-        it.info.trait_ref.as_ref()?;
+    } else if it.info.trait_ref.is_some() {
         d.item(it.info.self_ty.as_deref()?)?
+    } else {
+        // An inherent method, of a type that a graph can list.
+        d.item(it.info.self_ty.as_deref()?)
+            .filter(|t| is_type(d, t))?
     };
-    let called = callers_of(d, id)
-        .iter()
-        .any(|c| d.item(c).is_some_and(|c| !is_test(c)));
+    let called = callers_of(d, id).iter().any(|c| {
+        d.item(c)
+            .is_some_and(|c| c.info.kind.is_callable() && !is_test(c))
+    });
     (!called).then_some(ty.info.id.as_str())
 }
 
-/// Moves each graph whose roots are all uncalled trait impl methods (see
-/// the module docs) into the first other graph that uses the type of its
-/// first root. For uncalled methods of a changed trait, that is the first
-/// graph that uses the trait or calls another of its methods.
+/// The constants and statics, apart from tests, whose values call `id`.
+fn called_in<'a>(d: &'a Data, id: &str) -> Vec<&'a str> {
+    callers_of(d, id)
+        .into_iter()
+        .filter(|c| {
+            d.item(c)
+                .is_some_and(|c| !c.info.kind.is_callable() && !is_test(c))
+        })
+        .collect()
+}
+
+/// Moves each graph whose roots are all uncalled methods listed for a
+/// type (see the module docs) into another graph that uses the type of
+/// its first root: one that lists a constant whose value calls a root,
+/// else the first. For uncalled methods of a changed trait, that is the
+/// first graph that uses the trait or calls another of its methods.
 fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
     let impl_of: Vec<Option<String>> = graphs
         .iter()
@@ -515,7 +537,18 @@ fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
                         .is_some_and(|it| it.info.parent.as_ref() == Some(ty))
                 })
         };
-        let Some(to) = (0..graphs.len()).find(|&j| impl_of[j].is_none() && uses(&graphs[j])) else {
+        let consts: Vec<&str> = graphs[i]
+            .roots
+            .iter()
+            .flat_map(|r| called_in(d, r))
+            .collect();
+        let lists_const = |g: &Graph| g.types.iter().any(|t| consts.contains(&t.as_str()));
+        let open = |j: &usize| impl_of[*j].is_none();
+        let Some(to) = (0..graphs.len())
+            .filter(open)
+            .find(|&j| uses(&graphs[j]) && lists_const(&graphs[j]))
+            .or_else(|| (0..graphs.len()).filter(open).find(|&j| uses(&graphs[j])))
+        else {
             continue;
         };
         let from = std::mem::take(&mut graphs[i]);
@@ -1083,9 +1116,10 @@ fn changed_links(d: &Data, ids: &[String], home: Option<&str>, near: Option<&str
         .collect()
 }
 
-/// The graph's public roots, and where its other roots are reached
-/// from: "`start` via `load`".
-fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
+/// The graph's public roots beyond those in the heading, and where its
+/// other roots are reached from: "`start` via `load`". The second comes
+/// last on the card, after the calls, which are what it is about.
+fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> (String, String) {
     // The roots in the heading are marked there.
     let public: Vec<String> = g
         .roots
@@ -1126,7 +1160,10 @@ fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
     } else {
         bullets(reached, SHOWN_ENTRIES, "more")
     };
-    fact("Public API", &public.join(", ")) + &fact("Reached from", &reached)
+    (
+        fact("Public API", &public.join(", ")),
+        fact("Reached from", &reached),
+    )
 }
 
 /// One graph as an overview entry. A graph of a single function has
@@ -1215,10 +1252,31 @@ pub fn graph_html(
             )
         });
         let via = match &r.impl_of {
-            Some(ty) => format!(
-                r#" <span class="dim" title="Listed here because the graph uses {}, not because the graph calls it">· no resolved caller</span>"#,
-                esc(&d.display_name_of(ty))
-            ),
+            Some(ty) => {
+                let why = format!(
+                    "Listed here because the graph uses {}, not because the graph calls it",
+                    esc(&d.display_name_of(ty))
+                );
+                match called_in(d, &r.id).first() {
+                    Some(c) => {
+                        let what = match d.item(c).map(|c| c.info.kind) {
+                            Some(Kind::Static) => "static",
+                            _ => "constant",
+                        };
+                        format!(
+                            r#" <span class="dim" title="{why}">· called in</span> {}"#,
+                            plain_link(
+                                d,
+                                c,
+                                &format!("No function calls it, only the value of this {what}")
+                            )
+                        )
+                    }
+                    None => {
+                        format!(r#" <span class="dim" title="{why}">· no resolved caller</span>"#)
+                    }
+                }
+            }
             None => via,
         };
         format!(
@@ -1274,13 +1332,13 @@ pub fn graph_html(
         (true, false) => format!(r#"<span class="dim">{count}</span>"#),
         (false, false) => format!(r#"<span class="dim">{number} · {count}</span>"#),
     };
+    let (public_api, reached) = entries_html(d, g, home);
     if in_section {
         // Under the section's heading, which names the graph: only its
         // structure, since its types and tests follow as cards.
         return format!(
-            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}<span class="rv-group">{}</span></div><div class="cg-facts">{}{calls}</div></div>"#,
+            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}<span class="rv-group">{}</span></div><div class="cg-facts">{public_api}{calls}{reached}</div></div>"#,
             crate::review::group_html(ids),
-            entries_html(d, g, home),
         );
     }
     let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
@@ -1288,7 +1346,7 @@ pub fn graph_html(
         r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
         <div class="cg-sub">{count}<span class="rv-group">{}</span></div>
-        <div class="cg-facts">{}{calls}{}{}</div></div>"#,
+        <div class="cg-facts">{public_api}{calls}{}{}{reached}</div></div>"#,
         crate::nav::href(&crate::nav::Route::Canvas(Some(
             crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
         ))),
@@ -1303,7 +1361,6 @@ pub fn graph_html(
             "Canvas ▸"
         },
         crate::review::group_html(ids),
-        entries_html(d, g, home),
         fact(
             "Types and constants",
             &bullets(
@@ -1935,6 +1992,84 @@ mod tests {
         );
         assert_eq!(gs.graphs[0].types, vec!["c::Ty"]);
         assert_eq!(gs.graphs[2].types, vec!["c::Lone"]);
+    }
+
+    #[test]
+    fn uncalled_methods_of_a_changed_type_join_a_graph_that_uses_it() {
+        use Status::*;
+        let method = |id: &str, ty: &str, status: Status| {
+            let (id, mut it) = item(id, Kind::Method, false, status, &[]);
+            it.info.self_ty = Some(ty.into());
+            it.info.parent = Some(ty.into());
+            (id, it)
+        };
+        let uses = |(id, mut it): (String, Item), to: &str| {
+            it.info.uses.insert(model::Use {
+                to: to.into(),
+                ctx: model::UseCtx::Body,
+            });
+            (id, it)
+        };
+        let d = data(vec![
+            uses(f("c::a", Changed, &[]), "c::Hook"),
+            uses(f("c::b", Changed, &[]), "c::HOOK"),
+            item("c::Hook", Kind::Struct, false, Added, &[]),
+            // Called only in a constant's value, which the second graph
+            // uses: listed there rather than in the first graph.
+            method("c::Hook::new", "c::Hook", Added),
+            uses(
+                item("c::HOOK", Kind::Const, false, Added, &["c::Hook::new"]),
+                "c::Hook",
+            ),
+            // Called by no one: listed in the first graph that uses its
+            // type, here by calling another of its methods.
+            method("c::Hook::reset", "c::Hook", Added),
+            // A function calls it: a graph of its own as before.
+            method("c::Hook::run", "c::Hook", Added),
+            f("c::start", Changed, &["c::Hook::run"]),
+            // Its type is unchanged, so no graph lists the type.
+            method("c::Old::new", "c::Old", Changed),
+            item("c::Old", Kind::Struct, false, Unchanged, &[]),
+        ]);
+        let gs = graphs(&d);
+        assert_eq!(
+            roots(&gs),
+            vec![
+                vec!["c::start"],
+                vec!["c::Old::new"],
+                vec!["c::a"],
+                vec!["c::b"],
+            ]
+        );
+        let rows = |g: &Graph| -> Vec<(String, Option<String>)> {
+            g.rows
+                .iter()
+                .map(|r| (r.id.clone(), r.impl_of.clone()))
+                .collect()
+        };
+        let own = |id: &str| (id.to_string(), None);
+        let of_hook = |id: &str| (id.to_string(), Some("c::Hook".to_string()));
+        assert_eq!(rows(&gs.graphs[2]), vec![own("c::a")]);
+        assert_eq!(
+            rows(&gs.graphs[3]),
+            vec![own("c::b"), of_hook("c::Hook::new")]
+        );
+        assert_eq!(
+            rows(&gs.graphs[0]),
+            vec![
+                own("c::start"),
+                own("c::Hook::run"),
+                of_hook("c::Hook::reset")
+            ]
+        );
+        // The listing puts them right after the type.
+        let sections = crate::listing::sections(&d, &gs);
+        let group = sections
+            .iter()
+            .flat_map(|s| &s.groups)
+            .find(|g| g[0] == "c::Hook")
+            .unwrap();
+        assert_eq!(group, &["c::Hook", "c::Hook::new", "c::Hook::reset"]);
     }
 
     #[test]

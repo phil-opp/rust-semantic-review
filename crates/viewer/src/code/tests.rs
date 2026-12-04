@@ -18,6 +18,7 @@ fn empty() -> Data {
             project: None,
             commits: Vec::new(),
             versions: Default::default(),
+            version_changes: Vec::new(),
             targets: Default::default(),
             run_url: None,
             stage: None,
@@ -1845,11 +1846,11 @@ fn doc_code_blocks_say_whether_they_are_tested() {
         true,
     );
     assert!(html.contains(r#"<span class="dtest dt-run""#), "{html}");
-    assert!(html.contains(">doc test</span>"), "{html}");
+    assert!(html.contains(">doctest</span>"), "{html}");
     assert!(html.contains(">compiled, not run</span>"), "{html}");
     assert!(
         html.contains(
-            r#"title="Not Rust code, so not a doc test">not tested</span><pre>plain</pre>"#
+            r#"title="Not Rust code, so not a doctest">not tested</span><pre>plain</pre>"#
         ),
         "{html}"
     );
@@ -1868,7 +1869,68 @@ fn doc_code_blocks_say_whether_they_are_tested() {
         html.contains(r#"part of the test"></span></pre>"#),
         "{html}"
     );
-    // Not a library: none of its doc tests run.
+    // Not a library: none of its doctests run.
     let bin = docs_html(&d, "```\nf();\n```", &BTreeMap::new(), false);
     assert!(bin.contains("libraries only\">not tested</span>"), "{bin}");
+}
+
+#[test]
+fn safety_sections_are_split_from_the_rest_of_the_docs() {
+    let docs = "Does things.\n\n```\n# Safety\n```\n\n# Safety\n\nCall it once, see [x].\n\n## Details\n\nStill safety.\n\n# Examples\n\nMore.\n\n[x]: https://example.com";
+    let parts = doc_sections(docs);
+    let safety: Vec<bool> = parts.iter().map(|p| p.0).collect();
+    assert_eq!(safety, [false, true, false], "{parts:?}");
+    // A heading in a code block is code, not a section.
+    assert!(parts[0].1.contains("```\n# Safety\n```"), "{parts:?}");
+    // Subheadings stay in the section; the next top heading ends it.
+    assert!(parts[1].1.starts_with("# Safety\n"), "{parts:?}");
+    assert!(parts[1].1.contains("Still safety."), "{parts:?}");
+    assert!(parts[2].1.starts_with("# Examples\n"), "{parts:?}");
+    // Every part keeps the link definitions.
+    assert!(
+        parts
+            .iter()
+            .all(|p| p.1.contains("[x]: https://example.com")),
+        "{parts:?}"
+    );
+    assert_eq!(doc_sections("Just this."), [(false, "Just this.\n".into())]);
+}
+
+#[test]
+fn listings_show_all_docs_and_fold_long_ones_but_not_safety() {
+    use model::{Item, Status};
+    let mut out = empty().out;
+    for (id, docs) in [
+        ("c::short", "First.\n\nSecond.".to_string()),
+        (
+            "c::long",
+            format!("{}\n# Safety\n\nOnly once.", "A line.\n\n".repeat(20)),
+        ),
+    ] {
+        let mut it = Item {
+            status: Status::Added,
+            ..Default::default()
+        };
+        it.info.id = id.into();
+        it.info.kind = model::Kind::Fn;
+        it.info.module = "c".into();
+        it.info.sig = "pub unsafe fn f()".into();
+        it.info.docs = docs;
+        out.items.insert(it.info.id.clone(), it);
+    }
+    let d = Data::new(out);
+    let html = |id| d.docs_block_html(d.item(id).unwrap(), false);
+    let short = html("c::short");
+    assert!(short.contains("<p>Second.</p>"), "{short}");
+    assert!(!short.contains("folded"), "{short}");
+    let long = html("c::long");
+    assert!(
+        long.contains(r#"<div class="dblk folded">"#)
+            && long.contains(r#"<details class="dunfold"><summary></summary></details><div class="dblk safety"><h1>Safety</h1>"#),
+        "{long}"
+    );
+    // Not folded where the docs have room (`full`).
+    let full = d.docs_block_html(d.item("c::long").unwrap(), true);
+    assert!(!full.contains("folded"), "{full}");
+    assert!(full.contains(r#"<div class="dblk safety">"#), "{full}");
 }

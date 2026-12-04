@@ -709,14 +709,14 @@ impl Data {
     }
 
     /// For a member of an impl: `Type::name` and the trait, if any.
-    fn impl_member_name(&self, it: &Item) -> Option<(String, Option<String>)> {
+    pub fn impl_member_name(&self, it: &Item) -> Option<(String, Option<String>)> {
         let self_name = self.impl_self_name(it)?;
         let parent = self.item(it.info.parent.as_deref()?)?;
         let (trait_text, _) = impl_parts(&parent.info.sig);
         Some((format!("{self_name}::{}", it.info.name), trait_text))
     }
 
-    /// Whether `cargo test` runs the doc tests of item `id`'s crate: only
+    /// Whether `cargo test` runs the doctests of item `id`'s crate: only
     /// a library's. Items outside the analyzed crates count as such.
     pub fn runs_doctests(&self, id: &str) -> bool {
         self.external(id).is_some() || self.target(crate::graphs::crate_of(id)).kind == "lib"
@@ -799,6 +799,15 @@ impl Data {
     }
 
     pub fn title_html(&self, it: &Item, with_module: bool) -> String {
+        let prefix = (with_module
+            && it.info.kind != Kind::Mod
+            && !self.item(&it.info.module).is_some_and(|m| self.is_root(m)))
+        .then(|| self.short_path(&it.info.module));
+        self.title_html_with(it, prefix)
+    }
+
+    /// [`Self::title_html`] with `prefix` dimmed before the name.
+    pub fn title_html_with(&self, it: &Item, prefix: Option<&str>) -> String {
         if let Some(e) = self.external(&it.info.id) {
             return format!(
                 r#"<span class="title-name"><span class="dim">{}::</span><span class="k-{}">{}</span></span>"#,
@@ -807,17 +816,9 @@ impl Data {
                 esc_name(&e.name)
             );
         }
-        let prefix = if with_module
-            && it.info.kind != Kind::Mod
-            && !self.item(&it.info.module).is_some_and(|m| self.is_root(m))
-        {
-            format!(
-                r#"<span class="dim">{}::</span>"#,
-                esc_name(self.short_path(&it.info.module))
-            )
-        } else {
-            String::new()
-        };
+        let prefix = prefix.map_or(String::new(), |p| {
+            format!(r#"<span class="dim">{}::</span>"#, esc_name(p))
+        });
         // The trait of a trait impl's item, dimmed after its name, with
         // the qualified path as the tooltip.
         let (name, tr, title) = match (self.impl_member_name(it), self.qualified_name(it)) {
@@ -1154,10 +1155,10 @@ impl Data {
         )
     }
 
-    /// The item's docs, with changes marked. Listings show only the first
-    /// paragraph of unchanged docs (`full: false`).
+    /// The item's docs, with changes marked. Listings (`full: false`) fold
+    /// long unchanged docs, except for their `# Safety` sections.
     pub fn docs_segs(&self, it: &Item, full: bool) -> Vec<Seg> {
-        use crate::code::{docs_diff_segs, docs_html, first_paragraph};
+        use crate::code::{doc_sections, docs_diff_segs, is_long_docs};
         let docs = &it.info.docs;
         if it.status == Status::Changed && it.changes.docs {
             let old = it.old_docs.as_deref().unwrap_or("");
@@ -1179,22 +1180,34 @@ impl Data {
         }
         // Added and removed items are marked as a whole, not per part.
         let bar = "";
-        let md = if full {
-            docs.as_str()
-        } else {
-            first_paragraph(docs)
-        };
         // Unchanged docs of a changed item are faded, like its signature.
         let faded = if it.status == Status::Changed {
             " faded"
         } else {
             ""
         };
-        let html = if !md.trim().is_empty() {
-            format!(
-                r#"<div class="docs{faded}"><div class="dblk">{}</div></div>"#,
-                docs_html(self, md, &it.info.doc_refs, self.runs_doctests(&it.info.id))
-            )
+        let html = if !docs.trim().is_empty() {
+            let blocks: String = doc_sections(docs)
+                .into_iter()
+                .map(|(safety, md)| {
+                    let html = crate::code::docs_html(
+                        self,
+                        &md,
+                        &it.info.doc_refs,
+                        self.runs_doctests(&it.info.id),
+                    );
+                    if safety {
+                        format!(r#"<div class="dblk safety">{html}</div>"#)
+                    } else if !full && is_long_docs(&md) {
+                        format!(
+                            r#"<div class="dblk folded">{html}</div><details class="dunfold"><summary></summary></details>"#
+                        )
+                    } else {
+                        format!(r#"<div class="dblk">{html}</div>"#)
+                    }
+                })
+                .collect();
+            format!(r#"<div class="docs{faded}">{blocks}</div>"#)
         } else if full {
             format!(r#"<div class="docs empty{faded}">No documentation.</div>"#)
         } else {

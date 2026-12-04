@@ -2,7 +2,7 @@
 
 use super::open::Related;
 use super::{Canvas, Group};
-use crate::code::{Links, code_html, docs_html, esc};
+use crate::code::{Links, code_html, esc};
 use crate::data::{Data, changed, kind_order};
 use crate::impact::CardImpact;
 use model::{Item, Kind, Status, UseCtx};
@@ -106,6 +106,52 @@ fn far_name_html(name: &str) -> String {
         ));
     }
     html
+}
+
+/// Prefixes that tell apart cards of the same name in the modules `mods`
+/// (ids, the crate first): the fewest last segments of each module's path
+/// inside its crate that make them differ, none for an item at the crate
+/// root, so that `start` and `nav::start` sit side by side. Cards of
+/// different crates that no such prefix tells apart get the whole path.
+fn distinct_prefixes(mods: &[&str]) -> Vec<String> {
+    let inner: Vec<Vec<&str>> = mods
+        .iter()
+        .map(|m| m.split("::").skip(1).collect())
+        .collect();
+    let longest = inner.iter().map(Vec::len).max().unwrap_or(0);
+    for k in 0..=longest {
+        let labels: Vec<String> = inner
+            .iter()
+            .map(|segs| segs[segs.len().saturating_sub(k)..].join("::"))
+            .collect();
+        if labels.iter().collect::<BTreeSet<_>>().len() == labels.len() {
+            return labels;
+        }
+    }
+    mods.iter().map(|m| m.to_string()).collect()
+}
+
+/// For a card whose name another card on the canvas also shows: the path
+/// of its module to put before the name (see [`distinct_prefixes`]).
+fn clash_prefix(d: &Data, c: &Canvas, it: &Item) -> Option<String> {
+    if d.external(&it.info.id).is_some() {
+        return None;
+    }
+    let name = d.display_name(it);
+    let mut mods: BTreeSet<&str> = c
+        .groups
+        .iter()
+        .filter(|g| g.active != it.info.id && super::visible(d, c, g))
+        .filter_map(|g| d.item(&g.active))
+        .filter(|o| d.external(&o.info.id).is_none() && d.display_name(o) == name)
+        .map(|o| o.info.module.as_str())
+        .collect();
+    if mods.is_empty() || !mods.insert(&it.info.module) {
+        return None;
+    }
+    let mods: Vec<&str> = mods.into_iter().collect();
+    let k = mods.iter().position(|&m| m == it.info.module)?;
+    Some(distinct_prefixes(&mods).swap_remove(k)).filter(|p| !p.is_empty())
 }
 
 /// The module `m` as a tag in a color of its own, so that the cards of a
@@ -253,18 +299,9 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     let body = if folded {
         crate::code::marked_html(d.sig_segs(it, scope))
     } else if d.external(id).is_some() {
-        // External docs (e.g. the standard library's) can be long: first
-        // paragraph, the rest expandable.
-        let first = crate::code::first_paragraph(&it.info.docs);
-        let more = if first.len() < it.info.docs.trim().len() {
-            format!(
-                r#"<details class="docs-old"><summary>full documentation</summary><div class="docs">{}</div></details>"#,
-                docs_html(d, &it.info.docs, &BTreeMap::new(), true)
-            )
-        } else {
-            String::new()
-        };
-        crate::code::marked_html(d.sig_segs(it, scope)) + &d.docs_block_html(it, false) + &more
+        // External docs (e.g. the standard library's) can be long: folded,
+        // except for their `# Safety` sections.
+        crate::code::marked_html(d.sig_segs(it, scope)) + &d.docs_block_html(it, false)
     } else {
         d.item_body_html(
             it,
@@ -381,10 +418,14 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     };
     // The name alone, shown over the card while the canvas is zoomed out
     // too far to read it (see `zoom::far`). The header has it already.
+    let prefix = clash_prefix(d, c, it);
     let far = format!(
         r#"<div class="card-far" aria-hidden="true"><span class="kind">{}</span> {}{}</div>"#,
         it.info.kind.label(),
-        far_name_html(&d.display_name(it)),
+        far_name_html(&match &prefix {
+            Some(p) => format!("{p}::{}", d.display_name(it)),
+            None => d.display_name(it),
+        }),
         if external.is_some() {
             String::new()
         } else {
@@ -407,7 +448,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         g.x,
         g.y,
         it.info.kind.label(),
-        d.title_html(it, false),
+        d.title_html_with(it, prefix.as_deref()),
         d.vis_html(it),
         d.status_html(it),
         crate::unsafety::tag(it),
@@ -486,6 +527,17 @@ mod tests {
             .map(|m| mod_hue(m))
             .collect();
         assert!(hues.len() > 1);
+    }
+
+    #[test]
+    fn cards_of_the_same_name_get_the_shortest_prefix_that_tells_them_apart() {
+        assert_eq!(distinct_prefixes(&["viewer", "viewer::nav"]), ["", "nav"]);
+        assert_eq!(
+            distinct_prefixes(&["a::x::io", "a::y::io", "a::z"]),
+            ["x::io", "y::io", "z"]
+        );
+        // The crate roots of two crates: only the crate names differ.
+        assert_eq!(distinct_prefixes(&["a", "b"]), ["a", "b"]);
     }
 
     #[test]

@@ -23,7 +23,10 @@
 //! its artifact's address on github.com, which redirects to a storage host
 //! whose address can't be shared. The comment's links tell the page its
 //! artifact's id (`#~<id>/…`), and the page's permalinks (see
-//! [`permalink`]) are the artifact's address with a fragment.
+//! [`permalink`]) and links (see [`href`]) are the artifact's address with
+//! a fragment, so that a new tab goes through GitHub's redirect again: the
+//! storage host's address expires after a few minutes. Browsers keep the
+//! fragment across the redirect, since its target has none.
 //!
 //! Stepping through the review (Next ▸, `j`, `k`) adds one entry for the
 //! first step that changes the view and replaces it for the steps after,
@@ -174,12 +177,29 @@ fn enc(s: &str) -> String {
 }
 
 /// An `href` attribute that leads to `route`, for a link that the app
-/// handles on a plain click: a middle click or Ctrl+click opens the route
-/// in a new tab.
+/// handles on a plain click (it has `data-nav`, see `lib.rs`): a middle
+/// click or Ctrl+click opens the route in a new tab.
 pub fn href(route: &Route) -> String {
-    // The fragment is encoded: no quotes or `&` to escape but `'`, which
-    // can't end a double-quoted attribute.
-    format!(r#" href="{}""#, route.hash())
+    format!(r#" href="{}" data-nav"#, crate::code::esc(&link(route)))
+}
+
+/// Where a link to `route` leads: through the page's artifact on github.com
+/// if the page knows it, so that a new tab gets a fresh address of the
+/// storage host (the one the page was opened with expires after a few
+/// minutes), else to the fragment on this page.
+fn link(route: &Route) -> String {
+    ARTIFACT.with(|a| match &*a.borrow() {
+        Some(base) => at_artifact(base, route),
+        None => route.hash(),
+    })
+}
+
+/// The address of `route` on the page at `base` (see [`ARTIFACT`]). The
+/// fragment repeats the artifact's id (`#~<id>/…`), so that the page opened
+/// there knows its artifact also where it can't keep it in local storage.
+fn at_artifact(base: &str, route: &Route) -> String {
+    let id = base.rsplit('/').next().unwrap_or_default();
+    format!("{base}#~{id}{}", route.hash().trim_start_matches('#'))
 }
 
 /// The `href` of a link to an item, which opens it on the canvas.
@@ -243,11 +263,15 @@ fn split_artifact(hash: &str) -> (Option<&str>, &str) {
 /// The address of a page with `fragment` (`#/…`): on github.com, if the
 /// page knows its artifact, else where the page is now.
 pub fn permalink(route: &Route) -> String {
-    let base = ARTIFACT.with(|a| a.borrow().clone()).unwrap_or_else(|| {
-        let href = dom::window().location().href().unwrap_or_default();
-        href.split('#').next().unwrap_or_default().to_string()
-    });
-    format!("{base}{}", route.hash())
+    if let Some(base) = ARTIFACT.with(|a| a.borrow().clone()) {
+        return at_artifact(&base, route);
+    }
+    let href = dom::window().location().href().unwrap_or_default();
+    format!(
+        "{}{}",
+        href.split('#').next().unwrap_or_default(),
+        route.hash()
+    )
 }
 
 /// A link icon that copies the permalink of `route` (see [`permalink`]),
@@ -261,8 +285,9 @@ pub fn permalink_html(route: &Route, what: &str) -> String {
 }
 
 /// Learns the page's artifact from the address it was opened with, or
-/// from an earlier visit, and removes its id from the address.
-fn learn_artifact(app: &App) {
+/// from an earlier visit, and removes its id from the address. Before
+/// anything with links (see [`href`]) is shown.
+pub fn learn_artifact(app: &App) {
     let meta = &app.d.out.meta;
     let Some(run) = meta
         .run_url
@@ -428,7 +453,7 @@ pub fn update_view_links(app: &App) {
             Some(View::Space) => Route::Space,
             None => continue,
         };
-        let _ = b.set_attribute("href", &route.hash());
+        let _ = b.set_attribute("href", &link(&route));
     }
 }
 
@@ -456,7 +481,6 @@ pub fn on_scroll(ev: &Event) {
 
 /// Shows the view that the URL names, when the page loads.
 pub fn start(app: &mut App) {
-    learn_artifact(app);
     show(app, location_route(), true);
 }
 
@@ -724,6 +748,26 @@ mod tests {
         }
         // Safe in a double-quoted attribute.
         let h = href(&Route::Canvas(Some(OnCanvas::Item(r#"a"<&>'"#.into()))));
-        assert_eq!(h, r##" href="#/canvas/a%22%3C%26%3E'""##);
+        assert_eq!(h, r##" href="#/canvas/a%22%3C%26%3E'" data-nav"##);
+    }
+
+    #[test]
+    fn links_through_the_artifact() {
+        let base = "https://github.com/o/r/actions/runs/1/artifacts/23";
+        let route = Route::Module("demo::ast".into(), None);
+        let url = at_artifact(base, &route);
+        assert_eq!(url, format!("{base}#~23/module/demo%3A%3Aast"));
+        // The page opened there finds the id and the route in the fragment.
+        let hash = &url[url.find('#').unwrap()..];
+        let (id, rest) = split_artifact(hash);
+        assert_eq!(id, Some("23"));
+        assert_eq!(Route::parse(rest, |s| Some(s.replace("%3A", ":"))), route);
+        ARTIFACT.with(|a| *a.borrow_mut() = Some(base.into()));
+        let h = href(&route);
+        ARTIFACT.with(|a| *a.borrow_mut() = None);
+        assert_eq!(
+            h,
+            format!(r#" href="{base}#~23/module/demo%3A%3Aast" data-nav"#)
+        );
     }
 }

@@ -397,7 +397,8 @@ fn rust_walk(
             first: start.saturating_sub(1),
             last: end.saturating_sub(1),
             nested: Vec::new(),
-            unsafe_sites: crate::unsafety::sites(item.to_token_stream()),
+            // Without the crate's lint levels: an `unsafe fn`'s body counts.
+            unsafe_sites: crate::unsafety::sites(item.to_token_stream(), false),
         });
     }
 }

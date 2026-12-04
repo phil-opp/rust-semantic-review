@@ -23,7 +23,7 @@ pub fn markdown_file_html(d: &Data, md: &str) -> String {
     render_markdown(d, md, &BTreeMap::new(), None)
 }
 
-/// `doctests`: for a doc comment, whether its crate's doc tests run (see
+/// `doctests`: for a doc comment, whether its crate's doctests run (see
 /// [`docs_html`]); `None` for a Markdown file.
 pub(super) fn render_markdown(
     d: &Data,
@@ -137,7 +137,6 @@ pub(super) fn render_markdown(
     out
 }
 
-/// The first paragraph of some docs.
 /// A line that defines a link reference (`[name]: target`).
 pub(super) fn is_link_def(line: &str) -> bool {
     let t = line.trim_start();
@@ -181,6 +180,7 @@ pub(super) fn doc_blocks(md: &str) -> (Vec<String>, String) {
     (blocks, defs)
 }
 
+/// The first paragraph of some docs.
 pub fn first_paragraph(md: &str) -> &str {
     let md = md.trim();
     let mut end = md.len();
@@ -263,19 +263,19 @@ pub(super) fn doc_test(info: &str) -> DocTest {
 /// A code block of a doc comment, with a label that says whether
 /// `cargo test` runs it. Rust lines that rustdoc hides (`# line`) are
 /// shown, faded, since they are part of the test. `runs`: whether the
-/// crate's doc tests run at all.
+/// crate's doctests run at all.
 fn doc_code_html(d: &Data, text: &str, test: DocTest, runs: bool) -> String {
     let (class, label, title) = match test {
-        DocTest::NotRust => ("dt-no", "not tested", "Not Rust code, so not a doc test"),
+        DocTest::NotRust => ("dt-no", "not tested", "Not Rust code, so not a doctest"),
         _ if !runs => (
             "dt-no",
             "not tested",
-            "Not a library crate: cargo test runs the doc tests of libraries only",
+            "Not a library crate: cargo test runs the doctests of libraries only",
         ),
-        DocTest::Run => ("dt-run", "doc test", "cargo test compiles and runs it"),
+        DocTest::Run => ("dt-run", "doctest", "cargo test compiles and runs it"),
         DocTest::ShouldPanic => (
             "dt-run",
-            "doc test · should panic",
+            "doctest · should panic",
             "cargo test runs it, and it passes if it panics",
         ),
         DocTest::NoRun => (
@@ -368,4 +368,77 @@ fn html_lines(html: &str) -> Vec<String> {
     }
     lines.push(cur);
     lines
+}
+
+/// Docs with more lines than this (or longer than [`LONG_DOCS_CHARS`])
+/// are shown folded where space is short: their start, fading out, and a
+/// toggle that shows the rest.
+const LONG_DOCS_LINES: usize = 15;
+const LONG_DOCS_CHARS: usize = 1000;
+
+pub fn is_long_docs(md: &str) -> bool {
+    md.lines().count() > LONG_DOCS_LINES || md.chars().count() > LONG_DOCS_CHARS
+}
+
+/// The level of a Markdown heading line (`# Safety`), if it is one.
+fn heading_level(line: &str) -> Option<(usize, &str)> {
+    let t = line.trim_start();
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let level = t.bytes().take_while(|&b| b == b'#').count();
+    let rest = &t[level..];
+    ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
+        .then(|| (level, rest.trim().trim_end_matches('#').trim()))
+}
+
+/// Splits docs into their `# Safety` sections (`true`) and the parts
+/// around them (`false`), in order. A section ends at the next heading of
+/// its level or above. Each part keeps the docs' link reference
+/// definitions; parts with nothing else are left out.
+pub fn doc_sections(md: &str) -> Vec<(bool, String)> {
+    let mut parts: Vec<(bool, String)> = vec![(false, String::new())];
+    // The level of the open safety section.
+    let mut safety: Option<usize> = None;
+    let mut fence: Option<&str> = None;
+    for line in md.lines() {
+        let t = line.trim_start();
+        match fence {
+            Some(f) if t.starts_with(f) => fence = None,
+            Some(_) => {}
+            None if t.starts_with("```") => fence = Some("```"),
+            None if t.starts_with("~~~") => fence = Some("~~~"),
+            None => {
+                if let Some((level, title)) = heading_level(line) {
+                    let is_safety = title.eq_ignore_ascii_case("safety");
+                    if safety.is_some_and(|s| level <= s) && !is_safety {
+                        safety = None;
+                        parts.push((false, String::new()));
+                    } else if safety.is_none() && is_safety {
+                        safety = Some(level);
+                        parts.push((true, String::new()));
+                    }
+                }
+            }
+        }
+        let part = &mut parts.last_mut().expect("starts with a part").1;
+        part.push_str(line);
+        part.push('\n');
+    }
+    let defs: String = md
+        .lines()
+        .filter(|l| is_link_def(l))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    parts
+        .into_iter()
+        .filter(|(_, p)| p.lines().any(|l| !l.trim().is_empty() && !is_link_def(l)))
+        .map(|(s, p)| {
+            if defs.is_empty() {
+                (s, p)
+            } else {
+                (s, format!("{p}\n{defs}"))
+            }
+        })
+        .collect()
 }

@@ -32,9 +32,14 @@ pub struct CrateSrc {
     pub deps: Vec<String>,
     /// Rust edition, which decides the prelude; `None` if unknown.
     pub edition: Option<u16>,
+    /// The levels of the lints that decide whether an `unsafe fn`'s body
+    /// is unsafe code, from the edition and the manifest's `[lints]`.
+    pub lints: crate::unsafety::Lints,
     /// The package's `version` (Cargo's default is 0.0.0); `None` if it
     /// can't be read.
     pub version: Option<String>,
+    /// The version comes from the workspace (`version.workspace = true`).
+    pub version_from_workspace: bool,
     /// Whether the package may be published (no `publish = false` or
     /// `publish = []`).
     pub publish: bool,
@@ -1002,13 +1007,23 @@ fn workspace_package<'a>(
     dir: &Path,
     key: &str,
 ) -> Option<&'a toml::Value> {
+    workspace_table(manifests, dir, "package")?.get(key)
+}
+
+/// A table of the `[workspace]` that the package in `dir` belongs to:
+/// `package` or `lints`.
+fn workspace_table<'a>(
+    manifests: &'a [(PathBuf, toml::Table)],
+    dir: &Path,
+    key: &str,
+) -> Option<&'a toml::Table> {
     manifests
         .iter()
         .filter(|(path, t)| {
             t.contains_key("workspace") && path.parent().is_some_and(|p| dir.starts_with(p))
         })
         .max_by_key(|(path, _)| path.components().count())
-        .and_then(|(_, t)| t.get("workspace")?.get("package")?.get(key))
+        .and_then(|(_, t)| t.get("workspace")?.get(key)?.as_table())
 }
 
 /// A `package` key, or the workspace's for `key.workspace = true`.
@@ -1118,11 +1133,27 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
             None if !package.contains_key("edition") => Some(2015),
             _ => None,
         };
+        let lints = crate::unsafety::Lints::of_edition(edition);
+        let lints = match value.get("lints").and_then(|l| l.as_table()) {
+            Some(t) if t.get("workspace").and_then(|w| w.as_bool()) == Some(true) => {
+                match workspace_table(&manifests_text, dir, "lints") {
+                    Some(ws) => lints.with_cargo_lints(ws),
+                    None => lints,
+                }
+            }
+            Some(t) => lints.with_cargo_lints(t),
+            None => lints,
+        };
         let version = match package_value(package, &manifests_text, dir, "version") {
             Some(toml::Value::String(v)) => Some(v.clone()),
             None if !package.contains_key("version") => Some("0.0.0".to_string()),
             _ => None,
         };
+        let version_from_workspace = package
+            .get("version")
+            .and_then(|v| v.get("workspace"))
+            .and_then(|w| w.as_bool())
+            == Some(true);
         let publish = match package_value(package, &manifests_text, dir, "publish") {
             Some(toml::Value::Boolean(b)) => *b,
             Some(toml::Value::Array(registries)) => !registries.is_empty(),
@@ -1143,7 +1174,9 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
                 manifest_dir: dir.to_path_buf(),
                 deps: deps.clone(),
                 edition,
+                lints,
                 version: version.clone(),
+                version_from_workspace,
                 publish,
                 allow_breaking,
                 package: name.to_string(),
@@ -1175,7 +1208,9 @@ pub fn find_crates(root: &Path) -> Vec<CrateSrc> {
                 manifest_dir: dir.to_path_buf(),
                 deps: deps.clone(),
                 edition,
+                lints,
                 version: version.clone(),
+                version_from_workspace,
                 publish,
                 allow_breaking,
                 package: package_name.to_string(),
@@ -1221,14 +1256,7 @@ pub fn crate_targets(base: &Path, head: &Path) -> BTreeMap<String, model::CrateT
     let mut targets = BTreeMap::new();
     for root in [head, base] {
         for c in find_crates(root) {
-            let manifest = c
-                .manifest_dir
-                .join("Cargo.toml")
-                .strip_prefix(root)
-                .map_or_else(
-                    |_| "Cargo.toml".into(),
-                    |p| p.to_string_lossy().replace('\\', "/"),
-                );
+            let manifest = manifest_path(root, &c);
             targets.entry(c.name).or_insert(model::CrateTarget {
                 package: c.package,
                 kind: c.kind.to_string(),
@@ -1238,6 +1266,48 @@ pub fn crate_targets(base: &Path, head: &Path) -> BTreeMap<String, model::CrateT
         }
     }
     targets
+}
+
+/// A crate's manifest, relative to the tree's root.
+fn manifest_path(root: &Path, c: &CrateSrc) -> String {
+    c.manifest_dir
+        .join("Cargo.toml")
+        .strip_prefix(root)
+        .map_or_else(
+            |_| "Cargo.toml".into(),
+            |p| p.to_string_lossy().replace('\\', "/"),
+        )
+}
+
+/// The packages whose version differs between the two trees, matched by
+/// their manifest's path, in the order [`find_crates`] finds them (the
+/// outermost first). Packages that only one tree has are left out: a new
+/// package's first version is no version change.
+pub fn version_changes(base: &Path, head: &Path) -> Vec<model::VersionChange> {
+    let base_versions: BTreeMap<String, Option<String>> = find_crates(base)
+        .into_iter()
+        .map(|c| (manifest_path(base, &c), c.version))
+        .collect();
+    let mut seen = BTreeSet::new();
+    find_crates(head)
+        .into_iter()
+        .filter_map(|c| {
+            let manifest = manifest_path(head, &c);
+            if !seen.insert(manifest.clone()) {
+                return None;
+            }
+            let base = base_versions.get(&manifest)?.clone()?;
+            let head = c.version?;
+            (base != head).then_some(model::VersionChange {
+                package: c.package,
+                manifest,
+                base,
+                head,
+                publish: c.publish,
+                workspace: c.version_from_workspace,
+            })
+        })
+        .collect()
 }
 
 /// The library crates' versions in both trees, by crate name.

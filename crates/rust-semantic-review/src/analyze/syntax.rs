@@ -141,6 +141,36 @@ pub(super) fn generic_names(g: &syn::Generics) -> Vec<String> {
         .collect()
 }
 
+/// Whether `ty`'s generic arguments are exactly `generics`' parameters, in
+/// order, as in `impl<'a, T> Tr for W<'a, T>`. Such an impl covers every
+/// instantiation of `W`, so it is the one impl of `Tr` for `W`, whatever the
+/// parameters are called and however many `W` has.
+pub(super) fn applies_own_params(ty: &syn::Type, generics: &syn::Generics) -> bool {
+    let syn::Type::Path(tp) = ty else {
+        return false;
+    };
+    let Some(syn::PathArguments::AngleBracketed(args)) =
+        tp.path.segments.last().map(|s| &s.arguments)
+    else {
+        return false;
+    };
+    let args = args.args.iter().map(|a| match a {
+        syn::GenericArgument::Lifetime(l) => Some(l.to_string()),
+        syn::GenericArgument::Type(syn::Type::Path(p)) if p.qself.is_none() => {
+            p.path.get_ident().map(|i| i.to_string())
+        }
+        _ => None,
+    });
+    let params = generics.params.iter().map(|p| {
+        Some(match p {
+            syn::GenericParam::Lifetime(l) => l.lifetime.to_string(),
+            syn::GenericParam::Type(t) => t.ident.to_string(),
+            syn::GenericParam::Const(c) => c.ident.to_string(),
+        })
+    });
+    args.eq(params)
+}
+
 pub(super) fn path_segments(path: &syn::Path) -> Vec<String> {
     path.segments.iter().map(|s| s.ident.to_string()).collect()
 }

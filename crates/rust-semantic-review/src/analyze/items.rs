@@ -608,7 +608,7 @@ impl Analyzer {
             doc_hidden,
             call_sites: body_col.sites,
             ext_sites,
-            unsafe_sites: own_unsafe(&p.node),
+            unsafe_sites: own_unsafe(&p.node, p.lints),
             expanded: None,
         })
     }
@@ -626,8 +626,17 @@ fn decl_macro_sig(mac: DeclMacro, sig: &str) -> String {
 
 /// The `unsafe` code of an item itself: for an impl or a trait only its
 /// header, since its members are items of their own; none for a module.
-fn own_unsafe(node: &Node) -> Vec<crate::unsafety::Site> {
+/// `lints` are the lint levels where the item is, which with its own
+/// attributes decide whether an `unsafe fn`'s body is unsafe code.
+fn own_unsafe(node: &Node, lints: crate::unsafety::Lints) -> Vec<crate::unsafety::Site> {
     use quote::ToTokens;
+    let attrs: &[Attribute] = match node {
+        Node::Item(Item::Fn(f)) => &f.attrs,
+        Node::ImplFn(f) => &f.attrs,
+        Node::TraitFn(f) => &f.attrs,
+        _ => &[],
+    };
+    let split = lints.with_attrs(attrs).splits_fn_bodies();
     let tokens = match node {
         Node::Mod { .. } => return Vec::new(),
         Node::Item(Item::Impl(i)) => {
@@ -648,7 +657,7 @@ fn own_unsafe(node: &Node) -> Vec<crate::unsafety::Site> {
         Node::TraitConst(c) => c.to_token_stream(),
         Node::TraitType(t) => t.to_token_stream(),
     };
-    crate::unsafety::sites(tokens)
+    crate::unsafety::sites(tokens, split)
 }
 
 /// The targets of resolved paths, in source order.

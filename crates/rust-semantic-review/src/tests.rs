@@ -22,6 +22,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             project: None,
             commits: Vec::new(),
             versions: Default::default(),
+            version_changes: Vec::new(),
             targets: Default::default(),
             run_url: None,
             stage: None,
@@ -253,6 +254,168 @@ fn weight(x: u32) -> u32 {
             extracted: false,
         }]
     );
+}
+
+#[test]
+fn call_moved_to_the_caller_is_marked_as_moved() {
+    // A short call moved from a function into its caller, where it now
+    // names the function through its module and borrows its argument.
+    let base = write_crate(&[
+        (
+            "src/lib.rs",
+            "pub mod screen;
+pub struct App;
+pub fn run() {
+    let mut app = App;
+    screen::open(&mut app);
+}
+",
+        ),
+        (
+            "src/screen.rs",
+            "use crate::App;
+/// Opens the screen.
+pub fn open(app: &mut App) {
+    load_theme(app);
+    draw(app);
+}
+fn load_theme(_app: &App) {}
+fn draw(_app: &App) {}
+",
+        ),
+    ]);
+    let head = write_crate(&[
+        (
+            "src/lib.rs",
+            "pub mod screen;
+pub struct App;
+pub fn run() {
+    let mut app = App;
+    screen::load_theme(&app);
+    screen::open(&mut app);
+}
+",
+        ),
+        (
+            "src/screen.rs",
+            "use crate::App;
+/// Opens the screen.
+pub fn open(app: &mut App) {
+    draw(app);
+}
+pub fn load_theme(_app: &App) {}
+fn draw(_app: &App) {}
+",
+        ),
+    ]);
+    let out = analyze_dirs(base.path(), head.path());
+    let open = &out.items["t::screen::open"];
+    let run = &out.items["t::run"];
+    assert_eq!(
+        open.moved_lines,
+        [model::MovedLines {
+            side: '-',
+            start: 2,
+            len: 1,
+            other: "t::run".into(),
+            other_line: 5,
+            extracted: false,
+        }]
+    );
+    assert_eq!(
+        run.moved_lines,
+        [model::MovedLines {
+            side: '+',
+            start: 2,
+            len: 1,
+            other: "t::screen::open".into(),
+            other_line: 4,
+            extracted: false,
+        }]
+    );
+}
+
+#[test]
+fn short_lines_without_a_unique_call_are_not_moved() {
+    // `draw(app)` is removed twice and added once: which one moved is
+    // unclear. `x + 1` calls nothing.
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub fn a(x: u32) -> u32 {
+    draw(x);
+    x + 1
+}
+pub fn b(x: u32) {
+    draw(x);
+}
+pub fn c(x: u32) -> u32 {
+    x
+}
+fn draw(_x: u32) {}
+",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub fn a(x: u32) -> u32 {
+    x
+}
+pub fn b(_x: u32) {}
+pub fn c(x: u32) -> u32 {
+    draw(x);
+    x + 1
+}
+fn draw(_x: u32) {}
+",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    assert!(out.items.values().all(|it| it.moved_lines.is_empty()));
+}
+
+#[test]
+fn replaced_or_requalified_lines_are_not_moved() {
+    // `draw(x)` in `a` was replaced by another call, and the `draw(x)` that
+    // `b` adds is a new one. The line in `c` only names `Command` through
+    // an import now.
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub fn a(x: u32) {
+    draw(x);
+}
+pub fn b(x: u32) -> u32 {
+    x
+}
+pub fn c() -> bool {
+    std::process::Command::new(\"cargo\").status().is_ok()
+}
+fn draw(_x: u32) {}
+fn paint(_x: u32) {}
+",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "use std::process::Command;
+pub fn a(x: u32) {
+    paint(x);
+}
+pub fn b(x: u32) -> u32 {
+    draw(x);
+    x
+}
+pub fn c() -> bool {
+    Command::new(\"cargo\").status().is_ok()
+}
+fn draw(_x: u32) {}
+fn paint(_x: u32) {}
+",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let moved: Vec<_> = out
+        .items
+        .values()
+        .filter(|it| !it.moved_lines.is_empty())
+        .map(|it| (&it.info.id, &it.moved_lines))
+        .collect();
+    assert!(moved.is_empty(), "{moved:?}");
 }
 
 #[test]
@@ -861,6 +1024,147 @@ fn semantic_calls() {
     );
 }
 
+/// A path call that only rust-analyzer resolves links to its function
+/// where the path starts: that is where the viewer looks up links, and
+/// where the canvas starts the call's connector. Here, a glob import from
+/// a crate outside the analyzed ones could bring any name, also one that
+/// would shadow the analyzed crate `other` (dora-rs/dora#4384 calls
+/// `dora_node_api::blocking_hook::with_hook` next to `use pyo3::prelude::*`).
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_path_calls_link_where_the_path_starts() {
+    let ext = write_crate(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"ext\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub mod prelude {}\n"),
+    ]);
+    let dir = write_crate(&[
+        (
+            "Cargo.toml",
+            &format!(
+                "[package]\nname = \"t\"\nversion = \"0.1.0\"\n\
+                 [dependencies]\next = {{ path = {:?} }}\n\
+                 other = {{ path = \"other\" }}\n\
+                 [workspace]\nmembers = [\"other\"]\n",
+                ext.path()
+            ),
+        ),
+        (
+            "other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.1.0\"\n",
+        ),
+        ("other/src/lib.rs", "pub fn f() {}\n"),
+        (
+            "src/lib.rs",
+            "use ext::prelude::*;\n\
+             \n\
+             pub fn g() {\n\
+             \x20   other::f();\n\
+             }\n",
+        ),
+    ]);
+    let root = dir.path();
+    let mut analysis = Analyzer::run(root, &crate::source::find_crates(root));
+    let link = |a: &crate::analyze::Analysis| {
+        a.items["t::g"]
+            .info
+            .source_refs
+            .get("4:4")
+            .and_then(|r| r.id.clone())
+    };
+    // The syntax alone doesn't know what `other` names here.
+    assert_eq!(link(&analysis), None);
+    crate::semantic::refine(
+        root,
+        root,
+        std::slice::from_ref(&root.to_path_buf()),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    let calls: Vec<_> = analysis.items["t::g"]
+        .info
+        .calls
+        .iter()
+        .map(|c| c.to.as_str())
+        .collect();
+    assert_eq!(calls, ["other::f"]);
+    assert_eq!(link(&analysis).as_deref(), Some("other::f"));
+}
+
+/// Calls in the value of a constant or static are resolved like those of
+/// a function: `const HOOK: Hook = other::Hook::new(…)` next to a glob
+/// import that the syntax alone can't see through (dora-rs/dora#4384).
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_calls_in_constant_values() {
+    let ext = write_crate(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"ext\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub mod prelude {}\n"),
+    ]);
+    let dir = write_crate(&[
+        (
+            "Cargo.toml",
+            &format!(
+                "[package]\nname = \"t\"\nversion = \"0.1.0\"\n\
+                 [dependencies]\next = {{ path = {:?} }}\n\
+                 other = {{ path = \"other\" }}\n\
+                 [workspace]\nmembers = [\"other\"]\n",
+                ext.path()
+            ),
+        ),
+        (
+            "other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "other/src/lib.rs",
+            "pub struct Hook(fn());\n\
+             impl Hook {\n\
+             \x20   pub const fn new(f: fn()) -> Self {\n\
+             \x20       Self(f)\n\
+             \x20   }\n\
+             }\n",
+        ),
+        (
+            "src/lib.rs",
+            "use ext::prelude::*;\n\
+             \n\
+             fn g() {}\n\
+             \n\
+             const HOOK: other::Hook = other::Hook::new(g);\n\
+             static ALSO: other::Hook = other::Hook::new(g);\n",
+        ),
+    ]);
+    let root = dir.path();
+    let mut analysis = Analyzer::run(root, &crate::source::find_crates(root));
+    crate::semantic::refine(
+        root,
+        root,
+        std::slice::from_ref(&root.to_path_buf()),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    for id in ["t::HOOK", "t::ALSO"] {
+        let info = &analysis.items[id].info;
+        let calls: Vec<_> = info.calls.iter().map(|c| c.to.as_str()).collect();
+        assert_eq!(calls, ["other::Hook::new"], "{id}");
+        assert_eq!(info.unresolved_calls, 0, "{id}");
+        // A function named but not called stays a use.
+        assert!(info.uses.iter().any(|u| u.to == "t::g"), "{id}");
+    }
+}
+
 /// A test that imports the function it tests inside its body and calls it
 /// only inside `assert_eq!`: rust-analyzer resolves those call sites.
 #[cfg(feature = "semantic")]
@@ -1314,6 +1618,35 @@ fn variants_of_one_path_are_all_kept() {
             "t::sep [cfg(windows)]"
         ]
     );
+}
+
+/// A trait impl for a type with the impl's own parameters keeps its id when
+/// the type gains a lifetime, so it shows as changed, not as removed and
+/// added again ("trait no longer implemented").
+#[test]
+fn impl_keeps_its_id_when_the_type_gains_a_parameter() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub struct R<T>(Vec<T>);\npub trait F { fn f(&self) -> u8; }\n\
+         impl<T> F for R<T> { fn f(&self) -> u8 { 1 } }\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub struct R<'a, T>(&'a [T]);\npub trait F { fn f(&self) -> u8; }\n\
+         impl<'a, T> F for R<'a, T> { fn f(&self) -> u8 { 1 } }\n",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let imp = &out.items["t::R::<impl F>"];
+    assert_eq!(imp.status, Status::Changed);
+    assert_eq!(imp.info.name, "impl F for R<'a, T>");
+    assert_eq!(out.items["t::R::<impl F>::f"].status, Status::Unchanged);
+    let removed: Vec<&str> = out
+        .items
+        .values()
+        .filter(|i| i.status == Status::Removed)
+        .map(|i| i.info.id.as_str())
+        .collect();
+    assert!(removed.is_empty(), "{removed:?}");
 }
 
 #[test]
@@ -2030,6 +2363,72 @@ fn crate_versions_follow_the_workspace_and_publish() {
     assert_eq!(versions.len(), 2, "{versions:?}");
 }
 
+#[test]
+fn version_changes_cover_every_package_kind() {
+    let tree = |workspace: &str, tool: &str, with_new: bool| {
+        let mut files = vec![
+            ("src/lib.rs", ""),
+            ("member/src/lib.rs", ""),
+            (
+                "member/Cargo.toml",
+                "[package]\nname = \"member-crate\"\nversion.workspace = true\n",
+            ),
+            ("tool/src/main.rs", "fn main() {}"),
+            ("same/src/lib.rs", ""),
+            (
+                "same/Cargo.toml",
+                "[package]\nname = \"same\"\nversion = \"3.0.0\"\n",
+            ),
+        ];
+        if with_new {
+            files.push(("new/src/lib.rs", ""));
+            files.push(("new/Cargo.toml", "[package]\nname = \"new\"\n"));
+        }
+        let dir = write_crate(&files);
+        std::fs::write(
+            dir.path().join("tool/Cargo.toml"),
+            format!("[package]\nname = \"tool\"\nversion = \"{tool}\"\npublish = false\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [\"member\", \"tool\", \"same\"]\n[workspace.package]\nversion = \"{workspace}\"\n[package]\nname = \"t\"\nversion.workspace = true\n"
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let (base, head) = (tree("1.4.2", "0.1.0", false), tree("2.0.0", "0.2.0", true));
+    let changes = crate::source::version_changes(base.path(), head.path());
+    let change = |package: &str, manifest: &str, versions: (&str, &str), publish, workspace| {
+        model::VersionChange {
+            package: package.into(),
+            manifest: manifest.into(),
+            base: versions.0.into(),
+            head: versions.1.into(),
+            publish,
+            workspace,
+        }
+    };
+    assert_eq!(
+        changes,
+        [
+            // The root package first, then the others by path. A binary
+            // counts too; unchanged and new packages don't.
+            change("t", "Cargo.toml", ("1.4.2", "2.0.0"), true, true),
+            change(
+                "member-crate",
+                "member/Cargo.toml",
+                ("1.4.2", "2.0.0"),
+                true,
+                true
+            ),
+            change("tool", "tool/Cargo.toml", ("0.1.0", "0.2.0"), false, false),
+        ]
+    );
+}
+
 /// Two packages whose libraries have the same name (as dora's `dora-cli`
 /// and its PyO3 twin `dora-cli-api-python`): the one whose package has the
 /// name keeps it, even if it is found second, and the other is named after
@@ -2131,6 +2530,59 @@ fn unsafe_code_is_tracked_per_item() {
     assert_eq!(removed, [(Status::Removed, UnsafeKind::Impl)]);
     // The impl and the method that only calls `peek` touch no unsafe code.
     assert!(changes("t::Buf::first").is_empty());
+}
+
+/// Where `unsafe_op_in_unsafe_fn` is denied, only the signature and the
+/// `unsafe` blocks of an `unsafe fn` are unsafe code, not its whole body.
+/// The level comes from the workspace's `[lints]` here, and attributes on
+/// a module, an impl or the function change it.
+#[test]
+fn denied_unsafe_op_in_unsafe_fn_splits_fn_bodies() {
+    let tree = |body: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"t\"]\n\n\
+                 [workspace.lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\n"
+                    .to_string(),
+            ),
+            (
+                "t/Cargo.toml",
+                "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                 [lints]\nworkspace = true\n"
+                    .to_string(),
+            ),
+            (
+                "t/src/lib.rs",
+                format!(
+                    "pub unsafe fn split(p: *mut u8) {{\n    {body}\n    unsafe {{ *p = 1 }}\n}}\n\
+                     #[allow(unsafe_op_in_unsafe_fn)]\n\
+                     pub unsafe fn whole(p: *mut u8) {{\n    {body}\n    *p = 1;\n}}\n\
+                     pub struct S;\n\
+                     #[allow(unsafe_op_in_unsafe_fn)]\n\
+                     impl S {{\n    pub unsafe fn whole_in_impl(p: *mut u8) {{\n        {body}\n        *p = 1;\n    }}\n}}\n\
+                     #[allow(unsafe_op_in_unsafe_fn)]\n\
+                     pub mod old {{\n    #[deny(unsafe_op_in_unsafe_fn)]\n    \
+                     pub unsafe fn split_again(p: *mut u8) {{\n        {body}\n        unsafe {{ *p = 1 }}\n    }}\n}}\n"
+                ),
+            ),
+        ];
+        for (path, text) in files {
+            let p = dir.path().join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        dir
+    };
+    let base = tree("let a = 1;");
+    let head = tree("let a = 2;");
+    let out = analyze_dirs(base.path(), head.path());
+    let changed = |id: &str| !out.items[id].unsafe_code.is_empty();
+    assert!(!changed("t::split"));
+    assert!(!changed("t::old::split_again"));
+    assert!(changed("t::whole"));
+    assert!(changed("t::S::whole_in_impl"));
 }
 
 /// A saved analysis, read back, gives the same comparison as analyzing

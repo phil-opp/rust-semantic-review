@@ -30,6 +30,7 @@ mod nav;
 mod outline;
 mod pages;
 mod post;
+mod release;
 mod review;
 mod route;
 mod settings;
@@ -94,6 +95,9 @@ pub struct State {
     pub side_all: bool,
     /// Whether the legend at the foot of the sidebar is open.
     pub side_legend: bool,
+    /// Whether the canvas's help on zooming and moving, at the foot of its
+    /// sidebar, is open.
+    pub side_nav: bool,
     pub canvas: canvas::Canvas,
     /// What the canvas was last asked to show from outside it, for the
     /// history entry (see [`nav`]).
@@ -171,6 +175,7 @@ pub fn start() {
             show_unchanged: false,
             side_all: false,
             side_legend: false,
+            side_nav: false,
             canvas: canvas::Canvas::new(None),
             canvas_focus: None,
             canvas_graph: None,
@@ -185,7 +190,9 @@ pub fn start() {
         d,
     };
     settings::load();
+    threads::load_folds();
     review::load(&app.d);
+    nav::learn_artifact(&app);
     let title = app.d.header_html();
     dom::set_html("pr-title", &title);
     dom::set_html("stage-switch", &data::stage_switch_html(&app.d));
@@ -249,6 +256,7 @@ pub fn set_view_at(app: &mut App, view: View, anchor: Option<nav::Anchor>) {
     }
     pages::render_sidebar(app);
     pages::sync_header_title();
+    sync_search_placeholder(app);
     keys::mark_current(app);
     nav::record(app);
     nav::update_view_links(app);
@@ -404,10 +412,11 @@ fn install_listeners() {
     // Not passive: clicks on cross links prevent the default navigation.
     dom::listen_with(&doc, "click", false, false, |ev| {
         if let Some(el) = dom::target_element(&ev) {
-            // The app's links lead to a fragment (see `nav::href`). With a
-            // modifier key the browser opens it in a new tab or window (a
-            // middle click fires no `click`); else the app handles it.
-            if dom::closest(&el, r##"a[href^="#/"], a[data-permalink]"##).is_some() {
+            // The app's links lead to a fragment, possibly on the page's
+            // artifact on github.com (see `nav::href`). With a modifier key
+            // the browser opens it in a new tab or window (a middle click
+            // fires no `click`); else the app handles it.
+            if dom::closest(&el, r##"a[href^="#/"], a[data-nav], a[data-permalink]"##).is_some() {
                 if ev
                     .dyn_ref::<web_sys::MouseEvent>()
                     .is_some_and(|m| m.ctrl_key() || m.meta_key() || m.shift_key() || m.alt_key())
@@ -637,6 +646,7 @@ fn install_listeners() {
             return;
         };
         files::on_details_toggle(&el);
+        threads::on_details_toggle(&el);
         with_app(|app| canvas::on_details_toggle(app, &el));
     });
     if let Some(input) = dom::by_id("search") {
@@ -722,6 +732,10 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
     }
     // The sidebar's legend stays open or closed when the sidebar is drawn
     // again; the browser opens or closes it.
+    if dom::closest(el, ".side-nav > summary").is_some() {
+        app.s.side_nav = !app.s.side_nav;
+        return;
+    }
     if dom::closest(el, ".side-legend > summary").is_some() {
         app.s.side_legend = !app.s.side_legend;
         return;
@@ -1010,6 +1024,12 @@ pub fn open_item(app: &mut App, id: &str) {
 /// Shows an item's row on its module page (a module: its page), or on the
 /// canvas if that page doesn't list it (an unchanged item).
 pub fn show_on_module_page(app: &mut App, id: &str) {
+    show_on_module_page_or(app, id, open_item);
+}
+
+/// Like [`show_on_module_page`], with what shows the item if its module
+/// page doesn't list it.
+fn show_on_module_page_or(app: &mut App, id: &str, otherwise: fn(&mut App, &str)) {
     let Some(it) = app.d.item(id) else {
         return;
     };
@@ -1023,7 +1043,7 @@ pub fn show_on_module_page(app: &mut App, id: &str) {
     set_view_at(app, View::Module, Some(anchor.clone()));
     match anchor_el(View::Module, &anchor) {
         Some(row) => reveal(&row),
-        None => open_item(app, id),
+        None => otherwise(app, id),
     }
 }
 
@@ -2098,6 +2118,23 @@ fn on_mouse_over(app: &mut App, el: &Element) {
     show_tooltip(&html);
 }
 
+/// On the canvas, a picked item is added to the canvas rather than shown
+/// on another view: the search says so.
+fn sync_search_placeholder(app: &App) {
+    if let Some(input) = dom::by_id("search") {
+        let (text, title) = if app.s.view == View::Canvas {
+            (
+                "Add to canvas…",
+                "Find an item and add its card to the canvas",
+            )
+        } else {
+            ("Find item…", "Find an item by name")
+        };
+        let _ = input.set_attribute("placeholder", text);
+        let _ = input.set_attribute("title", title);
+    }
+}
+
 fn search_query() -> String {
     dom::by_id("search")
         .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
@@ -2131,15 +2168,46 @@ fn render_search(app: &mut App) {
             .cmp(&changed(a))
             .then(a.info.id.len().cmp(&b.info.id.len()))
     });
+    // On the overview or a module page: the items it lists first, since
+    // a pick jumps to their row there.
+    let page = search_page(app);
+    let on_page = |it: &model::Item| {
+        page.as_ref()
+            .is_some_and(|p| item_row_in(p, &it.info.id).is_some())
+    };
+    let (here, elsewhere): (Vec<&model::Item>, Vec<&model::Item>) =
+        results.into_iter().partition(|it| on_page(it));
+    let here_len = here.len().min(30);
+    let mut results = here;
+    results.extend(elsewhere);
     results.truncate(30);
     app.s.search = results.iter().map(|it| it.info.id.clone()).collect();
     app.s.search_sel = app.s.search_sel.min(results.len().saturating_sub(1));
+    let on_canvas = app.s.view == View::Canvas;
+    let heading = |text: &str| format!(r#"<div class="sr-h">{text}</div>"#);
     let html: String = results
         .iter()
         .enumerate()
         .map(|(i, it)| {
+            // On the canvas: what picking it does.
+            let act = if !on_canvas {
+                ""
+            } else if app.s.canvas.has_card(&it.info.id) {
+                r#"<span class="act on">on canvas</span>"#
+            } else {
+                r#"<span class="act">+ add</span>"#
+            };
+            let head = match (&page, i) {
+                (Some(_), 0) if here_len > 0 => heading("On this page"),
+                (Some(_), i) if i == here_len => heading(if here_len == 0 {
+                    "Not on this page"
+                } else {
+                    "Elsewhere"
+                }),
+                _ => String::new(),
+            };
             format!(
-                r#"<div class="{}" data-i="{i}"><span class="dot {}"></span> <span class="kind">{}</span> {} {}{}</div>"#,
+                r#"{head}<div class="{}" data-i="{i}">{act}<span class="dot {}"></span> <span class="kind">{}</span> {} {}{}</div>"#,
                 if i == app.s.search_sel { "sel" } else { "" },
                 it.status.css(),
                 it.info.kind.label(),
@@ -2197,14 +2265,39 @@ fn pick_search(app: &mut App, i: usize) {
     if let Some(b) = dom::by_id("search-results") {
         dom::toggle_class(&b, "open", false);
     }
-    if app
-        .d
-        .item(&id)
-        .is_some_and(|it| it.info.kind == model::Kind::Mod)
-    {
-        app.s.module = id;
-        set_view(app, View::Module);
-    } else {
-        open_item(app, &id);
+    let view = app.s.view;
+    match view {
+        // Also on a phone and for a module: a card on the canvas, as the
+        // search says.
+        View::Canvas => canvas::open(app, &id, None, true),
+        View::Calls
+            if app
+                .d
+                .item(&id)
+                .is_some_and(|it| it.info.kind != model::Kind::Mod) =>
+        {
+            calls::focus(app, &id)
+        }
+        _ => match search_page(app).and_then(|p| item_row_in(&p, &id)) {
+            // Listed on the page: its row there.
+            Some(_) => {
+                let anchor = nav::Anchor::Item(id);
+                set_view_at(app, view, Some(anchor.clone()));
+                if let Some(row) = anchor_el(view, &anchor) {
+                    reveal(&row);
+                }
+            }
+            // Else its row on its module page, or, if that page doesn't
+            // list it (an unchanged item), the call view, which shows it
+            // with its callers and callees rather than as a lone card.
+            None => show_on_module_page_or(app, &id, calls::focus),
+        },
     }
+}
+
+/// The page whose rows the search jumps to: the overview or a module page.
+fn search_page(app: &App) -> Option<Element> {
+    matches!(app.s.view, View::Overview | View::Module)
+        .then(|| dom::by_id(&format!("view-{}", app.s.view.name())))
+        .flatten()
 }

@@ -103,6 +103,17 @@ fn files_html(d: &Data) -> String {
     )
 }
 
+/// What ends the sidebar: on the canvas, how to zoom and move around it,
+/// then any warnings of the analysis.
+fn foot_html(app: &App) -> String {
+    let nav = if app.s.view == crate::View::Canvas {
+        crate::canvas::hints_html(app.s.side_nav)
+    } else {
+        String::new()
+    };
+    nav + &warnings_html(&app.d)
+}
+
 fn warnings_html(d: &Data) -> String {
     d.out
         .warnings
@@ -124,13 +135,13 @@ pub fn render_sidebar(app: &App) {
     if crate::outline::shown(app) {
         dom::set_html(
             "sidebar",
-            &format!("{}{}", crate::outline::html(app), warnings_html(d)),
+            &format!("{}{}", crate::outline::html(app), foot_html(app)),
         );
         return;
     }
     let files = files_html(d);
     if !modules_shown(app) {
-        dom::set_html("sidebar", &format!("{files}{}", warnings_html(d)));
+        dom::set_html("sidebar", &format!("{files}{}", foot_html(app)));
         return;
     }
     fn submodules<'a>(d: &'a Data, m: &str) -> Vec<&'a Item> {
@@ -232,7 +243,7 @@ pub fn render_sidebar(app: &App) {
         .iter()
         .map(|r| tree(app, r, &mut hidden))
         .collect();
-    let warnings = warnings_html(d);
+    let foot = foot_html(app);
     let note = if d.rust_changed() {
         ""
     } else {
@@ -262,7 +273,7 @@ pub fn render_sidebar(app: &App) {
               <div class="legend-bars"><span class="lb m-add">added</span><span class="lb m-chg">changed</span><span class="lb m-del">removed</span></div>
               <div>{}</div>
               <div>Calls resolved with: {}</div>
-            </details>{warnings}"#,
+            </details>{foot}"#,
             if app.s.view == crate::View::Overview {
                 crate::outline::overview_html(app)
             } else {
@@ -343,7 +354,7 @@ fn item_row_in(
     format!(
         r#"<div class="irow {} {} {} {}" data-id="{}">{lead}
         <div class="ihead"><span class="kind">{}</span>{} {} {} {}{}</div>
-        <div class="iacts">{}{}<a class="btn" data-open="{}"{} title="Open on the canvas">Open ▸</a></div>
+        <div class="iacts">{}{}{}</div>
         {body}</div>"#,
         it.status.css(),
         if context { "context" } else { "" },
@@ -362,8 +373,22 @@ fn item_row_in(
         d.api_badge(it),
         crate::review::control_html(&it.info.id),
         crate::post::item_links(d, it),
-        esc(&it.info.id),
-        crate::nav::item_href(&it.info.id),
+        open_btn(&it.info.id),
+    )
+}
+
+/// The button that opens an item on the canvas, or in the call view on a
+/// phone (see [`crate::open_item`]), named after where it goes.
+fn open_btn(id: &str) -> String {
+    let (label, title) = if crate::narrow() {
+        ("Calls ▸", "Show in the call view")
+    } else {
+        ("Canvas ▸", "Open on the canvas")
+    };
+    format!(
+        r#"<a class="btn" data-open="{}"{} title="{title}">{label}</a>"#,
+        esc(id),
+        crate::nav::item_href(id),
     )
 }
 
@@ -560,7 +585,7 @@ pub fn row_source(d: &Data, it: &Item) -> Option<crate::code::Seg> {
 pub fn impl_line(d: &Data, m: &Item, badge: bool) -> String {
     let header = impl_header_html(d, m);
     format!(
-        r#"<div class="impl-line {}" data-id="{}"><code>{header}</code> {}{}<span class="grow"></span>{}<a class="btn" data-open="{}"{} title="Open on the canvas">Open ▸</a></div>"#,
+        r#"<div class="impl-line {}" data-id="{}"><code>{header}</code> {}{}<span class="grow"></span>{}{}</div>"#,
         m.status.css(),
         esc(&m.info.id),
         if badge || !matches!(m.status, Status::Added | Status::Removed) {
@@ -570,8 +595,7 @@ pub fn impl_line(d: &Data, m: &Item, badge: bool) -> String {
         },
         crate::unsafety::tag(m),
         crate::review::control_html(&m.info.id),
-        esc(&m.info.id),
-        crate::nav::item_href(&m.info.id),
+        open_btn(&m.info.id),
     )
 }
 
@@ -639,6 +663,7 @@ pub fn render_overview(app: &App) {
         {}
         {}
         {}
+        {}
         {}"#,
         d.heading_html(),
         match d.compared_html() {
@@ -646,6 +671,9 @@ pub fn render_overview(app: &App) {
             c => format!(r#"<div class="sub pr-meta">{c}</div>"#),
         },
         crate::commit_filter::banner_html(d),
+        // A new version can trigger a release: right below the PR's
+        // details, before anything else.
+        crate::release::overview_html(d),
         description_html(d),
         crate::threads::overview_html(d),
         crate::files::manifests_html(d),
