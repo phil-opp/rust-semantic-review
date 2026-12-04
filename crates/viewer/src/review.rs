@@ -2026,6 +2026,55 @@ pub fn group_html<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
     }
 }
 
+/// The review state of a call graph, or of a crate's box of them, like
+/// [`group_html`] but with its tests and test helpers counted apart:
+/// "4 + 3 tests not reviewed". The first number then matches the graph's
+/// count in the sidebar, which leaves the tests out. The ids go on the
+/// element, for [`update_groups`].
+pub fn split_group_html(code: &[&str], tests: &[&str]) -> String {
+    let ids = |ids: &[&str]| esc(&serde_json::to_string(ids).unwrap_or_default());
+    format!(
+        r#"<span class="rv-group" data-rv-code="{}" data-rv-tests="{}">{}</span>"#,
+        ids(code),
+        ids(tests),
+        split_state_html(code, tests)
+    )
+}
+
+/// The content of [`split_group_html`].
+fn split_state_html(code: &[&str], tests: &[&str]) -> String {
+    let tests_n = |n: usize| match n {
+        1 => "1 test".to_string(),
+        n => format!("{n} tests"),
+    };
+    let (text, title) = match (
+        open_count(code.iter().copied()),
+        open_count(tests.iter().copied()),
+    ) {
+        (0, 0) => return group_html([]),
+        (c, 0) => (
+            c.to_string(),
+            format!("{c} of {} not reviewed yet", code.len()),
+        ),
+        (0, t) => (
+            tests_n(t),
+            format!(
+                "{t} of {} tests and test helpers not reviewed yet",
+                tests.len()
+            ),
+        ),
+        (c, t) => (
+            format!("{c} + {}", tests_n(t)),
+            format!(
+                "{c} of {} items and {t} of {} tests and test helpers not reviewed yet",
+                code.len(),
+                tests.len()
+            ),
+        ),
+    };
+    format!(r#"<span class="rv-left" title="{title}">{text} not reviewed</span>"#)
+}
+
 /// Updates the item names and group states of the lists of changes.
 fn update_groups() {
     for el in dom::query_all(".rv-it") {
@@ -2033,6 +2082,16 @@ fn update_groups() {
         dom::toggle_class(&el, "done", done);
     }
     for el in dom::query_all(".rv-group") {
+        // A call graph's state, with its tests apart.
+        let ids = |key| -> Option<Vec<String>> { serde_json::from_str(&dom::data(&el, key)?).ok() };
+        if let (Some(code), Some(tests)) = (ids("rv-code"), ids("rv-tests")) {
+            let (code, tests): (Vec<&str>, Vec<&str>) = (
+                code.iter().map(String::as_str).collect(),
+                tests.iter().map(String::as_str).collect(),
+            );
+            el.set_inner_html(&split_state_html(&code, &tests));
+            continue;
+        }
         // A row, or a crate's box of call graphs on the overview.
         let Some(row) = dom::closest(&el, ".irow, .cg-pkg") else {
             continue;
@@ -2218,6 +2277,36 @@ mod tests {
             new: Some(r(to)),
         }];
         it
+    }
+
+    #[test]
+    fn a_graph_counts_its_tests_apart() {
+        REVIEW.with(|r| {
+            let mut r = r.borrow_mut();
+            for id in ["f", "g", "T", "t1", "t2", "helper"] {
+                r.prints.insert(id.into(), 1);
+            }
+            r.marks.insert("g".into(), 1);
+            r.marks.insert("t2".into(), 1);
+        });
+        let state = |code: &[&str], tests: &[&str]| split_state_html(code, tests);
+        let code = ["f", "g", "T"];
+        assert!(
+            state(&code, &["t1", "t2", "helper"]).contains(">2 + 2 tests not reviewed<"),
+            "{}",
+            state(&code, &["t1", "t2", "helper"])
+        );
+        assert!(state(&code, &["t2"]).contains(">2 not reviewed<"));
+        assert!(state(&["g"], &["t1"]).contains(">1 test not reviewed<"));
+        assert!(state(&["g"], &["t2"]).contains("✓ reviewed"));
+        // The ids survive the round trip through the element.
+        let html = split_group_html(&["c::<impl Write for Vec<u8>>"], &[]);
+        assert!(
+            html.contains(
+                r#"data-rv-code="[&quot;c::&lt;impl Write for Vec&lt;u8&gt;&gt;&quot;]""#
+            ),
+            "{html}"
+        );
     }
 
     #[test]

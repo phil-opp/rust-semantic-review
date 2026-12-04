@@ -1318,7 +1318,9 @@ pub fn graph_html(
             &format!(r#"<ul class="cg-tree">{shown}</ul>{folded}"#),
         )
     };
-    let ids = graph_ids(d, g);
+    let (code, tests) = graph_ids(d, g);
+    let state = crate::review::split_group_html(&code, &tests);
+    let ids: Vec<&str> = code.iter().chain(&tests).copied().collect();
     // "Graph 2 of 5", so that a graph's summary and its card of diffs
     // can be matched up. The card's heading says it already.
     let number = if in_section {
@@ -1337,15 +1339,14 @@ pub fn graph_html(
         // Under the section's heading, which names the graph: only its
         // structure, since its types and tests follow as cards.
         return format!(
-            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}<span class="rv-group">{}</span></div><div class="cg-facts">{public_api}{calls}{reached}</div></div>"#,
-            crate::review::group_html(ids),
+            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}{state}</div><div class="cg-facts">{public_api}{calls}{reached}</div></div>"#,
         );
     }
     let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
     format!(
         r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
-        <div class="cg-sub">{count}<span class="rv-group">{}</span></div>
+        <div class="cg-sub">{count}{state}</div>
         <div class="cg-facts">{public_api}{calls}{}{}{reached}</div></div>"#,
         crate::nav::href(&crate::nav::Route::Canvas(Some(
             crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
@@ -1360,7 +1361,6 @@ pub fn graph_html(
         } else {
             "Canvas ▸"
         },
-        crate::review::group_html(ids),
         fact(
             "Types and constants",
             &bullets(
@@ -1382,21 +1382,23 @@ pub fn graph_html(
 }
 
 /// The units that a graph's summary lists, whose review state it shows:
-/// its functions, the types and constants only it uses, and its changed
-/// tests and test helpers.
-fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
-    g.rows
+/// its functions and the types and constants only it uses, and apart from
+/// those, its changed tests and test helpers.
+fn graph_ids<'a>(d: &Data, g: &'a Graph) -> (Vec<&'a str>, Vec<&'a str>) {
+    let code = g
+        .rows
         .iter()
         .map(|r| r.id.as_str())
         .chain(g.own_types().map(String::as_str))
-        .chain(
-            g.tests
-                .iter()
-                .chain(&g.helpers)
-                .filter(|t| d.item(t).is_some_and(changed))
-                .map(String::as_str),
-        )
-        .collect()
+        .collect();
+    let tests = g
+        .tests
+        .iter()
+        .chain(&g.helpers)
+        .filter(|t| d.item(t).is_some_and(changed))
+        .map(String::as_str)
+        .collect();
+    (code, tests)
 }
 
 thread_local! {
@@ -1487,16 +1489,27 @@ fn package_html(
     body: &str,
 ) -> String {
     let n = range.len();
-    let ids: Vec<&str> = gs.graphs[range]
-        .iter()
-        .flat_map(|g| graph_ids(d, g))
-        .collect();
+    let (mut code, mut tests): (Vec<&str>, Vec<&str>) =
+        gs.graphs[range]
+            .iter()
+            .fold(Default::default(), |(mut code, mut tests), g| {
+                let (c, t) = graph_ids(d, g);
+                code.extend(c);
+                tests.extend(t);
+                (code, tests)
+            });
+    // A test can reach several of the graphs.
+    for ids in [&mut code, &mut tests] {
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    let ids: Vec<&str> = code.iter().chain(&tests).copied().collect();
     let (class, button) = fold_html(&format!("p:{}", package_of(d, k)), &ids, "crate's graphs");
     format!(
-        r#"<section class="cg-pkg{class}"><div class="cg-pkg-h">{button}<span class="cg-pkg-title">{}</span><span class="cg-pkg-sub"><span class="dim">{n} graph{}</span><span class="rv-group">{}</span></span></div>{body}</section>"#,
+        r#"<section class="cg-pkg{class}"><div class="cg-pkg-h">{button}<span class="cg-pkg-title">{}</span><span class="cg-pkg-sub"><span class="dim">{n} graph{}</span>{}</span></div>{body}</section>"#,
         box_title_html(d, gs, k),
         if n == 1 { "" } else { "s" },
-        crate::review::group_html(ids.iter().copied()),
+        crate::review::split_group_html(&code, &tests),
     )
 }
 
