@@ -510,21 +510,30 @@ fn since_checkout(
             .output()
             .context("failed to run git")?;
         match out.status.code() {
-            Some(0) => String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_string(),
             // Conflicts: each conflicted file is taken from the PR's merge
             // that resolved it. The merge's other edits still show, also
-            // when the PR has no commit of its own since `prev`.
-            Some(1) => {
+            // when the PR has no commit of its own since `prev`. A Cargo
+            // file that merged without conflict but is no longer valid TOML
+            // counts as conflicted, since Cargo could not load the tree.
+            Some(code @ (0 | 1)) => {
                 // The tree, then the conflicted files.
                 let text = String::from_utf8_lossy(&out.stdout);
                 let mut lines = text.lines();
                 let tree = lines.next().unwrap_or_default();
-                let conflicted: BTreeSet<&str> = lines.take_while(|l| !l.is_empty()).collect();
-                resolve_as_merged(git_dir, tree, &conflicted, &prev, head, branch)?
+                let mut conflicted: BTreeSet<String> = if code == 1 {
+                    lines
+                        .take_while(|l| !l.is_empty())
+                        .map(String::from)
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                };
+                conflicted.extend(broken_manifests(git_dir, tree, &prev, base)?);
+                if conflicted.is_empty() {
+                    tree.to_string()
+                } else {
+                    resolve_as_merged(git_dir, tree, &conflicted, &prev, head, branch)?
+                }
             }
             _ => bail!(
                 "`git merge-tree` failed: {}",
@@ -581,6 +590,31 @@ fn since_checkout(
     Ok(Some((prev, label, tree)))
 }
 
+/// The Cargo files of `tree`, the earlier commit `prev` with the base
+/// branch's changes up to `base` replayed on it, that `git merge-tree`
+/// merged from both sides and that are no longer valid TOML. Two tables
+/// added at different places, such as a `[lints]` table on each side,
+/// merge without a conflict into a duplicate key.
+fn broken_manifests(git_dir: &Path, tree: &str, prev: &str, base: &str) -> Result<Vec<String>> {
+    let changed = |from: &str| -> Result<BTreeSet<String>> {
+        let names = git_output(git_dir, &["diff", "--name-only", from, tree])?;
+        Ok(names.lines().map(String::from).collect())
+    };
+    let (from_prev, from_base) = (changed(prev)?, changed(base)?);
+    let mut broken = Vec::new();
+    for path in from_prev.intersection(&from_base) {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if !matches!(name, "Cargo.toml" | "Cargo.lock") {
+            continue;
+        }
+        let text = git_output(git_dir, &["cat-file", "-p", &format!("{tree}:{path}")])?;
+        if toml::from_str::<toml::Table>(&text).is_err() {
+            broken.push(path.clone());
+        }
+    }
+    Ok(broken)
+}
+
 /// Settles the conflicts of `tree`, the earlier commit `prev` with the
 /// base branch's changes replayed on it, as the PR did: each conflicted
 /// file is taken from the PR's last merge since `prev`. That version holds
@@ -590,7 +624,7 @@ fn since_checkout(
 fn resolve_as_merged(
     git_dir: &Path,
     tree: &str,
-    conflicted: &BTreeSet<&str>,
+    conflicted: &BTreeSet<String>,
     prev: &str,
     head: &str,
     branch: &str,
@@ -1594,6 +1628,74 @@ mod tests {
         let err =
             since_checkout(r, &dirs.path().join("x"), &before, "main", &base, &head).unwrap_err();
         assert!(err.to_string().contains("conflict"), "{err}");
+    }
+
+    /// Both sides add a `[lints]` table to a manifest at different places.
+    /// `git merge-tree` merges that without a conflict into a duplicate
+    /// table, so the manifest is taken from the PR's merge, which fixed it.
+    #[test]
+    fn a_manifest_that_merges_into_invalid_toml_is_taken_from_the_merge() {
+        let repo = tempfile::tempdir().unwrap();
+        let dirs = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            git_output(
+                r,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+        };
+        let write = |name: &str, text: &str| std::fs::write(r.join(name), text).unwrap();
+        let commit = |msg: &str| {
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", msg]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let manifest = |top: &str, bottom: &str| {
+            format!(
+                "[package]\nname = \"a\"\n{top}\n[dependencies]\nb = \"1\"\nc = \"1\"\nd = \"1\"\ne = \"1\"\n{bottom}"
+            )
+        };
+        git(&["init", "-q", "-b", "main"]);
+        write("Cargo.toml", &manifest("", ""));
+        commit("base");
+        git(&["checkout", "-q", "-b", "pr"]);
+        write(
+            "Cargo.toml",
+            &manifest("", "\n[lints]\nrust.unsafe_code = \"deny\"\n"),
+        );
+        let before = commit("pr 1");
+        git(&["checkout", "-q", "main"]);
+        write(
+            "Cargo.toml",
+            &manifest("\n[lints]\nrust.missing_docs = \"warn\"\n", ""),
+        );
+        commit("main 1");
+        git(&["checkout", "-q", "pr"]);
+        git(&["merge", "-q", "--no-edit", "main"]);
+        // The merge leaves two `[lints]` tables; the PR fixes that in it.
+        let merged = std::fs::read_to_string(r.join("Cargo.toml")).unwrap();
+        assert!(toml::from_str::<toml::Table>(&merged).is_err());
+        write(
+            "Cargo.toml",
+            &manifest(
+                "\n[lints]\nrust.missing_docs = \"warn\"\nrust.unsafe_code = \"deny\"\n",
+                "",
+            ),
+        );
+        git(&["add", "."]);
+        git(&["commit", "-q", "--amend", "--no-edit"]);
+        write("f.txt", "f\n");
+        commit("pr 2");
+        let head = git(&["rev-parse", "HEAD"]);
+        let base = git(&["merge-base", "main", &head]);
+        let dir = dirs.path().join("since");
+        since_checkout(r, &dir, &before, "main", &base, &head)
+            .unwrap()
+            .unwrap();
+        let files = crate::files::changed_files(&dir, &r.join("."), &[".git"]);
+        let paths: Vec<String> = files.into_iter().map(|f| f.path).collect();
+        assert_eq!(paths, ["f.txt"]);
     }
 
     #[test]
