@@ -10,23 +10,28 @@ use pulldown_cmark::{BrokenLink, CodeBlockKind, CowStr, Event, Options, Parser, 
 use std::collections::BTreeMap;
 
 /// Renders doc comment markdown. Intra-doc links become cross links; raw
-/// HTML from the docs is shown as text, never interpreted.
-pub fn docs_html(d: &Data, md: &str, refs: &BTreeMap<String, Ref>) -> String {
-    render_markdown(d, md, refs, true)
+/// HTML from the docs is shown as text, never interpreted. Code blocks say
+/// whether `cargo test` runs them; `runs_doctests`: whether it runs any of
+/// this crate's (only a library's).
+pub fn docs_html(d: &Data, md: &str, refs: &BTreeMap<String, Ref>, runs_doctests: bool) -> String {
+    render_markdown(d, md, refs, Some(runs_doctests))
 }
 
 /// Renders a Markdown file (not a doc comment): code blocks without a
 /// language are plain text, and no lines of them are hidden.
 pub fn markdown_file_html(d: &Data, md: &str) -> String {
-    render_markdown(d, md, &BTreeMap::new(), false)
+    render_markdown(d, md, &BTreeMap::new(), None)
 }
 
+/// `doctests`: for a doc comment, whether its crate's doctests run (see
+/// [`docs_html`]); `None` for a Markdown file.
 pub(super) fn render_markdown(
     d: &Data,
     md: &str,
     refs: &BTreeMap<String, Ref>,
-    doc_comment: bool,
+    doctests: Option<bool>,
 ) -> String {
+    let doc_comment = doctests.is_some();
     if md.trim().is_empty() {
         return String::new();
     }
@@ -39,28 +44,20 @@ pub(super) fn render_markdown(
     let mut events: Vec<Event> = Vec::new();
     // Closing tag for each open link, `None` for links shown as plain text.
     let mut link_stack: Vec<Option<&'static str>> = Vec::new();
-    let mut code: Option<(bool, String)> = None;
+    let mut code: Option<(DocTest, String)> = None;
     for event in parser {
-        if let Some((rust, buf)) = &mut code {
+        if let Some((test, buf)) = &mut code {
             match event {
                 Event::Text(t) => buf.push_str(&t),
                 Event::End(TagEnd::CodeBlock) => {
-                    let text: String = buf
-                        .lines()
-                        .filter(|l| {
-                            // rustdoc hides `# ` lines of Rust examples.
-                            !(doc_comment
-                                && *rust
-                                && (l.trim() == "#" || l.trim_start().starts_with("# ")))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let html = if *rust {
-                        code_html(d, &text, Links::None)
-                    } else {
-                        esc(&text)
+                    let html = match doctests {
+                        Some(runs) => doc_code_html(d, buf, *test, runs),
+                        None if *test != DocTest::NotRust => {
+                            format!("<pre>{}</pre>", code_html(d, buf.trim_end(), Links::None))
+                        }
+                        None => format!("<pre>{}</pre>", esc(buf.trim_end())),
                     };
-                    events.push(Event::Html(format!("<pre>{html}</pre>").into()));
+                    events.push(Event::Html(html.into()));
                     code = None;
                 }
                 _ => {}
@@ -69,19 +66,23 @@ pub(super) fn render_markdown(
         }
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
-                let rust = match kind {
-                    CodeBlockKind::Indented => doc_comment,
-                    CodeBlockKind::Fenced(lang) => {
-                        (doc_comment && lang.is_empty())
-                            || lang.split(',').any(|l| {
-                                matches!(
-                                    l.trim(),
-                                    "rust" | "no_run" | "ignore" | "should_panic" | "compile_fail"
-                                )
-                            })
+                let test = match kind {
+                    CodeBlockKind::Indented if doc_comment => DocTest::Run,
+                    CodeBlockKind::Fenced(lang) if doc_comment => doc_test(&lang),
+                    // In a Markdown file, only blocks marked as Rust are.
+                    CodeBlockKind::Fenced(lang)
+                        if lang.split(',').any(|l| {
+                            matches!(
+                                l.trim(),
+                                "rust" | "no_run" | "ignore" | "should_panic" | "compile_fail"
+                            )
+                        }) =>
+                    {
+                        DocTest::Run
                     }
+                    _ => DocTest::NotRust,
                 };
-                code = Some((rust, String::new()));
+                code = Some((test, String::new()));
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let target = dest_url
@@ -192,6 +193,181 @@ pub fn first_paragraph(md: &str) -> &str {
         offset += line.len();
     }
     &md[..end]
+}
+
+/// What `cargo test` does with a code block in a doc comment, from its
+/// fence's info string, as rustdoc reads it (`LangString::parse`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DocTest {
+    /// Compiled and run.
+    Run,
+    /// `no_run`: compiled, not run.
+    NoRun,
+    /// `should_panic`: run, and must panic.
+    ShouldPanic,
+    /// `compile_fail`: must fail to compile.
+    CompileFail,
+    /// `ignore` (or `ignore-<target>`, on those targets): not tested.
+    Ignore,
+    /// Another language (`text`, `toml`, …): not Rust, not tested.
+    NotRust,
+}
+
+pub(super) fn doc_test(info: &str) -> DocTest {
+    let (mut seen_rust, mut seen_other, mut custom) = (false, false, false);
+    let (mut no_run, mut should_panic, mut compile_fail, mut ignore) = (false, false, false, false);
+    for token in info.split([' ', ',', '\t']) {
+        // `{.class}` and `{key=value}` attributes don't say the language.
+        let token = token.trim_matches(['{', '}']);
+        if token.is_empty() || token.starts_with('.') || token.contains('=') {
+            continue;
+        }
+        match token {
+            "rust" => seen_rust = true,
+            "custom" => custom = true,
+            "should_panic" | "no_run" | "ignore" => {
+                match token {
+                    "should_panic" => should_panic = true,
+                    "no_run" => no_run = true,
+                    _ => ignore = true,
+                }
+                seen_rust = !seen_other;
+            }
+            _ if token.starts_with("ignore-") => {
+                ignore = true;
+                seen_rust = !seen_other;
+            }
+            "compile_fail" | "test_harness" | "standalone_crate" => {
+                compile_fail |= token == "compile_fail";
+                seen_rust |= !seen_other;
+            }
+            _ if token.starts_with("edition") => {}
+            _ => seen_other = true,
+        }
+    }
+    if custom || (seen_other && !seen_rust) {
+        DocTest::NotRust
+    } else if ignore {
+        DocTest::Ignore
+    } else if compile_fail {
+        DocTest::CompileFail
+    } else if no_run {
+        DocTest::NoRun
+    } else if should_panic {
+        DocTest::ShouldPanic
+    } else {
+        DocTest::Run
+    }
+}
+
+/// A code block of a doc comment, with a label that says whether
+/// `cargo test` runs it. Rust lines that rustdoc hides (`# line`) are
+/// shown, faded, since they are part of the test. `runs`: whether the
+/// crate's doctests run at all.
+fn doc_code_html(d: &Data, text: &str, test: DocTest, runs: bool) -> String {
+    let (class, label, title) = match test {
+        DocTest::NotRust => ("dt-no", "not tested", "Not Rust code, so not a doctest"),
+        _ if !runs => (
+            "dt-no",
+            "not tested",
+            "Not a library crate: cargo test runs the doctests of libraries only",
+        ),
+        DocTest::Run => ("dt-run", "doctest", "cargo test compiles and runs it"),
+        DocTest::ShouldPanic => (
+            "dt-run",
+            "doctest · should panic",
+            "cargo test runs it, and it passes if it panics",
+        ),
+        DocTest::NoRun => (
+            "dt-part",
+            "compiled, not run",
+            "no_run: cargo test only checks that it compiles",
+        ),
+        DocTest::CompileFail => (
+            "dt-part",
+            "compile fail",
+            "compile_fail: cargo test checks that it fails to compile",
+        ),
+        DocTest::Ignore => ("dt-no", "ignored", "ignore: cargo test skips it"),
+    };
+    let code = if test == DocTest::NotRust {
+        esc(text.trim_end())
+    } else {
+        // rustdoc hides `# text` and `#` lines, and shows `##` as `#`.
+        let mut hidden = Vec::new();
+        let lines: Vec<String> = text
+            .trim_end()
+            .lines()
+            .map(|l| {
+                let t = l.trim();
+                if t.starts_with("##") {
+                    hidden.push(false);
+                    l.replacen("##", "#", 1)
+                } else if let Some(rest) = t.strip_prefix("# ") {
+                    hidden.push(true);
+                    rest.to_string()
+                } else {
+                    hidden.push(t == "#");
+                    if t == "#" {
+                        String::new()
+                    } else {
+                        l.to_string()
+                    }
+                }
+            })
+            .collect();
+        let html = code_html(d, &lines.join("\n"), Links::None);
+        html_lines(&html)
+            .into_iter()
+            .zip(hidden)
+            .map(|(line, hidden)| {
+                if hidden {
+                    format!(
+                        r#"<span class="dhid" title="Hidden in the rendered docs, but part of the test">{line}</span>"#
+                    )
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        r#"<div class="dcode"><span class="dtest {class}" title="{title}">{label}</span><pre>{code}</pre></div>"#
+    )
+}
+
+/// Splits highlighted code into its lines, closing the spans that are open
+/// at the end of a line and opening them again on the next.
+fn html_lines(html: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut open: Vec<&str> = Vec::new();
+    let mut cur = String::new();
+    let mut rest = html;
+    while !rest.is_empty() {
+        if rest.starts_with("</") {
+            let end = rest.find('>').map_or(rest.len(), |i| i + 1);
+            open.pop();
+            cur.push_str(&rest[..end]);
+            rest = &rest[end..];
+        } else if rest.starts_with('<') {
+            let end = rest.find('>').map_or(rest.len(), |i| i + 1);
+            open.push(&rest[..end]);
+            cur.push_str(&rest[..end]);
+            rest = &rest[end..];
+        } else if let Some(r) = rest.strip_prefix('\n') {
+            cur.push_str(&"</span>".repeat(open.len()));
+            lines.push(std::mem::take(&mut cur));
+            cur.extend(open.iter().copied());
+            rest = r;
+        } else {
+            let end = rest.find(['<', '\n']).unwrap_or(rest.len());
+            cur.push_str(&rest[..end]);
+            rest = &rest[end..];
+        }
+    }
+    lines.push(cur);
+    lines
 }
 
 /// Docs with more lines than this (or longer than [`LONG_DOCS_CHARS`])

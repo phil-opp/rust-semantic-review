@@ -55,13 +55,20 @@ pub fn marked_html(segs: impl IntoIterator<Item = Seg>) -> String {
 /// block counts as one): added, changed and removed ones get a marker,
 /// removed ones are struck out, and a changed paragraph shows either its
 /// changed words or, if that isn't safe, its previous text on demand.
-pub fn docs_diff_segs(d: &Data, old: &str, new: &str, refs: &BTreeMap<String, Ref>) -> Vec<Seg> {
-    diff_segs(d, old, new, refs, true)
+/// `runs_doctests`: as for [`docs_html`].
+pub fn docs_diff_segs(
+    d: &Data,
+    old: &str,
+    new: &str,
+    refs: &BTreeMap<String, Ref>,
+    runs_doctests: bool,
+) -> Vec<Seg> {
+    diff_segs(d, old, new, refs, Some(runs_doctests))
 }
 
 /// [`docs_diff_segs`] for a Markdown file.
 pub fn markdown_diff_segs(d: &Data, old: &str, new: &str) -> Vec<Seg> {
-    diff_segs(d, old, new, &BTreeMap::new(), false)
+    diff_segs(d, old, new, &BTreeMap::new(), None)
 }
 
 fn diff_segs(
@@ -69,7 +76,7 @@ fn diff_segs(
     old: &str,
     new: &str,
     refs: &BTreeMap<String, Ref>,
-    doc_comment: bool,
+    doctests: Option<bool>,
 ) -> Vec<Seg> {
     use similar::{Algorithm, DiffOp, capture_diff_slices};
     let (a, a_defs) = doc_blocks(old);
@@ -92,7 +99,7 @@ fn diff_segs(
             let class = if bar == "m-add" { "docs added" } else { "docs" };
             format!(
                 r#"<div class="{class}"><div class="dblk">{}</div></div>"#,
-                render_markdown(d, &format!("{text}\n{defs}"), refs, doc_comment)
+                render_markdown(d, &format!("{text}\n{defs}"), refs, doctests)
             )
         };
         Seg::new(bar, html)
@@ -156,7 +163,7 @@ fn diff_segs(
 /// [`docs_diff_segs`], rendered on their own.
 #[cfg(test)]
 pub fn docs_diff_html(d: &Data, old: &str, new: &str, refs: &BTreeMap<String, Ref>) -> String {
-    marked_html(docs_diff_segs(d, old, new, refs))
+    marked_html(docs_diff_segs(d, old, new, refs, true))
 }
 
 /// Splits rendered HTML into tags, character references, words, runs of
@@ -424,6 +431,7 @@ pub fn docs_compare_html(d: &Data, it: &model::Item) -> String {
     use similar::{Algorithm, DiffOp, capture_diff_slices};
     let old = it.old_docs.as_deref().unwrap_or("");
     let new = &it.info.docs;
+    let runs = d.runs_doctests(&it.info.id);
     let (a, a_defs) = doc_blocks(old);
     let (b, b_defs) = doc_blocks(new);
     let no_refs = BTreeMap::new();
@@ -434,7 +442,7 @@ pub fn docs_compare_html(d: &Data, it: &model::Item) -> String {
                     bar,
                     format!(
                         r#"<div class="dblk">{}</div>"#,
-                        docs_html(d, &format!("{t}\n{defs}"), refs)
+                        docs_html(d, &format!("{t}\n{defs}"), refs, runs)
                     ),
                 )
             }))

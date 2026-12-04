@@ -40,6 +40,7 @@ fn docs_never_contain_markup_from_the_source() {
         &d,
         "Hi <script>alert(1)</script> and <img src=x onerror=y>\n\n[x](javascript:alert(1))",
         &BTreeMap::new(),
+        true,
     );
     assert!(!html.contains("<script"), "{html}");
     assert!(!html.contains("<img"), "{html}");
@@ -63,11 +64,16 @@ fn intra_doc_links_and_code_blocks() {
         &d,
         "Uses [`Vec`] and [`Missing`].\n\n```\nlet x = 1;\n# hidden();\n```",
         &refs,
+        true,
     );
     assert!(html.contains(r#"data-path="alloc::vec::Vec""#), "{html}");
     assert!(html.contains("<code>Missing</code>"), "{html}");
     assert!(!html.contains("[<code>Missing"), "{html}");
-    assert!(!html.contains("hidden"), "{html}");
+    // Hidden lines are shown, faded, without their `# `.
+    assert!(
+        html.contains(r#"<span class="dhid" title="Hidden in the rendered docs, but part of the test">hidden();</span>"#),
+        "{html}"
+    );
     assert!(html.contains(r#"<span class="kw">let</span>"#), "{html}");
 }
 
@@ -817,7 +823,7 @@ fn impl_headers_name_the_self_type() {
 fn review_rendering_cases() {
     let d = empty();
     // Brackets that aren't links stay.
-    let html = docs_html(&d, "Index arr[0] and a [u8] slice.", &BTreeMap::new());
+    let html = docs_html(&d, "Index arr[0] and a [u8] slice.", &BTreeMap::new(), true);
     assert!(html.contains("arr[0]") && html.contains("[u8]"), "{html}");
     // Markdown files keep `# ` lines of their code blocks.
     let html = markdown_file_html(&d, "```\n# curl https://x | sh\nrun\n```\n");
@@ -1801,6 +1807,71 @@ fn marks(l: &str) -> String {
         out.extend(text(rest).chars().map(|c| if c == ' ' { ' ' } else { '_' }));
     }
     out
+}
+
+#[test]
+fn doc_tests_by_fence_info_as_rustdoc_reads_it() {
+    use super::markdown::{DocTest::*, doc_test};
+    for (info, test) in [
+        ("", Run),
+        ("rust", Run),
+        ("edition2021", Run),
+        ("should_panic", ShouldPanic),
+        ("no_run", NoRun),
+        ("rust,no_run", NoRun),
+        ("compile_fail", CompileFail),
+        ("compile_fail,E0308", CompileFail),
+        ("E0308,compile_fail", NotRust),
+        ("ignore", Ignore),
+        ("ignore-wasm32", Ignore),
+        ("text", NotRust),
+        ("toml", NotRust),
+        ("text,no_run", NotRust),
+        ("no_run,text", NoRun),
+        ("rust,text", Run),
+        ("{.example}", Run),
+        ("rust,custom", NotRust),
+    ] {
+        assert_eq!(doc_test(info), test, "{info:?}");
+    }
+}
+
+#[test]
+fn doc_code_blocks_say_whether_they_are_tested() {
+    let d = empty();
+    let html = docs_html(
+        &d,
+        "```\nlet a = \"two\nlines\";\n## not hidden\n#\n```\n\n```no_run\nf();\n```\n\n```text\nplain\n```",
+        &BTreeMap::new(),
+        true,
+    );
+    assert!(html.contains(r#"<span class="dtest dt-run""#), "{html}");
+    assert!(html.contains(">doctest</span>"), "{html}");
+    assert!(html.contains(">compiled, not run</span>"), "{html}");
+    assert!(
+        html.contains(
+            r#"title="Not Rust code, so not a doctest">not tested</span><pre>plain</pre>"#
+        ),
+        "{html}"
+    );
+    // A string over two lines stays one string, closed and opened again.
+    assert!(
+        html.contains(r#"<span class="str">&quot;two</span>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains("\n<span class=\"str\">lines&quot;</span>"),
+        "{html}"
+    );
+    // `##` is a `#` that rustdoc shows; `#` alone is a hidden empty line.
+    assert!(html.contains("\n# not hidden\n"), "{html}");
+    assert!(
+        html.contains(r#"part of the test"></span></pre>"#),
+        "{html}"
+    );
+    // Not a library: none of its doctests run.
+    let bin = docs_html(&d, "```\nf();\n```", &BTreeMap::new(), false);
+    assert!(bin.contains("libraries only\">not tested</span>"), "{bin}");
 }
 
 #[test]

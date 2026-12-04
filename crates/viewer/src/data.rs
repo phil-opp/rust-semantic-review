@@ -716,6 +716,12 @@ impl Data {
         Some((format!("{self_name}::{}", it.info.name), trait_text))
     }
 
+    /// Whether `cargo test` runs the doctests of item `id`'s crate: only
+    /// a library's. Items outside the analyzed crates count as such.
+    pub fn runs_doctests(&self, id: &str) -> bool {
+        self.external(id).is_some() || self.target(crate::graphs::crate_of(id)).kind == "lib"
+    }
+
     /// The Cargo target that crate `k` is built from. For a page without
     /// that information (an older analysis), what the crate's id says:
     /// `bin:tool` is binary `tool`, in a package of that name.
@@ -1156,7 +1162,13 @@ impl Data {
         let docs = &it.info.docs;
         if it.status == Status::Changed && it.changes.docs {
             let old = it.old_docs.as_deref().unwrap_or("");
-            let mut segs = docs_diff_segs(self, old, docs, &it.info.doc_refs);
+            let mut segs = docs_diff_segs(
+                self,
+                old,
+                docs,
+                &it.info.doc_refs,
+                self.runs_doctests(&it.info.id),
+            );
             segs.push(Seg::new(
                 "",
                 format!(
@@ -1178,7 +1190,12 @@ impl Data {
             let blocks: String = doc_sections(docs)
                 .into_iter()
                 .map(|(safety, md)| {
-                    let html = crate::code::docs_html(self, &md, &it.info.doc_refs);
+                    let html = crate::code::docs_html(
+                        self,
+                        &md,
+                        &it.info.doc_refs,
+                        self.runs_doctests(&it.info.id),
+                    );
                     if safety {
                         format!(r#"<div class="dblk safety">{html}</div>"#)
                     } else if !full && is_long_docs(&md) {
