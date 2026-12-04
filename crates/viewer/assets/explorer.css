@@ -340,7 +340,7 @@ a.ref:hover { text-decoration: underline; }
 /* Docs */
 .docs { font-size: 14.5px; }
 .docs p { margin: 6px 0; }
-.docs h1, .docs h2, .docs h3, .docs h4, .docs h5, .docs h6 { font-size: 15px; font-weight: 600; margin: 10px 0 4px; border: none; padding: 0; }
+.docs h1, .docs h2, .docs h3, .docs h4, .docs h5, .docs h6, .page .docs h1 { font-size: 15px; font-weight: 600; margin: 10px 0 4px; border: none; padding: 0; }
 .docs table { border-collapse: collapse; font-size: 13px; }
 .docs td, .docs th { border: 1px solid var(--border); padding: 2px 6px; }
 .docs pre { background: var(--bg-code); padding: 6px 8px; border-radius: 6px; overflow-x: auto; }
@@ -354,7 +354,19 @@ a.ref:hover { text-decoration: underline; }
    are at least as wide as the prose, and wider where their lines need it. */
 .docs :is(p, li, dt, dd, blockquote, h1, h2, h3, h4, h5, h6), .md-h { max-width: 48rem; }
 .docs pre { width: fit-content; min-width: min(48rem, 100%); max-width: 100%; }
-.docs-old { margin-top: 4px; font-size: 13px; color: var(--muted); }
+/* Long docs in a listing: their start, fading out (to whatever is behind
+   them, in either theme), until the toggle below them is opened. */
+.docs .dblk.folded { max-height: 12em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 40%, transparent); }
+.docs .dblk.folded:has(+ .dunfold[open]) { max-height: none; mask-image: none; }
+.docs .dunfold { margin: 0 0 6px; }
+.docs .dunfold summary { cursor: pointer; color: var(--link); font-size: 12.5px; list-style: none; }
+.docs .dunfold summary::-webkit-details-marker { display: none; }
+.docs .dunfold summary::before { content: "Show all documentation ▾"; }
+.docs .dunfold[open] summary::before { content: "Show less ▴"; }
+/* A `# Safety` section: never folded, and marked with the stripe of
+   unsafe code. */
+.docs .dblk.safety { margin: 6px 0; padding-left: 12px; background: var(--hazard) left top / 4px 100% no-repeat; }
+.docs .dblk.safety > :first-child { margin-top: 0; }
 .docs-old summary { cursor: pointer; }
 
 /* Pages: overview and modules */

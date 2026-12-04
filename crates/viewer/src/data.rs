@@ -1149,10 +1149,10 @@ impl Data {
         )
     }
 
-    /// The item's docs, with changes marked. Listings show only the first
-    /// paragraph of unchanged docs (`full: false`).
+    /// The item's docs, with changes marked. Listings (`full: false`) fold
+    /// long unchanged docs, except for their `# Safety` sections.
     pub fn docs_segs(&self, it: &Item, full: bool) -> Vec<Seg> {
-        use crate::code::{docs_diff_segs, docs_html, first_paragraph};
+        use crate::code::{doc_sections, docs_diff_segs, is_long_docs};
         let docs = &it.info.docs;
         if it.status == Status::Changed && it.changes.docs {
             let old = it.old_docs.as_deref().unwrap_or("");
@@ -1168,22 +1168,29 @@ impl Data {
         }
         // Added and removed items are marked as a whole, not per part.
         let bar = "";
-        let md = if full {
-            docs.as_str()
-        } else {
-            first_paragraph(docs)
-        };
         // Unchanged docs of a changed item are faded, like its signature.
         let faded = if it.status == Status::Changed {
             " faded"
         } else {
             ""
         };
-        let html = if !md.trim().is_empty() {
-            format!(
-                r#"<div class="docs{faded}"><div class="dblk">{}</div></div>"#,
-                docs_html(self, md, &it.info.doc_refs)
-            )
+        let html = if !docs.trim().is_empty() {
+            let blocks: String = doc_sections(docs)
+                .into_iter()
+                .map(|(safety, md)| {
+                    let html = crate::code::docs_html(self, &md, &it.info.doc_refs);
+                    if safety {
+                        format!(r#"<div class="dblk safety">{html}</div>"#)
+                    } else if !full && is_long_docs(&md) {
+                        format!(
+                            r#"<div class="dblk folded">{html}</div><details class="dunfold"><summary></summary></details>"#
+                        )
+                    } else {
+                        format!(r#"<div class="dblk">{html}</div>"#)
+                    }
+                })
+                .collect();
+            format!(r#"<div class="docs{faded}">{blocks}</div>"#)
         } else if full {
             format!(r#"<div class="docs empty{faded}">No documentation.</div>"#)
         } else {
