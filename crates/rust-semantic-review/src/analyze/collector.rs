@@ -157,6 +157,47 @@ impl<'a> Collector<'a> {
             .resolve_with_imports(self.module, &self.imports, segs, self.self_ty, ns)
     }
 
+    /// The analyzed struct with named fields that the path of a struct
+    /// expression or pattern names (`Task`, `Self`).
+    fn struct_of(&self, path: &syn::Path) -> Option<String> {
+        let segs = path_segments(path);
+        if self.is_local(&segs) {
+            return None;
+        }
+        let id = self.resolve(&segs, Some(Ns::Type))?.id?;
+        self.an.struct_fields.contains_key(&id).then_some(id)
+    }
+
+    /// Links the named fields of struct `ty` in a struct expression or
+    /// pattern to the struct, at the position of each field's name.
+    fn field_refs<'m>(
+        &mut self,
+        ty: Option<String>,
+        members: impl Iterator<Item = &'m syn::Member>,
+    ) {
+        let Some(ty) = ty else {
+            return;
+        };
+        for member in members {
+            let syn::Member::Named(ident) = member else {
+                continue;
+            };
+            let name = ident.to_string();
+            let pos = ident.span().start();
+            if pos.line == 0 || !self.an.struct_fields[&ty].contains(&name) {
+                continue;
+            }
+            self.pos_refs.insert(
+                format!("{}:{}", pos.line, pos.column),
+                Ref {
+                    id: Some(ty.clone()),
+                    path: format!("{ty}::{name}"),
+                    member: Some(name),
+                },
+            );
+        }
+    }
+
     fn handle_path(&mut self, path: &mut syn::Path, ns: Option<Ns>) {
         let segs = path_segments(path);
         let Some(res) = self.resolve(&segs, ns) else {
@@ -384,6 +425,9 @@ impl VisitMut for Collector<'_> {
         if let Some(q) = &mut e.qself {
             self.visit_type_mut(&mut q.ty);
         } else {
+            // Resolved before visiting, which may shorten the path.
+            let ty = self.struct_of(&e.path);
+            self.field_refs(ty, e.fields.iter().map(|f| &f.member));
             visit_mut::visit_path_mut(self, &mut e.path);
             self.handle_path(&mut e.path, Some(Ns::Type));
         }
@@ -431,6 +475,15 @@ impl VisitMut for Collector<'_> {
         if let Some(site) = site {
             self.sites.push(site);
         }
+    }
+
+    /// A struct pattern (`Task { id, .. }`) names the fields of its struct.
+    fn visit_pat_struct_mut(&mut self, p: &mut syn::PatStruct) {
+        if p.qself.is_none() {
+            let ty = self.struct_of(&p.path);
+            self.field_refs(ty, p.fields.iter().map(|f| &f.member));
+        }
+        visit_mut::visit_pat_struct_mut(self, p);
     }
 
     /// A field of `self` (`self.tasks`) links to the struct it is in, if

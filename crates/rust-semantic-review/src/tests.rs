@@ -976,6 +976,7 @@ fn semantic_calls() {
         Trust::Untrusted,
         None,
         &mut Default::default(),
+        &Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -1083,6 +1084,7 @@ fn semantic_path_calls_link_where_the_path_starts() {
         Trust::Untrusted,
         None,
         &mut Default::default(),
+        &Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -1152,6 +1154,7 @@ fn semantic_calls_in_constant_values() {
         Trust::Untrusted,
         None,
         &mut Default::default(),
+        &Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -1192,6 +1195,7 @@ fn semantic_calls_through_a_body_import_in_macros() {
         Trust::Untrusted,
         None,
         &mut Default::default(),
+        &Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -2028,6 +2032,7 @@ fn analyze_semantic(dir: &Path) -> crate::analyze::Analysis {
         Trust::Untrusted,
         None,
         &mut Default::default(),
+        &Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -2077,6 +2082,7 @@ fn semantic_externals_of_other_workspace_crates() {
         Trust::Untrusted,
         None,
         &mut Default::default(),
+        &Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -2093,6 +2099,7 @@ fn semantic_externals_of_other_workspace_crates() {
         Trust::Untrusted,
         None,
         &mut Default::default(),
+        &Default::default(),
         &mut analysis,
     )
     .unwrap();
@@ -2732,6 +2739,7 @@ fn analyze_semantic_after(from: &Path, to: &Path) -> (crate::analyze::Analysis, 
             Trust::Untrusted,
             None,
             &mut cache,
+            &Default::default(),
             &mut analysis,
         )
         .unwrap();
@@ -2796,13 +2804,16 @@ fn fields_of_self_link_to_their_struct() {
         .map(|(at, r)| (at.as_str(), r.member.as_deref()))
         .collect();
     // `self.items` (twice) and `self.limit`, by the position of the field's
-    // name; not `other.limit`, whose type the syntax doesn't tell.
+    // name, and the fields of the struct expression; not `other.limit`,
+    // whose type the syntax doesn't tell.
     assert_eq!(
         fields,
         [
             ("4:16", Some("items")),
             ("4:35", Some("limit")),
-            ("4:48", Some("items"))
+            ("4:48", Some("items")),
+            ("5:28", Some("items")),
+            ("5:47", Some("limit")),
         ]
     );
     assert!(
@@ -2810,6 +2821,106 @@ fn fields_of_self_link_to_their_struct() {
             .filter(|r| r.member.is_some())
             .all(|r| r.id.as_deref() == Some("t::Queue"))
     );
+}
+
+/// Struct expressions and patterns through `Self` and through the type's
+/// path name its fields too, also in shorthand form.
+#[test]
+fn struct_expressions_and_patterns_name_fields() {
+    let dir = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Span { start: u32, end: u32 }\n\
+         impl Span {\n\
+         \x20   pub fn new(start: u32) -> Self { Self { start, end: start } }\n\
+         }\n\
+         pub fn len(s: &Span) -> u32 { let Span { start, end: e } = s; e - start }\n",
+    )]);
+    let out = analyze_dirs(dir.path(), dir.path());
+    let members = |id: &str| -> Vec<String> {
+        out.items[id]
+            .info
+            .source_refs
+            .values()
+            .filter(|r| r.id.as_deref() == Some("t::Span"))
+            .filter_map(|r| r.member.clone())
+            .collect()
+    };
+    assert_eq!(members("t::Span::new"), ["start", "end"]);
+    assert_eq!(members("t::len"), ["start", "end"]);
+}
+
+/// The fields whose accesses the semantic pass looks up: those the head
+/// adds or whose declaration changes, in structs of both trees.
+#[test]
+fn changed_fields_are_the_new_and_changed_ones() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "pub struct A { x: u32, y: u32 }\npub struct B { z: u32 }\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "pub struct A { x: u32, y: u64, w: bool }\npub struct B { z: u32 }\n\
+         pub struct C { v: u8 }\n",
+    )]);
+    let b = Analyzer::run(base.path(), &crate::source::find_crates(base.path()));
+    let h = Analyzer::run(head.path(), &crate::source::find_crates(head.path()));
+    let fields = crate::analyze::changed_fields(&b, &h);
+    let fields: Vec<(&str, Vec<&str>)> = fields
+        .iter()
+        .map(|(t, f)| (t.as_str(), f.iter().map(String::as_str).collect()))
+        .collect();
+    assert_eq!(fields, [("t::A", vec!["w", "y"])]);
+}
+
+/// rust-analyzer finds the accesses to a field wherever the type of the
+/// expression before the `.` comes from, including inside macro calls,
+/// and the items with them use the struct.
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_field_accesses() {
+    let dir = write_crate(&[(
+        "src/lib.rs",
+        "pub struct Queue { items: Vec<u32>, limit: usize }\n\
+         pub fn make() -> Queue { Queue { items: Vec::new(), limit: 4 } }\n\
+         pub fn full(q: &Queue) -> bool { q.items.len() >= q.limit }\n\
+         pub fn show() -> String { let q = make(); format!(\"{}\", q.limit) }\n\
+         pub fn other() -> usize { 0 }\n",
+    )]);
+    let mut analysis = Analyzer::run(dir.path(), &crate::source::find_crates(dir.path()));
+    let fields = [("t::Queue".to_string(), ["limit".to_string()].into())].into();
+    crate::semantic::refine(
+        dir.path(),
+        dir.path(),
+        &[dir.path().to_path_buf()],
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &fields,
+        &mut analysis,
+    )
+    .unwrap();
+    let accesses = |id: &str| -> Vec<String> {
+        analysis.items[id]
+            .info
+            .source_refs
+            .iter()
+            .filter(|(_, r)| r.member.as_deref() == Some("limit"))
+            .map(|(at, _)| at.clone())
+            .collect()
+    };
+    assert_eq!(accesses("t::make"), ["2:52"]);
+    assert_eq!(accesses("t::full"), ["3:52"]);
+    assert_eq!(accesses("t::show"), ["4:58"]);
+    assert!(accesses("t::other").is_empty());
+    // `full` and `show` don't name `Queue` in their bodies.
+    assert!(
+        analysis.items["t::show"]
+            .info
+            .uses
+            .iter()
+            .any(|u| u.to == "t::Queue")
+    );
+    assert_eq!(analysis.items["t::Queue"].info.searched_fields, ["limit"]);
 }
 
 #[test]

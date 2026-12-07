@@ -209,6 +209,13 @@ pub struct ItemInfo {
     /// where `test_only` is not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test: bool,
+    /// For a struct: the fields whose accesses rust-analyzer looked up
+    /// (those the PR adds or changes). The accesses are in the
+    /// `source_refs` of the items that have them, with the field as
+    /// `member`, so a field listed here that no item refers to is not
+    /// accessed anywhere in the analyzed crates' source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub searched_fields: Vec<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

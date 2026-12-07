@@ -30,6 +30,7 @@ mod unsafety;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -462,9 +463,15 @@ fn analyze_all(
         Some(&checkout.head_dir),
         staged_dir,
     ]);
+    // The fields whose accesses the head's semantic pass finds.
+    let fields = match (&trees[0], &trees[1]) {
+        (Some((_, b)), Some((_, h))) => analyze::changed_fields(b, h),
+        _ => Default::default(),
+    };
+    let none = Default::default();
     let mut tree = |i: usize| trees[i].take().expect("analyzed above");
-    let base = analyze_side(&checkout.base_dir, tree(0), checkout, how, "base");
-    let head = analyze_side(&checkout.head_dir, tree(1), checkout, how, "head");
+    let base = analyze_side(&checkout.base_dir, tree(0), checkout, how, &none, "base");
+    let head = analyze_side(&checkout.head_dir, tree(1), checkout, how, &fields, "head");
     if let (Some(path), Some(tree)) = (how.save_head, &checkout.head_tree) {
         let start = std::time::Instant::now();
         match reuse::save(path, &how.key(tree, &checkout.head_dir), &head) {
@@ -545,7 +552,14 @@ fn analyze_all(
                 }
             });
             Some(reused.unwrap_or_else(|| {
-                since_compare(analyze_side(&s.dir, syntax(&s.dir), checkout, how, "since"))
+                since_compare(analyze_side(
+                    &s.dir,
+                    syntax(&s.dir),
+                    checkout,
+                    how,
+                    &none,
+                    "since",
+                ))
             }))
         }
         _ => None,
@@ -554,7 +568,7 @@ fn analyze_all(
     // index.
     let since = since.or_else(|| {
         let st = checkout.staged.as_ref()?;
-        let commit = analyze_side(&st.dir, tree(2), checkout, how, "HEAD");
+        let commit = analyze_side(&st.dir, tree(2), checkout, how, &none, "HEAD");
         Some(compare(
             (&st.dir, commit),
             (&checkout.base_dir, base.clone()),
@@ -812,12 +826,17 @@ fn syntax_all(roots: &[Option<&Path>]) -> Vec<Option<Syntax>> {
 }
 
 /// Completes the syntactic analysis of a source tree. Returns the analysis
-/// and a note on how calls were resolved.
+/// and a note on how calls were resolved. The semantic pass also finds the
+/// accesses to `fields` (see [`analyze::changed_fields`]).
 fn analyze_side(
     root: &Path,
     (crates, analysis): Syntax,
     checkout: &source::Checkout,
     how: &Settings,
+    #[cfg_attr(not(feature = "semantic"), allow(unused_variables))] fields: &BTreeMap<
+        String,
+        BTreeSet<String>,
+    >,
     label: &str,
 ) -> (analyze::Analysis, String) {
     #[allow(unused_mut)]
@@ -841,6 +860,7 @@ fn analyze_side(
             how.trust,
             how.target_dir,
             &mut how.loaded.borrow_mut(),
+            fields,
             &mut analysis,
         );
         match refined {

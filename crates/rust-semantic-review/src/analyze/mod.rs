@@ -100,6 +100,20 @@ pub struct ItemData {
     /// expanded.
     #[serde(default)]
     pub expanded: Option<Expanded>,
+    /// For a struct with named fields: its fields, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldDecl>,
+}
+
+/// A named field of a struct.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FieldDecl {
+    pub name: String,
+    /// Where its name is in the file.
+    pub pos: LineCol,
+    /// Its declaration (attributes and doc comments included), to tell
+    /// whether a PR changes it.
+    pub decl: String,
 }
 
 /// Serializable, so that a later run can reuse it (see `crate::reuse`).
@@ -346,4 +360,30 @@ impl Analyzer {
             warnings: an.warnings,
         }
     }
+}
+
+/// The fields of structs in both trees that the head adds or whose
+/// declaration it changes, by struct: those whose accesses the semantic
+/// pass looks up, so that the viewer can say where each is used.
+pub fn changed_fields(base: &Analysis, head: &Analysis) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    for (id, h) in &head.items {
+        let Some(b) = base.items.get(id) else {
+            continue;
+        };
+        let changed: BTreeSet<String> = h
+            .fields
+            .iter()
+            .filter(|f| {
+                !b.fields
+                    .iter()
+                    .any(|o| o.name == f.name && o.decl == f.decl)
+            })
+            .map(|f| f.name.clone())
+            .collect();
+        if !changed.is_empty() {
+            out.insert(id.clone(), changed);
+        }
+    }
+    out
 }
