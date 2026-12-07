@@ -630,8 +630,9 @@ fn compare(
             }
             (f.added_lines, f.removed_lines) = files::changed_lines(&f.hunks);
             // The items show the other changes: keep only these.
-            (f.outside_items, f.hunks, f.parts, f.imports) =
-                files::outside_items(f, output.items.values(), (&old, &new), stage);
+            let out = files::outside_items(f, output.items.values(), (&old, &new), stage);
+            (f.outside_items, f.hunks, f.parts, f.imports, f.held) =
+                (out.count, out.hunks, out.parts, out.imports, out.held);
         }
     }
     // Pages without a pull request have no GitHub to show the rest of a

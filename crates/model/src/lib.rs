@@ -370,6 +370,38 @@ pub struct ImportChange {
     pub items: Vec<String>,
 }
 
+/// Changed lines outside every item that only make sense with items, on
+/// a `stage` page: they are staged with any of those items rather than
+/// shown as lines of their own (see [`HeldKind`]).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeldLines {
+    pub kind: HeldKind,
+    /// The module they are about: for [`HeldKind::ModuleDocs`] the
+    /// file's module, for [`HeldKind::ModDecl`] the declared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    /// Its removed lines (in the base) and added lines (in the head).
+    pub old: Vec<u32>,
+    pub new: Vec<u32>,
+    /// The items it is staged with.
+    pub items: Vec<String>,
+}
+
+/// What [`HeldLines`] are.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldKind {
+    /// The header and closing brace of an inherent `impl` block (and the
+    /// blank lines and comments in it), with the items in the block.
+    #[default]
+    ImplBlock,
+    /// A file's module docs and inner attributes, with the module (if
+    /// its docs changed), or with the items of a new or removed module.
+    ModuleDocs,
+    /// A `mod x;` declaration of a new or removed module, with its items.
+    ModDecl,
+}
+
 /// Unchanged lines of a file that its diff leaves out, before one of its
 /// hunks: lines `line` and after, in the head version.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -1172,6 +1204,11 @@ pub struct ChangedFile {
     /// `hunks` leaves them out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<ImportChange>,
+    /// For an analyzed file on a `stage` page: other changed lines that
+    /// are staged with items (see [`HeldLines`]), which `hunks` leaves
+    /// out too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldLines>,
     /// Unchanged lines between `hunks` that the page can show in place
     /// (see [`Gap`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
