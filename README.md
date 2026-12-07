@@ -106,6 +106,7 @@ To try it without installing, `cargo run --release -- <args>` in the clone build
 | Option | |
 |---|---|
 | `-o FILE` | Output page (default `rust-semantic-review.html`). |
+| `--open`, `--no-open` | Open the page in the browser, or don't (default: open when run in a terminal, not in CI or over SSH). |
 | `--json FILE` | Also write the analysis as JSON. |
 | `--syntax-only` | Skip rust-analyzer. |
 | `--trust-project-code` | Run build scripts and proc macros. Only in a sandbox. |

@@ -2,6 +2,7 @@
 
 mod advisories;
 mod analyze;
+mod browser;
 mod commits;
 mod css;
 mod decl_macros;
@@ -47,6 +48,14 @@ struct Cli {
         default_value = "rust-semantic-review.html"
     )]
     out: PathBuf,
+    /// Open the page in the browser when it is written. This is the
+    /// default when run in a terminal that can show a browser (not in CI
+    /// or over SSH).
+    #[arg(long, global = true, overrides_with = "no_open")]
+    open: bool,
+    /// Don't open the page in the browser.
+    #[arg(long, global = true, overrides_with = "open")]
+    no_open: bool,
     /// Also write the analysis as JSON.
     #[arg(long, global = true)]
     json: Option<PathBuf>,
@@ -340,6 +349,10 @@ fn main() -> Result<()> {
             println!("since: unavailable ({why})");
         }
         _ => {}
+    }
+    // The first page: for `stage`, it links the page of the staged changes.
+    if cli.open || (!cli.no_open && browser::wanted_by_default()) {
+        browser::open(&cli.out);
     }
     Ok(())
 }
