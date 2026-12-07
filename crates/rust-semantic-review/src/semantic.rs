@@ -14,11 +14,12 @@
 use crate::analyze::{Analysis, LineCol};
 use crate::source::Trust;
 use anyhow::{Context, Result};
-use model::{Call, External, Kind, Ref};
+use model::{Call, External, Kind, Ref, Use, UseCtx};
 use ra_ap_hir::ChangeWithProcMacros;
 use ra_ap_ide::{
-    AnalysisHost, CallHierarchyConfig, Crate, FilePosition, FileRange, GotoDefinitionConfig,
-    HoverConfig, HoverDocFormat, NavigationTarget, SubstTyLen, SymbolKind, TextRange, TextSize,
+    AnalysisHost, CallHierarchyConfig, Crate, FilePosition, FileRange, FindAllRefsConfig,
+    GotoDefinitionConfig, HoverConfig, HoverDocFormat, NavigationTarget, SubstTyLen, SymbolKind,
+    TextRange, TextSize,
 };
 use ra_ap_ide_db::ra_fixture::RaFixtureConfig;
 use ra_ap_load_cargo::{
@@ -81,11 +82,15 @@ enum Target {
 /// method calls and calls inside macro invocations; sites it can't resolve
 /// are counted as unresolved instead of guessed.
 ///
+/// Also finds where the fields in `fields` (by struct) are accessed, see
+/// [`field_accesses`].
+///
 /// `manifest_dirs` are the directories whose `Cargo.toml` should be
 /// loaded; each is loaded as a cargo workspace. `cache` keeps them loaded
 /// for the next tree of the same run (see [`Cache`]). `tree` is the
 /// checkout that `root` is in (the repository's top when only a
 /// subdirectory is analyzed), whose other crates can be described.
+#[allow(clippy::too_many_arguments)]
 pub fn refine(
     root: &Path,
     tree: &Path,
@@ -93,6 +98,7 @@ pub fn refine(
     trust: Trust,
     target_dir: Option<&Path>,
     cache: &mut Cache,
+    fields: &BTreeMap<String, BTreeSet<String>>,
     analysis: &mut Analysis,
 ) -> Result<Stats> {
     let root = std::fs::canonicalize(root)?;
@@ -114,6 +120,7 @@ pub fn refine(
         }
     }
     let mut done: BTreeSet<String> = BTreeSet::new();
+    let mut fields_done: BTreeSet<String> = BTreeSet::new();
     // Crates whose public API rust-analyzer determined.
     let mut api_done: BTreeSet<String> = BTreeSet::new();
     for dir in manifest_dirs {
@@ -211,6 +218,15 @@ pub fn refine(
                 .retain(|u| !calls.iter().any(|c| c.to == u.to));
         }
         ws.resolved = now;
+        field_accesses(
+            &host.analysis(),
+            vfs,
+            paths,
+            &mut texts,
+            fields,
+            &mut fields_done,
+            analysis,
+        );
         let called = Instant::now();
         crate::public_api::apply(
             &crate::public_api::Ctx {
@@ -481,6 +497,123 @@ impl Resolver<'_> {
             resolved_sites,
             unresolved,
         })
+    }
+}
+
+/// Finds every access to the fields in `fields` (by struct id) that are
+/// in this workspace: field expressions (`x.tasks`, whatever the type of
+/// `x` is spelled as), struct expressions and patterns, also inside macro
+/// calls whose arguments rust-analyzer can map back to the source. Each
+/// access links the field's name in the item it is in (a function,
+/// constant or static) to the struct, as `self.tasks` does in the
+/// syntactic pass, and that item uses the struct.
+///
+/// Only the fields a PR adds or changes are searched, as a search per
+/// field costs about as much as resolving the calls of the items whose
+/// source has the field's name in it.
+fn field_accesses(
+    ra: &ra_ap_ide::Analysis,
+    vfs: &Vfs,
+    paths: Paths,
+    texts: &mut Texts,
+    fields: &BTreeMap<String, BTreeSet<String>>,
+    done: &mut BTreeSet<String>,
+    analysis: &mut Analysis,
+) {
+    let config = FindAllRefsConfig {
+        search_scope: None,
+        ra_fixture: RaFixtureConfig::default(),
+        exclude_imports: true,
+        exclude_tests: false,
+    };
+    // The items that can access a field, by file: (first line, last line,
+    // id).
+    let mut spans: HashMap<&str, Vec<(usize, usize, &str)>> = HashMap::new();
+    for (id, item) in &analysis.items {
+        let kind = item.info.kind;
+        if kind.is_callable() || matches!(kind, Kind::Const | Kind::Static | Kind::AssocConst) {
+            let last = item.info.line + item.source.lines().count().max(1) - 1;
+            spans.entry(item.info.file.as_str()).or_default().push((
+                item.info.line,
+                last,
+                id.as_str(),
+            ));
+        }
+    }
+    // What each item accesses: (item, position, struct, field).
+    let mut found: Vec<(String, LineCol, String, String)> = Vec::new();
+    let mut searched: Vec<(String, String)> = Vec::new();
+    for (ty, names) in fields {
+        let Some(item) = analysis.items.get(ty) else {
+            continue;
+        };
+        if done.contains(ty) {
+            continue;
+        }
+        let Some(file_id) = paths.file_id(vfs, &item.info.file) else {
+            continue;
+        };
+        done.insert(ty.clone());
+        let Some(text) = texts.get(paths.disk, &item.info.file).map(str::to_string) else {
+            continue;
+        };
+        for field in item.fields.iter().filter(|f| names.contains(&f.name)) {
+            let position = FilePosition {
+                file_id,
+                offset: TextSize::from(to_offset(&text, field.pos) as u32),
+            };
+            let result = catch_unwind(AssertUnwindSafe(|| ra.find_all_refs(position, &config)));
+            let Ok(Ok(Some(results))) = result else {
+                continue;
+            };
+            searched.push((ty.clone(), field.name.clone()));
+            for (file, ranges) in results.iter().flat_map(|r| &r.references) {
+                let Some(rel) = paths.rel(vfs, *file) else {
+                    continue;
+                };
+                let Some(file_text) = texts.get(paths.disk, &rel) else {
+                    continue;
+                };
+                let in_file = spans.get(rel.as_str()).map_or(&[][..], Vec::as_slice);
+                for (range, _) in ranges {
+                    let pos = to_linecol(file_text, range.start().into());
+                    // The innermost item around it: a method, not its impl.
+                    let user = in_file
+                        .iter()
+                        .filter(|(first, last, _)| *first <= pos.line && pos.line <= *last)
+                        .min_by_key(|(first, last, _)| last - first);
+                    if let Some((.., user)) = user {
+                        found.push((user.to_string(), pos, ty.clone(), field.name.clone()));
+                    }
+                }
+            }
+        }
+    }
+    for (ty, field) in searched {
+        analysis
+            .items
+            .get_mut(&ty)
+            .unwrap()
+            .info
+            .searched_fields
+            .push(field);
+    }
+    for (user, pos, ty, field) in found {
+        let item = analysis.items.get_mut(&user).unwrap();
+        item.info.source_refs.insert(
+            format!("{}:{}", pos.line, pos.column),
+            Ref {
+                id: Some(ty.clone()),
+                path: format!("{ty}::{field}"),
+                member: Some(field),
+            },
+        );
+        if user != ty && !item.info.uses.iter().any(|u| u.to == ty) {
+            item.info.uses.insert(Use {
+                to: ty,
+                ctx: UseCtx::Body,
+            });
+        }
     }
 }
 

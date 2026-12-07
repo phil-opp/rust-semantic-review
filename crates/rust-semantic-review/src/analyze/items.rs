@@ -1,7 +1,7 @@
 //! Pass 3: signatures, docs, references and edges of each item.
 
 use super::{
-    Analyzer, ItemData, Node, Pending, Rendered,
+    Analyzer, FieldDecl, ItemData, Node, Pending, Rendered,
     collector::Collector,
     syntax::{
         elided_marker, extract_docs, fix_elided, fix_private_marker, hide_private_fields,
@@ -560,6 +560,24 @@ impl Analyzer {
             _ => None,
         };
         let name_pos = ident.map(|i| i.span().start().into());
+        let fields = match &p.node {
+            Node::Item(Item::Struct(syn::ItemStruct {
+                fields: syn::Fields::Named(f),
+                ..
+            })) => f
+                .named
+                .iter()
+                .filter_map(|f| {
+                    let ident = f.ident.as_ref()?;
+                    Some(FieldDecl {
+                        name: ident.to_string(),
+                        pos: ident.span().start().into(),
+                        decl: quote::ToTokens::to_token_stream(f).to_string(),
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let doc_hidden = is_doc_hidden(&attrs);
         let test_only = self.test_ids.contains(&p.id)
             || self.is_test_code(&p.module, &attrs)
@@ -598,6 +616,7 @@ impl Analyzer {
             reexport_of: None,
             test_only,
             test,
+            searched_fields: Vec::new(),
         };
         Some(ItemData {
             info,
@@ -610,6 +629,7 @@ impl Analyzer {
             ext_sites,
             unsafe_sites: own_unsafe(&p.node, p.lints),
             expanded: None,
+            fields,
         })
     }
 }

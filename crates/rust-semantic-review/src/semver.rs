@@ -672,6 +672,7 @@ mod tests {
             ext_sites: Default::default(),
             unsafe_sites: Vec::new(),
             expanded: None,
+            fields: Vec::new(),
         }
     }
 

@@ -738,6 +738,14 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .sig-notes .note-unfold summary::before { content: "Show all ▾"; }
 .sig-notes .note-unfold[open] summary::before { content: "Show less ▴"; }
 .sig-notes .note-tdiff { white-space: pre-wrap; }
+/* Where a new or changed field is accessed, under its note, indented past the note's sign. */
+.sig-notes .field-users { margin: 1px 0 2px 14px; color: var(--text); font-family: var(--code-font); font-size: 12px; }
+.sig-notes .field-users .dim { font-family: var(--sans); font-size: 12.5px; }
+.sig-notes .field-users.none { color: var(--muted); font-family: var(--sans); font-size: 12.5px; font-style: italic; }
+.sig-notes .fu-more { display: inline; }
+.sig-notes .fu-more summary { display: inline; cursor: pointer; color: var(--link); font-family: var(--sans); list-style: none; }
+.sig-notes .fu-more summary::-webkit-details-marker { display: none; }
+.sig-notes .fu-more[open] summary { display: none; }
 /* A doc diff has its own change bars. */
 .sig-notes .note-docs.note-docs-diff { border-left: none; padding-left: 0; }
 /* Notes about added, removed or replaced pieces: their sign in place of the bullet. */

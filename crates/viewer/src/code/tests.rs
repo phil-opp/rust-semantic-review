@@ -2027,3 +2027,87 @@ fn listings_show_all_docs_and_fold_long_ones_but_not_safety() {
     assert!(!full.contains("folded"), "{full}");
     assert!(full.contains(r#"<div class="dblk safety">"#), "{full}");
 }
+
+#[test]
+fn field_notes_list_where_the_field_is_used() {
+    use model::{Item, Kind, Status};
+    let item = |id: &str, kind: Kind| Item {
+        status: Status::Changed,
+        info: model::ItemInfo {
+            id: id.into(),
+            kind,
+            name: id.rsplit("::").next().unwrap().into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let access = |field: &str| Ref {
+        id: Some("c::S".into()),
+        path: format!("c::S::{field}"),
+        member: Some(field.into()),
+    };
+    let mut s = item("c::S", Kind::Struct);
+    s.info.searched_fields = vec!["a".into(), "b".into()];
+    let mut imp = item("c::impl-S", Kind::Impl);
+    imp.info.self_ty = Some("c::S".into());
+    let mut new = item("c::S::new", Kind::Method);
+    new.info.parent = Some("c::impl-S".into());
+    new.info.source_refs.insert("3:4".into(), access("a"));
+    let mut read = item("c::read", Kind::Fn);
+    read.info.source_refs.insert("8:6".into(), access("a"));
+    read.info.source_refs.insert("8:16".into(), access("a"));
+    // A removed function's names are the base's.
+    let mut gone = item("c::gone", Kind::Fn);
+    gone.status = Status::Removed;
+    gone.info.source_refs.insert("9:6".into(), access("a"));
+    let mut out = empty().out;
+    for it in [s, imp, new, read, gone] {
+        out.items.insert(it.info.id.clone(), it);
+    }
+    let d = Data::new(out);
+    let note = |field: &str, change| model::DiffNote {
+        text: format!("field `{field}: u8` added"),
+        groups: vec![1],
+        member: Some(field.into()),
+        docs: None,
+        change: Some(change),
+        old_member: None,
+        old_docs: None,
+        replaced: None,
+    };
+    let diff = SigDiff {
+        spans: vec![DiffSpan::Same {
+            text: "struct S;".into(),
+        }],
+        notes: vec![
+            note("a", model::PieceChange::Added),
+            note("b", model::PieceChange::Added),
+            note("c", model::PieceChange::Added),
+            note("d", model::PieceChange::Removed),
+        ],
+    };
+    let html = structured_diff_html(&d, &diff, &BTreeMap::new(), &[], "c::S");
+    let lis: Vec<&str> = html.split("<li ").skip(1).collect();
+    // A method of the struct's own impl by its name alone, each item once.
+    assert!(
+        lis[0].contains(r#"<span class="dim">used by</span> <a class="ref " data-id="c::S::new""#),
+        "{}",
+        lis[0]
+    );
+    assert!(
+        lis[0].contains(">new</a>, <a class=\"ref \" data-id=\"c::read\""),
+        "{}",
+        lis[0]
+    );
+    assert!(!lis[0].contains("c::gone"), "{}", lis[0]);
+    assert_eq!(lis[0].matches("data-id=").count(), 2, "{}", lis[0]);
+    // Looked up without finding any.
+    assert!(
+        lis[1].contains("not used anywhere in the analyzed crates"),
+        "{}",
+        lis[1]
+    );
+    // Not looked up: nothing to say.
+    assert!(!lis[2].contains("field-users"), "{}", lis[2]);
+    assert!(!lis[3].contains("field-users"), "{}", lis[3]);
+}

@@ -248,8 +248,9 @@ pub fn structured_diff_html(
                 (_, _, Some(docs)) => member_docs_html(d, docs, d.runs_doctests(of)),
                 _ => String::new(),
             };
+            let users = field_users_html(d, of, n);
             format!(
-                r#"<li data-gs="{groups}"{}>{}{docs}</li>"#,
+                r#"<li data-gs="{groups}"{}>{}{users}{docs}</li>"#,
                 n.change.map_or(String::new(), |c| format!(
                     r#" class="nc-{}""#,
                     change_name(c)
@@ -276,6 +277,73 @@ pub fn structured_diff_html(
         })
         .collect();
     format!(r#"<div class="sig-block">{sig}<ul class="sig-notes">{notes}</ul></div>"#)
+}
+
+/// Under the note about a field the PR adds or changes in struct `of`:
+/// the items whose source accesses the field, linked (on the canvas, a
+/// click opens the item's card next to the struct's). A field whose
+/// accesses rust-analyzer looked up without finding any says so.
+fn field_users_html(d: &Data, of: &str, n: &model::DiffNote) -> String {
+    /// Names shown before the rest is folded.
+    const SHOWN: usize = 8;
+    let (Some(field), Some(ty)) = (n.member.as_deref(), d.item(of)) else {
+        return String::new();
+    };
+    if ty.info.kind != model::Kind::Struct || n.change == Some(PieceChange::Removed) {
+        return String::new();
+    }
+    let users = d.field_users(of, field);
+    if users.is_empty() {
+        return if ty.info.searched_fields.iter().any(|f| f == field) {
+            r#"<div class="field-users none">not used anywhere in the analyzed crates</div>"#
+                .to_string()
+        } else {
+            String::new()
+        };
+    }
+    let link = |id: &String| {
+        let Some(it) = d.item(id) else {
+            return esc(id);
+        };
+        // A method of the struct's own impl by its name alone.
+        let own = it
+            .info
+            .parent
+            .as_deref()
+            .and_then(|p| d.item(p))
+            .is_some_and(|p| {
+                p.info.id == of
+                    || p.info.kind == model::Kind::Impl
+                        && p.info.self_ty.as_deref() == Some(of)
+                        && p.info.trait_ref.is_none()
+            });
+        let name = if own {
+            it.info.name.clone()
+        } else {
+            d.display_name(it)
+        };
+        let r = Ref {
+            id: Some(id.clone()),
+            path: id.clone(),
+            member: None,
+        };
+        super::highlight::ref_html(d, &name, &r, "")
+    };
+    let names: Vec<String> = users.iter().map(link).collect();
+    let (shown, rest) = names.split_at(names.len().min(SHOWN));
+    let more = if rest.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#" <details class="fu-more"><summary>and {} more</summary>{}</details>"#,
+            rest.len(),
+            rest.join(", ")
+        )
+    };
+    format!(
+        r#"<div class="field-users" title="Where the source accesses this field, constructs the struct with it or matches it in a pattern"><span class="dim">used by</span> {}{more}</div>"#,
+        shown.join(", ")
+    )
 }
 
 fn change_name(c: PieceChange) -> &'static str {

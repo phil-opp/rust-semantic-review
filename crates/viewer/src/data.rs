@@ -15,6 +15,10 @@ pub struct Data {
     pub callers: HashMap<String, Vec<String>>,
     /// Users of each item: (user id, context).
     pub used_by: HashMap<String, Vec<(String, UseCtx)>>,
+    /// The items that access each field, by struct and field: as far as
+    /// the names in their source say (`source_refs` with a `member`),
+    /// sorted.
+    field_users: HashMap<String, HashMap<String, Vec<String>>>,
     /// Items listed directly in each module (no associated items).
     pub mod_children: HashMap<String, Vec<String>>,
     /// Whether an item or anything it contains changed.
@@ -64,6 +68,7 @@ impl Data {
         let mut callers: HashMap<String, Vec<String>> = HashMap::new();
         let mut used_by: HashMap<String, Vec<(String, UseCtx)>> = HashMap::new();
         let mut mod_children: HashMap<String, Vec<String>> = HashMap::new();
+        let mut field_users: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
         for item in out.items.values() {
             let i = &item.info;
             for c in &i.calls {
@@ -74,6 +79,21 @@ impl Data {
                     .entry(u.to.clone())
                     .or_default()
                     .push((i.id.clone(), u.ctx));
+            }
+            // A removed item's names are the base's.
+            if item.status != Status::Removed {
+                for r in i.source_refs.values() {
+                    if let (Some(ty), Some(field)) = (&r.id, &r.member)
+                        && *ty != i.id
+                    {
+                        field_users
+                            .entry(ty.clone())
+                            .or_default()
+                            .entry(field.clone())
+                            .or_default()
+                            .push(i.id.clone());
+                    }
+                }
             }
             if i.id != i.module && i.parent.is_none() {
                 mod_children
@@ -103,10 +123,15 @@ impl Data {
                 (path.clone(), item)
             })
             .collect();
+        for users in field_users.values_mut().flat_map(|f| f.values_mut()) {
+            users.sort();
+            users.dedup();
+        }
         let mut d = Data {
             out,
             callers,
             used_by,
+            field_users,
             mod_children,
             touched: HashMap::new(),
             ext,
@@ -622,6 +647,14 @@ impl Data {
     /// Not visible outside module `m`.
     pub fn private_to(&self, it: &Item, m: &str) -> bool {
         it.info.vis_scope.as_deref().is_some_and(|s| within(s, m))
+    }
+
+    /// The items whose source accesses `field` of struct `ty`.
+    pub fn field_users(&self, ty: &str, field: &str) -> &[String] {
+        self.field_users
+            .get(ty)
+            .and_then(|f| f.get(field))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn short_path<'a>(&self, id: &'a str) -> &'a str {
