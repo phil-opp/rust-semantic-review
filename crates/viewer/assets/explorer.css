@@ -23,13 +23,14 @@
   --fn: light-dark(#8f6529, #e0b27a);
   /* Call connectors on the canvas, one color per callee, after the
      Okabe-Ito palette: the first four stay apart with red-green color
-     vision deficiencies (checked with the Machado et al. simulation). */
+     vision deficiencies (checked with the Machado et al. simulation).
+     Each has at least 4:1 contrast to the canvas (`--bg-alt`). */
   --call-0: var(--fn);
   --call-1: light-dark(#0072b2, #56b4e9);
   --call-2: light-dark(#333333, #e6e6e6);
-  --call-3: light-dark(#c4709f, #e58bc0);
+  --call-3: light-dark(#b8538c, #e58bc0);
   /* Last: with red-green deficiencies, close to --call-0. */
-  --call-4: light-dark(#d55e00, #ff7a3d);
+  --call-4: light-dark(#c35600, #ff7a3d);
   --mod: light-dark(#366ea6, #79b0ec);
   --macro: light-dark(#067d00, #6fd36f);
   --kw: light-dark(#8959a8, #c49be6);
@@ -472,21 +473,26 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #cards .pan-spot .ln, #cards .pan-spot .no, #cards pre.pan-spot, #cards .sig.pan-spot, #cards .sbs.pan-spot { cursor: grab; }
 #viewport.panning .pan-spot, #viewport.panning .pan-spot * { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+/* Zoomed out, lines and their dashes keep the width they have at 100% on
+   screen, instead of thinning to a fraction of a pixel and fading away:
+   each width below is multiplied by `--line`. Lengths in `calc()` have
+   units, since Firefox refuses unitless ones in `stroke-dasharray`. */
+#world { --line: max(1, calc(1 / var(--k, 1))); }
 /* A double click on a card's header glides to it. */
 #world.zooming { transition: transform .25s ease-out; }
 @media (prefers-reduced-motion: reduce) { #world.zooming { transition: none; } }
 #edges, #frames { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 #canvas-empty { position: absolute; inset: 40px; display: flex; align-items: center; justify-content: center; color: var(--muted); text-align: center; pointer-events: none; }
-.frame rect { fill: none; stroke: var(--mod); stroke-width: 1.5; }
+.frame rect { fill: none; stroke: var(--mod); stroke-width: calc(1.5px * var(--line)); }
 .frame rect.frame-bg { fill: var(--bg); fill-opacity: .55; stroke: none; }
-.frame rect.priv { stroke: var(--private); stroke-dasharray: 6 4; stroke-width: 1; }
+.frame rect.priv { stroke: var(--private); stroke-dasharray: calc(6px * var(--line)) calc(4px * var(--line)); stroke-width: calc(1px * var(--line)); }
 .frame text { font: 600 13px var(--mono); fill: var(--mod); }
 /* Module frames are moved by their border or their name. */
 .frame rect.frame-grip { stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: grab; }
 .frame text[data-frame] { pointer-events: auto; cursor: grab; user-select: none; }
 .card-h, .card-tabs, .card-loc { cursor: grab; }
 .frame text.priv { fill: var(--private); font-size: 11px; font-weight: 400; }
-.edge { fill: none; stroke-width: 1.6; }
+.edge { --w: 1.6px; fill: none; stroke-width: calc(var(--w) * var(--line)); }
 .edge.call { stroke: var(--fn); }
 /* A callee card and the names that call it, in the color of the
    connectors into it. */
@@ -506,27 +512,28 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .edge.call.c3 { stroke: var(--call-3); } .join.c3 { fill: var(--call-3); }
 .edge.call.c4 { stroke: var(--call-4); } .join.c4 { fill: var(--call-4); }
 /* Further call sites of one callee, up to where they join the connector. */
-.edge.call.branch { stroke-dasharray: 5 4; }
+.edge.call.branch { stroke-dasharray: calc(5px * var(--line)) calc(4px * var(--line)); }
 /* A call through an item without a card: dashed from where the caller
    calls that item (its name outlined), with a "via" label to open it. */
-.edge.call.via { stroke-dasharray: 9 3 2 3; }
+.edge.call.via { stroke-dasharray: calc(9px * var(--line)) calc(3px * var(--line)) calc(2px * var(--line)) calc(3px * var(--line)); }
 .ref.via-site[data-callc] { color: var(--callc-text); outline: 1px dashed var(--callc); outline-offset: 1px; border-radius: 2px; }
 .via-tag { pointer-events: auto; cursor: pointer; }
 .via-tag rect { fill: var(--bg); stroke: var(--callc); stroke-width: 1.2; }
 .via-tag text { fill: var(--callc-text); font: 11px var(--mono); text-anchor: middle; }
 .via-tag:hover rect { fill: color-mix(in srgb, var(--callc) 14%, var(--bg)); }
-.edge.use { stroke: var(--type); stroke-dasharray: 2 4; }
-.edge.member { stroke: var(--border); stroke-width: 1.2; }
-.edge.link { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 1 3; }
-.edge.hot { stroke-width: 3; }
+.edge.use { stroke: var(--type); stroke-dasharray: calc(2px * var(--line)) calc(4px * var(--line)); }
+/* Gray, but with 3:1 contrast to the canvas, as for any graphic. */
+.edge.member { --w: 1.2px; stroke: light-dark(#818b98, #6e7781); }
+.edge.link { --w: 1px; stroke: var(--muted); stroke-dasharray: calc(1px * var(--line)) calc(3px * var(--line)); }
+.edge.hot { --w: 3px; }
 /* A connector drawn over a longer one: a bit bolder, with a gap in the
    one below. */
-.edge.over { stroke-width: 2.2; }
-.edge-gap { fill: none; stroke: var(--bg-alt); stroke-width: 7; }
+.edge.over { --w: 2.2px; }
+.edge-gap { fill: none; stroke: var(--bg-alt); stroke-width: calc(7px * var(--line)); }
 /* The connectors of the card under the mouse stand out, the others fade
    (`hover_card` in canvas/edges.rs). */
 #edges.focus .conn:not(.hot) { opacity: .15; }
-#edges.focus .conn.hot .edge { stroke-width: 2.6; }
+#edges.focus .conn.hot .edge { --w: 2.6px; }
 .card {
   position: absolute; width: 580px; background: var(--bg); border: 1px solid var(--border);
   border-radius: 10px; box-shadow: var(--shadow); cursor: default;
@@ -562,10 +569,11 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #world.far .frame text.priv { font-size: min(calc(10px / var(--k)), 14px); transform: none; }
 /* Arrow heads get smaller there more slowly than the zoom, so that they
    can still be seen: 4.5 pixels on screen at 25% instead of 2.8. They
-   grow from their tip, past the marker's own box. The lines keep their
-   width. */
+   grow from their tip, past the marker's own box. A marker is sized by
+   its line's width, which `--line` raises, so the scale takes that back. */
 #world marker { overflow: visible; }
-#world.far marker path { transform-origin: 10px 5px; transform: scale(pow(calc(.6 / var(--k)), .55)); }
+#world marker path { transform-origin: 10px 5px; transform: scale(calc(1 / var(--line))); }
+#world.far marker path { transform: scale(calc(pow(calc(.6 / var(--k)), .55) / var(--line))); }
 .frame .fr-short, #world.far .frame .fr-full { display: none; }
 #world.far .frame .fr-short { display: inline; }
 .card-rs { position: absolute; top: 0; bottom: 0; right: -5px; width: 10px; cursor: ew-resize; z-index: 1; }
