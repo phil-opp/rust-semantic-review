@@ -6,6 +6,7 @@ use super::{
     height_of,
     layout::arrange_by_module,
     place, render, spot, visible, width_of,
+    zoom::bring_end_in,
 };
 use crate::data::{Data, changed};
 use crate::{App, View, dom, toast};
@@ -262,12 +263,14 @@ fn spot_next_to(d: &Data, c: &Canvas, gi: usize, fi: usize) -> (f64, f64) {
 }
 
 /// After following a link from one card to another: pans only as far as
-/// needed to show the new card's width, so that the card the link was
-/// clicked in stays where it is as far as possible.
+/// needed to show the new card, whole where it fits and else from its head,
+/// so that the card the link was clicked in stays where it is as far as
+/// possible.
 fn nudge_into_view(gid: u32) {
     const MARGIN: f64 = 24.0;
     dom::raf(move || {
         crate::with_app(|app| {
+            let d = app.d.clone();
             let c = &mut app.s.canvas;
             let Some(gi) = c.by_gid(gid) else { return };
             let Some(vp) = dom::by_id("viewport") else {
@@ -278,24 +281,21 @@ fn nudge_into_view(gid: u32) {
             let left = g.x * c.pan.k + c.pan.x;
             let right = left + width_of(g) * c.pan.k;
             let top = g.y * c.pan.k + c.pan.y;
+            let bottom = top + height_of(&d, g) * c.pan.k;
             // Right edge first, but never past the left edge.
-            let dx = if right > r.width() - MARGIN {
-                -(right - (r.width() - MARGIN)).min(left - MARGIN).max(0.0)
-            } else if left < MARGIN {
+            let dx = if left < MARGIN {
                 MARGIN - left
             } else {
-                0.0
+                bring_end_in(left, right, r.width())
             };
-            // Vertically when the card's head is out of view: pushed below
-            // other cards, or above the view when the link was far down in
-            // a long card (then by at most a third of the view, so the
-            // link stays in sight).
-            let dy = if top > r.height() - 160.0 {
-                r.height() - 160.0 - top
-            } else if top < 0.0 {
+            // Vertically when the card is cut off: pushed below other
+            // cards, or above the view when the link was far down in a long
+            // card (then by at most a third of the view, so the link stays
+            // in sight).
+            let dy = if top < 0.0 {
                 (MARGIN - top).min(r.height() / 3.0)
             } else {
-                0.0
+                bring_end_in(top, bottom, r.height())
             };
             if dx != 0.0 || dy != 0.0 {
                 c.pan.x += dx;
