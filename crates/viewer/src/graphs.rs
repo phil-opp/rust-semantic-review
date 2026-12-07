@@ -789,6 +789,8 @@ pub fn box_title_html(d: &Data, gs: &Graphs, k: &str) -> String {
     let at = match package_dir(&t) {
         "" if t.manifest.is_empty() => String::new(),
         "" => r#" <span class="cg-at">Cargo.toml</span>"#.to_string(),
+        // A directory named like the package would only repeat its name.
+        dir if dir == t.package => String::new(),
         dir => format!(r#" <span class="cg-at">{}</span>"#, esc(dir)),
     };
     let example = example_package(&t);
@@ -2290,6 +2292,10 @@ mod tests {
         assert_eq!(heads(&d, &gs, 1, Some(0)), (true, true));
         assert_eq!(heads(&d, &gs, 2, Some(1)), (false, true));
         assert!(box_title_html(&d, &gs, "bin:filter").contains("example"));
+        // Where it is, unless its directory only repeats its name.
+        assert!(box_title_html(&d, &gs, "bin:filter").contains("examples/pipe/filter"));
+        d.out.meta.targets.get_mut("bin:filter").unwrap().manifest = "filter/Cargo.toml".into();
+        assert!(!box_title_html(&d, &gs, "bin:filter").contains("cg-at"));
         assert!(box_title_html(&d, &gs, "core").contains("crate"));
         assert!(!box_title_html(&d, &gs, "core").contains("example"));
         assert_eq!(d.target_label("test:e2e"), "test e2e");
