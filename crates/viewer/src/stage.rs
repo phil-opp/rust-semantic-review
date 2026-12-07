@@ -6,7 +6,9 @@
 //! reformatted ones that a review doesn't count; on one change of it,
 //! that change's lines. A file's boxes and line hunks work the same way.
 //! A change to the imports that an item depends on (see
-//! `model::ImportChange`) is staged with it.
+//! `model::ImportChange`) is staged with it, and so are the other lines
+//! that go with it (see `model::HeldLines`): the header and closing brace
+//! of its `impl` block, and the docs and declaration of a new module.
 //! Lines that belong to no unit of the page stay unstaged, unless
 //! everything else in their file is staged: then the file is staged as it
 //! is in the working tree.
@@ -234,6 +236,52 @@ fn with_new_parents(d: &Data, it: &Item, chosen: &mut BTreeMap<String, Lines>) {
     }
 }
 
+/// The lines of a file that are staged with items: its imports' changes
+/// and its held lines, each with its removed and added lines and the
+/// items it goes with.
+fn with_items(f: &ChangedFile) -> impl Iterator<Item = (&[u32], &[u32], &[String])> {
+    let imports = f
+        .imports
+        .iter()
+        .map(|i| (&i.old[..], &i.new[..], &i.items[..]));
+    let held = f
+        .held
+        .iter()
+        .map(|h| (&h.old[..], &h.new[..], &h.items[..]));
+    imports.chain(held)
+}
+
+/// On a `stage` page, for the page of a new or removed module: a note
+/// that its declaration and docs are staged with its items, which is
+/// where those lines went (see `model::HeldKind`). Empty if neither is.
+pub fn module_note(d: &Data, m: &str) -> String {
+    let mut decl = None;
+    let mut docs = false;
+    for f in &d.out.files {
+        for h in &f.held {
+            // Docs held by the module alone go with its own review control.
+            if h.module.as_deref() != Some(m) || h.items.iter().all(|i| i == m) {
+                continue;
+            }
+            match h.kind {
+                model::HeldKind::ModDecl => decl = Some(&f.path),
+                model::HeldKind::ModuleDocs => docs = true,
+                model::HeldKind::ImplBlock => {}
+            }
+        }
+    }
+    let what = match (decl, docs) {
+        (Some(p), true) => format!(
+            "Its declaration in <code>{}</code> and its docs are",
+            esc(p)
+        ),
+        (Some(p), false) => format!("Its declaration in <code>{}</code> is", esc(p)),
+        (None, true) => "Its docs are".to_string(),
+        (None, false) => return String::new(),
+    };
+    format!(r#"<div class="note">{what} staged with any of its items.</div>"#)
+}
+
 pub fn plan(d: &Data) -> Plan {
     let mut plan = Plan::default();
     // What units of the page hold, and what was chosen.
@@ -282,10 +330,11 @@ pub fn plan(d: &Data) -> Plan {
                 .collect::<Vec<_>>(),
         )
     };
-    // Imports that items depend on are held by those items.
+    // Imports that items depend on, and other lines that go with items,
+    // are held by those items.
     for f in &d.out.files {
-        for imp in &f.imports {
-            add(&mut held, &f.path, &to_usize(&imp.old), &to_usize(&imp.new));
+        for (old, new, _) in with_items(f) {
+            add(&mut held, &f.path, &to_usize(old), &to_usize(new));
         }
     }
     for unit in review::units() {
@@ -362,15 +411,11 @@ pub fn plan(d: &Data) -> Plan {
         }
         if some {
             with_new_parents(d, it, &mut chosen);
-            // The imports it depends on.
+            // The imports it depends on, and the other lines that go
+            // with it.
             for f in &d.out.files {
-                for imp in f.imports.iter().filter(|i| i.items.contains(&unit)) {
-                    add(
-                        &mut chosen,
-                        &f.path,
-                        &to_usize(&imp.old),
-                        &to_usize(&imp.new),
-                    );
+                for (old, new, _) in with_items(f).filter(|w| w.2.contains(&unit)) {
+                    add(&mut chosen, &f.path, &to_usize(old), &to_usize(new));
                 }
             }
         }
@@ -664,6 +709,31 @@ mod tests {
         let it = d.item("c::f").unwrap();
         assert_eq!(d.imports_html(it).0, 1);
         assert!(d.source_html(it, None, false).contains("1 import change"));
+    }
+
+    #[test]
+    fn held_lines_are_staged_with_their_items() {
+        use review::Verdict::Approve;
+        let mut d = data();
+        let lib = &mut d.out.files[0];
+        // Line 2, an `impl` header, goes with the function; the import
+        // on line 1 stays a line outside items.
+        lib.added_lines = vec![1, 2, 5];
+        lib.held = vec![model::HeldLines {
+            kind: model::HeldKind::ImplBlock,
+            module: None,
+            old: vec![],
+            new: vec![2],
+            items: vec!["c::f".into()],
+        }];
+        let d = Data::new(d.out);
+        review::set_for_test(&d, &[("c::f", Approve)]);
+        let p = plan(&d);
+        let f = &p.files[0];
+        assert_eq!((f.path.as_str(), f.whole), ("src/lib.rs", false));
+        assert_eq!((f.old.clone(), f.new.clone()), (vec![4], vec![2, 5]));
+        // Only a new module's page mentions them.
+        assert_eq!(module_note(&d, "c"), "");
     }
 
     #[test]

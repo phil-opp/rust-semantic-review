@@ -4,7 +4,8 @@
 
 use crate::parts::{Def, Span, compare_defs, rust_outline};
 use model::{
-    ChangedFile, ImportChange, ManifestChange, ManifestKeyChange, PartChange, SourceLine, Status,
+    ChangedFile, HeldKind, HeldLines, ImportChange, ManifestChange, ManifestKeyChange, PartChange,
+    SourceLine, Status,
 };
 use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet};
@@ -353,35 +354,23 @@ pub fn changed_files(base: &Path, head: &Path, skip: &[&str]) -> Vec<ChangedFile
 /// file); the rest are changed lines outside items and parts. Imports and
 /// module declarations (their effect is on the items), blank lines and
 /// comments don't count, unless `all` is set: a `stage` page needs every
-/// changed line to be part of something that can be staged. Returns the
-/// number of those lines, the hunks reduced to them (with context), the
-/// changed parts, and with `all`, the changed imports that changed items
-/// depend on (see [`import_changes`]), which the hunks leave out.
+/// changed line to be part of something that can be staged. With `all`,
+/// the changed imports that changed items depend on (see
+/// [`import_changes`]) and the other lines that go with items (see
+/// [`held_lines`]) are not counted either, and the hunks leave them out.
 pub fn outside_items<'a>(
     file: &ChangedFile,
     items: impl Iterator<Item = &'a model::Item>,
     texts: (&str, &str),
     all: bool,
-) -> (u32, Vec<SourceLine>, Vec<PartChange>, Vec<ImportChange>) {
+) -> Outside {
     let items: Vec<&model::Item> = items.collect();
     // Line spans (1-based, inclusive) of the items on each side.
     let (old_parts, old_decls) = rust_outline(texts.0);
     let (new_parts, new_decls) = rust_outline(texts.1);
-    let mut old: Vec<Span> = Vec::new();
-    let mut new: Vec<Span> = Vec::new();
-    for it in items.iter().filter(|i| i.info.kind != model::Kind::Mod) {
-        let count = |tags: &[char]| it.source.iter().filter(|l| tags.contains(&l.0)).count();
-        let old_file = it.old_file.as_deref().unwrap_or(&it.info.file);
-        if it.status != Status::Removed && it.info.file == file.path {
-            let n = count(&[' ', '+']);
-            new.push((it.info.line, it.info.line + n.saturating_sub(1)));
-        }
-        if it.status != Status::Added && old_file == file.path {
-            let start = it.old_line.unwrap_or(it.info.line);
-            let n = count(&[' ', '-']);
-            old.push((start, start + n.saturating_sub(1)));
-        }
-    }
+    let spans = item_spans(&file.path, &items);
+    let mut old: Vec<Span> = spans[0].iter().map(|s| s.0).collect();
+    let mut new: Vec<Span> = spans[1].iter().map(|s| s.0).collect();
     let inside = |spans: &[Span], l: usize| spans.iter().any(|&(a, b)| a <= l && l <= b);
     // Parts that no item covers (in test targets, tests are items).
     let outside = |parts: Vec<Def>, items: &[Span]| -> Vec<Def> {
@@ -453,12 +442,15 @@ pub fn outside_items<'a>(
         rows.push((lo, ln, outside));
         in_item.push(item);
     }
-    // Lines of the imports, which their items show instead.
+    // Lines that go with items, and those of the imports, which their
+    // items show instead.
     let mut held = vec![false; rows.len()];
-    let imports = if all {
-        import_changes(file, &items, texts, &mut rows, &mut held)
+    let (with_items, imports) = if all {
+        let with = held_lines(file, &items, &spans, texts, &mut rows, &mut held);
+        let imports = import_changes(file, &items, texts, &mut rows, &mut held);
+        (with, imports)
     } else {
-        Vec::new()
+        Default::default()
     };
     let count = rows.iter().filter(|r| r.2).count() as u32;
     // Only those changes, with context, in hunks of their own.
@@ -478,7 +470,275 @@ pub fn outside_items<'a>(
             open = false;
         }
     }
-    (count, out, parts, imports)
+    Outside {
+        count,
+        hunks: out,
+        parts,
+        imports,
+        held: with_items,
+    }
+}
+
+/// What [`outside_items`] finds.
+#[derive(Debug, Default)]
+pub struct Outside {
+    /// The number of changed lines outside items.
+    pub count: u32,
+    /// The hunks reduced to them, with context.
+    pub hunks: Vec<SourceLine>,
+    /// The changed parts.
+    pub parts: Vec<PartChange>,
+    /// With `all`: the changed imports that changed items depend on.
+    pub imports: Vec<ImportChange>,
+    /// With `all`: the other changed lines that go with items.
+    pub held: Vec<HeldLines>,
+}
+
+/// The items of a file other than modules, with their line spans (1-based,
+/// inclusive) in the base and in the head.
+fn item_spans<'a>(path: &str, items: &[&'a model::Item]) -> [Vec<(Span, &'a model::Item)>; 2] {
+    let mut out: [Vec<(Span, &model::Item)>; 2] = Default::default();
+    for &it in items.iter().filter(|i| i.info.kind != model::Kind::Mod) {
+        let count = |tags: &[char]| it.source.iter().filter(|l| tags.contains(&l.0)).count();
+        let old_file = it.old_file.as_deref().unwrap_or(&it.info.file);
+        if it.status != Status::Added && old_file == path {
+            let start = it.old_line.unwrap_or(it.info.line);
+            let n = count(&[' ', '-']);
+            out[0].push(((start, start + n.saturating_sub(1)), it));
+        }
+        if it.status != Status::Removed && it.info.file == path {
+            let n = count(&[' ', '+']);
+            out[1].push(((it.info.line, it.info.line + n.saturating_sub(1)), it));
+        }
+    }
+    out
+}
+
+/// The code of one version of a Rust file that holds items without being
+/// one: its module docs and inner attributes, its `mod x;` declarations
+/// and the headers and closing braces of its inherent `impl` blocks.
+#[derive(Default)]
+struct Scaffold {
+    /// The last line of the module docs and inner attributes, or 0.
+    docs_end: usize,
+    /// Each `mod x;` with its attributes, and the module's path from the
+    /// file's module (`x`, or `a::x` in an inline module `a`).
+    decls: Vec<(Span, String)>,
+    /// Each inherent `impl` block: from its first line (attributes
+    /// included) to the line of its `{`, and the line of its `}`.
+    impls: Vec<(Span, usize)>,
+}
+
+fn scaffold(text: &str) -> Scaffold {
+    use syn::spanned::Spanned;
+    fn start(attrs: &[syn::Attribute], item: &syn::Item) -> usize {
+        attrs
+            .iter()
+            .map(|a| a.span().start().line)
+            .chain([item.span().start().line])
+            .min()
+            .unwrap_or(1)
+    }
+    fn walk(items: &[syn::Item], prefix: &str, out: &mut Scaffold) {
+        for item in items {
+            match item {
+                syn::Item::Mod(m) => match &m.content {
+                    None => out.decls.push((
+                        (start(&m.attrs, item), item.span().end().line),
+                        format!("{prefix}{}", m.ident),
+                    )),
+                    Some((_, inner)) => walk(inner, &format!("{prefix}{}::", m.ident), out),
+                },
+                syn::Item::Impl(i) if i.trait_.is_none() => {
+                    let brace = &i.brace_token.span;
+                    out.impls.push((
+                        (start(&i.attrs, item), brace.open().start().line),
+                        brace.close().start().line,
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Scaffold::default();
+    if let Ok(file) = syn::parse_file(text) {
+        out.docs_end = file
+            .attrs
+            .iter()
+            .map(|a| a.span().end().line)
+            .max()
+            .unwrap_or(0);
+        walk(&file.items, "", &mut out);
+    }
+    out
+}
+
+/// For a `stage` page: the changed lines outside items that only make
+/// sense with items (see [`HeldKind`]), each held by the changed items it
+/// goes with, so that staging one of those stages them too. A line that
+/// no changed item goes with stays outside items, where it can be staged
+/// on its own. The rows of the held lines (see [`outside_items`]) are no
+/// longer counted as outside items, and `held` marks them.
+fn held_lines(
+    file: &ChangedFile,
+    items: &[&model::Item],
+    spans: &[Vec<(Span, &model::Item)>; 2],
+    texts: (&str, &str),
+    rows: &mut [(usize, usize, bool)],
+    held: &mut [bool],
+) -> Vec<HeldLines> {
+    use model::Kind;
+    let scaffolds = [scaffold(texts.0), scaffold(texts.1)];
+    let lines: [Vec<&str>; 2] = [texts.0.split('\n').collect(), texts.1.split('\n').collect()];
+    let blank = |side: usize, l: usize| {
+        lines[side]
+            .get(l.wrapping_sub(1))
+            .is_none_or(|t| t.trim().is_empty())
+    };
+    let changed = |it: &&model::Item| it.status != Status::Unchanged;
+    // The file's module on each side.
+    let module = |side: usize| -> Option<&model::Item> {
+        items
+            .iter()
+            .copied()
+            .filter(|it| it.info.kind == Kind::Mod)
+            .filter(|it| match side {
+                0 => {
+                    it.status != Status::Added
+                        && it.old_file.as_ref().unwrap_or(&it.info.file) == &file.path
+                }
+                _ => it.status != Status::Removed && it.info.file == file.path,
+            })
+            .min_by_key(|it| it.info.id.len())
+    };
+    // A module that is new on this side (removed on the base side).
+    let gone_or_new = |side: usize, it: &model::Item| {
+        it.status
+            == if side == 0 {
+                Status::Removed
+            } else {
+                Status::Added
+            }
+    };
+    // The groups of lines: what they are, which module or block, and on
+    // which side a block is (a block's index is that side's).
+    type Key = (u8, usize, String);
+    let mut groups: BTreeMap<Key, (HeldKind, Vec<usize>, BTreeSet<String>)> = BTreeMap::new();
+    for (k, l) in file.hunks.iter().enumerate() {
+        let (side, line) = match l.0 {
+            '-' => (0, rows[k].0),
+            '+' => (1, rows[k].1),
+            _ => continue,
+        };
+        if !rows[k].2 {
+            continue;
+        }
+        let sc = &scaffolds[side];
+        let t = l.1.trim();
+        let (key, kind, holders): (Key, HeldKind, Vec<&model::Item>) = if line <= sc.docs_end
+            || (sc.docs_end > 0 && (sc.docs_end + 1..=line).all(|x| blank(side, x)))
+        {
+            // Module docs: with the module if its docs changed, and with
+            // the items of a new or removed module.
+            let Some(m) = module(side) else { continue };
+            let mut with: Vec<&model::Item> = Vec::new();
+            if m.changes.docs {
+                with.push(m);
+            }
+            if gone_or_new(side, m) {
+                with.extend(spans[side].iter().map(|s| s.1).filter(changed));
+            }
+            ((0, 0, String::new()), HeldKind::ModuleDocs, with)
+        } else if let Some((_, name)) = sc.decls.iter().find(|((a, b), _)| *a <= line && line <= *b)
+        {
+            // A new or removed module's declaration: with its items.
+            let Some(id) = module(side).map(|m| format!("{}::{name}", m.info.id)) else {
+                continue;
+            };
+            let Some(m) = items
+                .iter()
+                .find(|it| it.info.id == id && it.info.kind == Kind::Mod)
+            else {
+                continue;
+            };
+            if !gone_or_new(side, m) {
+                continue;
+            }
+            let inside = format!("{id}::");
+            let mut with: Vec<&model::Item> = items
+                .iter()
+                .copied()
+                .filter(|it| it.info.kind != Kind::Mod && it.info.id.starts_with(&inside))
+                .filter(changed)
+                .collect();
+            if m.changes.docs {
+                with.push(m);
+            }
+            ((1, 0, id), HeldKind::ModDecl, with)
+        } else if let Some(i) = sc
+            .impls
+            .iter()
+            .enumerate()
+            .filter(|(_, ((a, _), close))| *a <= line && line <= *close)
+            .max_by_key(|(_, ((a, _), _))| *a)
+            .map(|(i, _)| i)
+        {
+            // An inherent `impl` block's header, closing brace, and the
+            // blank lines and comments between its items: with the items
+            // in it.
+            let ((_, open), close) = sc.impls[i];
+            if !(line <= open || line == close || t.is_empty() || t.starts_with("//")) {
+                continue;
+            }
+            let with = spans[side]
+                .iter()
+                .filter(|((a, b), _)| open < *a && *b < close)
+                .map(|s| s.1)
+                .filter(changed)
+                .collect();
+            ((2, side, i.to_string()), HeldKind::ImplBlock, with)
+        } else {
+            continue;
+        };
+        if holders.is_empty() {
+            continue;
+        }
+        let g = groups
+            .entry(key)
+            .or_insert_with(|| (kind, Vec::new(), BTreeSet::new()));
+        g.1.push(k);
+        g.2.extend(holders.iter().map(|it| it.info.id.clone()));
+    }
+    let mut out = Vec::new();
+    for ((_, _, id), (kind, ks, with)) in groups {
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for k in ks {
+            rows[k].2 = false;
+            held[k] = true;
+            match file.hunks[k].0 {
+                '-' => old.push(rows[k].0 as u32),
+                _ => new.push(rows[k].1 as u32),
+            }
+        }
+        let module = match kind {
+            HeldKind::ImplBlock => None,
+            HeldKind::ModDecl => Some(id),
+            HeldKind::ModuleDocs => module(1).or_else(|| module(0)).map(|m| m.info.id.clone()),
+        };
+        let mut with: Vec<&model::Item> = with
+            .iter()
+            .filter_map(|id| items.iter().copied().find(|it| it.info.id == *id))
+            .collect();
+        with.sort_by_key(|it| (it.info.line, it.info.id.clone()));
+        out.push(HeldLines {
+            kind,
+            module,
+            old,
+            new,
+            items: with.iter().map(|it| it.info.id.clone()).collect(),
+        });
+    }
+    out
 }
 
 /// The changed imports of a file that changed items depend on, for a
@@ -509,38 +769,41 @@ fn import_changes(
             .collect()
     };
     let hunks = &file.hunks;
+    // A changed line outside items in `use` declarations, or a blank one.
+    let fits = |k: usize, rows: &[(usize, usize, bool)]| {
+        let (lo, ln, outside) = rows[k];
+        let at = match hunks[k].0 {
+            '-' => names_at(&old_uses, lo),
+            '+' => names_at(&new_uses, ln),
+            _ => return false,
+        };
+        outside && (at.is_some() || hunks[k].1.trim().is_empty())
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i < hunks.len() {
-        if !matches!(hunks[i].0, '-' | '+') {
+        if !fits(i, rows) {
             i += 1;
             continue;
         }
         let start = i;
-        while i < hunks.len() && matches!(hunks[i].0, '-' | '+') {
+        while i < hunks.len() && fits(i, rows) {
             i += 1;
         }
         let run = start..i;
         // Which names the run's lines import on each side.
         let (mut old_names, mut new_names) = (BTreeSet::new(), BTreeSet::new());
         let (mut old_words, mut new_words) = (BTreeSet::new(), BTreeSet::new());
-        let mut in_uses = true;
         for k in run.clone() {
-            let (lo, ln, outside) = rows[k];
+            let (lo, ln, _) = rows[k];
             let (line, uses, names, ws) = match hunks[k].0 {
                 '-' => (lo, &old_uses, &mut old_names, &mut old_words),
                 _ => (ln, &new_uses, &mut new_names, &mut new_words),
             };
-            match names_at(uses, line) {
-                Some(n) if outside => {
-                    names.extend(n);
-                    ws.extend(words(&hunks[k].1));
-                }
-                _ => in_uses = false,
+            if let Some(n) = names_at(uses, line) {
+                names.extend(n);
+                ws.extend(words(&hunks[k].1));
             }
-        }
-        if !in_uses {
-            continue;
         }
         // Imported on the line now and not before, or the other way.
         let added: BTreeSet<&String> = new_words
@@ -557,14 +820,15 @@ fn import_changes(
             .copied()
             .filter(|it| it.info.kind != model::Kind::Mod && it.status != Status::Unchanged)
             .filter(|it| {
+                // By the name as written, or a module on the path it
+                // resolves to (`use std::fmt;` for `fmt::Debug`).
+                let refs = || it.info.sig_refs.iter().chain(&it.info.body_refs);
                 let starts = it.status != Status::Removed
                     && it.info.file == file.path
-                    && it
-                        .info
-                        .sig_refs
-                        .keys()
-                        .chain(it.info.body_refs.keys())
-                        .any(|r| added.contains(&first(r)));
+                    && refs().any(|(name, r)| {
+                        added.contains(&first(name))
+                            || r.path.split("::").any(|s| added.iter().any(|a| *a == s))
+                    });
                 let stops = it.status != Status::Added
                     && it.old_file.as_deref().unwrap_or(&it.info.file) == file.path
                     && it
@@ -917,7 +1181,12 @@ mod tests {
                 },
             );
         }
-        let (count, rest, _, imports) = outside_items(&file, [&desk].into_iter(), (old, new), true);
+        let Outside {
+            count,
+            hunks: rest,
+            imports,
+            ..
+        } = outside_items(&file, [&desk].into_iter(), (old, new), true);
         let found: Vec<(Vec<u32>, Vec<u32>, Vec<String>)> = imports
             .iter()
             .map(|i| (i.old.clone(), i.new.clone(), i.items.clone()))
@@ -932,7 +1201,8 @@ mod tests {
             "{rest:#?}"
         );
         // Without `all` (a review), imports aren't counted at all.
-        let (count, _, _, imports) = outside_items(&file, [&desk].into_iter(), (old, new), false);
+        let Outside { count, imports, .. } =
+            outside_items(&file, [&desk].into_iter(), (old, new), false);
         assert_eq!((count, imports.len()), (0, 0));
     }
 

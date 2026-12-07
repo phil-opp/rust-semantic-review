@@ -1180,7 +1180,7 @@ pub fn render_module_page(app: &App) {
         <h1><span class="kind">{}</span> {} {} {}</h1>
         <div class="sub">{} · <label><input type="checkbox" id="show-unchanged" {}> show unchanged items</label> ·
           <a class="btn" id="mod-graph"{}>Internal call graph{} ▸</a></div>
-        {}
+        {}{}
         {sections}"#,
         crate::commit_filter::banner_html(d),
         match (d.is_root(module), module.info.id.contains(':')) {
@@ -1213,6 +1213,7 @@ pub fn render_module_page(app: &App) {
                 crate::review::control_html(m)
             )
         },
+        crate::stage::module_note(d, m),
     );
     dom::set_html("view-module", &html);
 }

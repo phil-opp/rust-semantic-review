@@ -1926,7 +1926,7 @@ fn lines_outside_items_leave_out_the_lines_of_items() {
     // As `stage` makes them.
     let (o, n) = crate::item_lines(out.items.values(), &lib.path);
     lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
-    let (count, hunks, _, _) =
+    let crate::files::Outside { count, hunks, .. } =
         crate::files::outside_items(&lib, out.items.values(), (old, new), true);
     // Only the blank line 12 is outside; `B` (lines 7 to 11) shows its own
     // lines, so they are not context here.
@@ -1935,6 +1935,110 @@ fn lines_outside_items_leave_out_the_lines_of_items() {
         crate::files::changed_lines(&hunks),
         (vec![12], vec![]),
         "{hunks:#?}"
+    );
+}
+
+/// On a `stage` page, the lines of a new module that are no item's (its
+/// docs, imports, `impl` headers and closing braces, and its `mod`
+/// declaration) are staged with its items rather than shown as lines
+/// outside items. A changed inner attribute of a module whose docs did
+/// not change has no item to go with, and stays outside items.
+#[test]
+fn stage_lines_that_go_with_items() {
+    let old_lib = "//! Shapes.\nmod fill;\n";
+    let new_lib = "//! Shapes.\n#![allow(dead_code)]\nmod fill;\nmod outline;\n";
+    let outline = "//! Outlines of shapes.\n\nuse std::collections::BTreeMap;\nuse std::fmt;\n\npub struct Outline {\n    points: BTreeMap<u32, f32>,\n}\n\nimpl Outline {\n    pub fn new() -> Self {\n        Outline { points: BTreeMap::new() }\n    }\n\n    // Others follow.\n}\n\nimpl fmt::Debug for Outline {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"Outline\")\n    }\n}\n";
+    let fill = "pub fn fill() {}\n";
+    let (base, head) = (
+        write_crate(&[("src/lib.rs", old_lib), ("src/fill.rs", fill)]),
+        write_crate(&[
+            ("src/lib.rs", new_lib),
+            ("src/fill.rs", fill),
+            ("src/outline.rs", outline),
+        ]),
+    );
+    let checkout =
+        crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+    let mut out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+    let mut outside = |path: &str, old: &str, new: &str| {
+        let mut f = out.files.iter().find(|f| f.path == path).unwrap().clone();
+        // As `stage` makes them.
+        crate::attach_blank_lines(&mut out.items, path, (old, new));
+        let (o, n) = crate::item_lines(out.items.values(), path);
+        f.hunks = crate::files::hunks_apart(old, new, &o, &n);
+        crate::files::outside_items(&f, out.items.values(), (old, new), true)
+    };
+    // The new file: nothing is left outside items.
+    let new_file = outside("src/outline.rs", "", outline);
+    assert_eq!(new_file.count, 0, "{:#?}", new_file.hunks);
+    let held: Vec<(model::HeldKind, Vec<u32>, Vec<String>)> = new_file
+        .held
+        .iter()
+        .map(|h| (h.kind, h.new.clone(), h.items.clone()))
+        .collect();
+    let all: Vec<String> = [
+        "t::outline::Outline",
+        "t::outline::Outline::new",
+        "t::outline::Outline::<impl Debug>",
+        "t::outline::Outline::<impl Debug>::fmt",
+    ]
+    .map(String::from)
+    .to_vec();
+    assert_eq!(
+        held,
+        [
+            // The docs and the blank line after them, with every item.
+            (model::HeldKind::ModuleDocs, vec![1, 2], all.clone()),
+            // The header, the comment in the block and its closing brace,
+            // with the method in it (the blank line after the method is
+            // the method's).
+            (
+                model::HeldKind::ImplBlock,
+                vec![10, 15, 16],
+                vec!["t::outline::Outline::new".to_string()]
+            ),
+        ]
+    );
+    // Both imports, with the items that use them: `fmt` is used through
+    // its path.
+    let imports: Vec<(Vec<u32>, Vec<String>)> = new_file
+        .imports
+        .iter()
+        .map(|i| (i.new.clone(), i.items.clone()))
+        .collect();
+    assert_eq!(
+        imports,
+        [(
+            vec![3, 4],
+            [
+                "t::outline::Outline",
+                "t::outline::Outline::new",
+                "t::outline::Outline::<impl Debug>",
+                "t::outline::Outline::<impl Debug>::fmt",
+            ]
+            .map(String::from)
+            .to_vec()
+        )]
+    );
+    // The parent: `mod outline;` goes with the new module's items. The new
+    // inner attribute has nothing to go with: the crate's docs are
+    // unchanged.
+    let lib = outside("src/lib.rs", old_lib, new_lib);
+    let held: Vec<(model::HeldKind, Option<&str>, Vec<u32>)> = lib
+        .held
+        .iter()
+        .map(|h| (h.kind, h.module.as_deref(), h.new.clone()))
+        .collect();
+    assert_eq!(
+        held,
+        [(model::HeldKind::ModDecl, Some("t::outline"), vec![4])]
+    );
+    assert_eq!(lib.held[0].items, all);
+    assert_eq!(lib.count, 1, "{:#?}", lib.hunks);
+    assert!(
+        lib.hunks.iter().any(|l| l.1 == "#![allow(dead_code)]"),
+        "{:#?}",
+        lib.hunks
     );
 }
 
@@ -1960,7 +2064,7 @@ fn blank_lines_between_items_go_with_them() {
         crate::attach_blank_lines(&mut out.items, &lib.path, (old, new));
         let (o, n) = crate::item_lines(out.items.values(), &lib.path);
         lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
-        let (count, hunks, _, _) =
+        let crate::files::Outside { count, hunks, .. } =
             crate::files::outside_items(&lib, out.items.values(), (old, new), true);
         (count, hunks, out.items)
     };
