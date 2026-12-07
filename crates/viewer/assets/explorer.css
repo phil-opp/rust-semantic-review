@@ -618,7 +618,11 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .card-h .grow { flex: 1; }
 .card-h .x { cursor: pointer; color: var(--muted); padding: 0 4px; font-size: 16px; line-height: 1; }
 .card-h .x:hover { color: var(--removed); }
-.card-loc { padding: 0 10px; font: 12px var(--mono); color: var(--muted); }
+/* `anywhere`: a path segment longer than the card still breaks inside it
+   (the module tag wraps after `::`, see canvas/card.rs). */
+.card-loc { padding: 0 10px; font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+/* A wrapped module tag keeps its padding and corners on each line. */
+.card-loc .mod-tag { -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 /* A card's module, tinted in a hue of its own (`--mod-hue`, see
    canvas/card.rs), so that one module's cards can be told apart without
    frames around them. */
