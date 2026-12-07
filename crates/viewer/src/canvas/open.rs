@@ -12,6 +12,7 @@ use crate::data::{Data, changed};
 use crate::{App, View, dom, toast};
 use model::{Item, Kind};
 use std::collections::HashMap;
+use web_sys::Element;
 
 /// Places `id` on the canvas, next to the card of `from` if given.
 pub fn open(app: &mut App, id: &str, from: Option<&str>, switch_view: bool) {
@@ -332,6 +333,63 @@ fn flash(gid: u32) {
             dom::toggle_class(&el, "flash", true);
         }
     });
+}
+
+/// After a click on a connector at `at` (client coordinates): moves the
+/// view to the connector's end farther from the click, the call site in
+/// the caller's card or where it meets the callee's card. `hit` is the
+/// connector's hit area (see [`draw_edges`]).
+pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) {
+    const MARGIN: f64 = 24.0;
+    let Some(conn) = dom::closest(hit, ".conn") else {
+        return;
+    };
+    let gid = |k: &str| dom::data(&conn, k).and_then(|g| g.parse::<u32>().ok());
+    let ends: Vec<f64> = dom::data(hit, "ends")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let (Some(a), Some(b), &[x1, y1, x2, y2]) = (gid("a"), gid("b"), ends.as_slice()) else {
+        return;
+    };
+    let Some(vp) = dom::by_id("viewport") else {
+        return;
+    };
+    let r = vp.get_bounding_client_rect();
+    let d = app.d.clone();
+    let c = &mut app.s.canvas;
+    let p = (
+        (at.0 - r.left() - c.pan.x) / c.pan.k,
+        (at.1 - r.top() - c.pan.y) / c.pan.k,
+    );
+    let dist = |x: f64, y: f64| (x - p.0).hypot(y - p.1);
+    let (gid, x, y) = if dist(x1, y1) > dist(x2, y2) {
+        (a, x1, y1)
+    } else {
+        (b, x2, y2)
+    };
+    let Some(gi) = c.by_gid(gid) else { return };
+    let g = &c.groups[gi];
+    let k = c.pan.k;
+    // The card centered (or from its left edge or head, where it is larger
+    // than the view), unless that leaves the end out of view. In a card
+    // taller than the view, the end a third down the view, so that the code
+    // after a call site is in view too, but no further down than the head.
+    let h = height_of(&d, g);
+    c.pan.x = super::zoom::show_along(g.x, width_of(g), k, r.width());
+    let sx = x * k + c.pan.x;
+    if sx < MARGIN || sx > r.width() - MARGIN {
+        c.pan.x = r.width() / 2.0 - x * k;
+    }
+    c.pan.y = super::zoom::show_along(g.y, h, k, r.height());
+    let sy = y * k + c.pan.y;
+    if sy < MARGIN || sy > r.height() - MARGIN {
+        c.pan.y = (r.height() / 3.0 - y * k).min(MARGIN - g.y * k);
+    }
+    apply_pan(c);
+    draw_edges(app);
+    flash(gid);
 }
 
 /// Moves the view to a card: always if `force`, otherwise only if the card
