@@ -4,7 +4,7 @@ The [README](../README.md) has the commands and options. This page has the detai
 
 ## Command line
 
-All commands write `rust-semantic-review.html` (change it with `-o`). Open that file in a browser. `--json analysis.json` also writes the raw analysis. `--syntax-only` skips the rust-analyzer step, which makes the run faster but leaves method calls and calls inside macros unresolved (see [Limitations](how-it-works.md#limitations)).
+All commands write `rust-semantic-review.html` (change it with `-o`). When run in a terminal, they then open it in the browser with the system's handler for HTML files (`xdg-open`, `open` on macOS). They don't in CI (`CI` is set), over SSH, without a display, or when the output isn't a terminal, as in a script; `--open` opens it anyway and `--no-open` never does. For `stage`, the page of the changes to stage is opened, which links the page of the staged ones. `--json analysis.json` also writes the raw analysis. `--syntax-only` skips the rust-analyzer step, which makes the run faster but leaves method calls and calls inside macros unresolved (see [Limitations](how-it-works.md#limitations)).
 
 In a sandboxed environment, `--trust-project-code` (or `RUST_SEMANTIC_REVIEW_TRUST_PROJECT_CODE=1`) lets rust-analyzer run the project's build scripts and procedural macros. It then also resolves calls involving generated code, such as types from `include!(concat!(env!("OUT_DIR"), …))` or items produced by proc macros. See [Safety](how-it-works.md#safety).
 
