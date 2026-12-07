@@ -1912,9 +1912,10 @@ impl Data {
                 (false, false) => "",
             }
         );
+        // A long path wraps after a `/` rather than past a card's edge.
         let where_ = format!(
             "{}:{}{}",
-            esc(&it.info.file),
+            esc(&it.info.file).replace('/', "/<wbr>"),
             it.info.line,
             crate::threads::summary_note(&threads)
         );

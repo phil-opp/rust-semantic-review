@@ -160,8 +160,19 @@ fn mod_tag(d: &Data, m: &str) -> String {
     format!(
         r#"<span class="mod-tag" style="--mod-hue:{}">{}</span>"#,
         mod_hue(m),
-        esc(&d.mod_label(m))
+        mod_label_wrapping(&d.mod_label(m))
     )
+}
+
+/// A module label ("mod a::b::c") for a card: a long path wraps after a
+/// `::` instead of running past the card's edge, and the kind stays on the
+/// line of the path's start.
+fn mod_label_wrapping(label: &str) -> String {
+    let (kind, path) = match label.split_once(' ') {
+        Some((kind, path)) => (format!("{}&nbsp;", esc(kind)), path),
+        None => (String::new(), label),
+    };
+    format!("{kind}{}", esc(path).replace("::", "::<wbr>"))
 }
 
 /// The hue of the module `m`'s tags: one of twelve, from a hash of its
@@ -517,6 +528,15 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_labels_wrap_after_path_separators() {
+        assert_eq!(
+            mod_label_wrapping("mod a::b_c::d"),
+            "mod&nbsp;a::<wbr>b_c::<wbr>d"
+        );
+        assert_eq!(mod_label_wrapping("shapes"), "shapes");
+    }
 
     #[test]
     fn module_tags_keep_their_hue() {
