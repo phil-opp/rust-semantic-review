@@ -475,11 +475,13 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #cards .pan-spot .ln, #cards .pan-spot .no, #cards pre.pan-spot, #cards .sig.pan-spot, #cards .sbs.pan-spot { cursor: grab; }
 #viewport.panning .pan-spot, #viewport.panning .pan-spot * { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-/* Zoomed out, lines and their dashes keep the width they have at 100% on
-   screen, instead of thinning to a fraction of a pixel and fading away:
-   each width below is multiplied by `--line`. Lengths in `calc()` have
-   units, since Firefox refuses unitless ones in `stroke-dasharray`. */
-#world { --line: max(1, calc(1 / var(--k, 1))); }
+/* Zoomed out, lines and their dashes get thinner on screen more slowly
+   than the zoom, instead of thinning to a fraction of a pixel and fading
+   away: a 1.6 pixel line is 1.3 pixels wide at 50% and 1 pixel at 20%
+   (instead of 0.8 and 0.3). Each width below is multiplied by `--line`.
+   Lengths in `calc()` have units, since Firefox refuses unitless ones in
+   `stroke-dasharray`. */
+#world { --line: max(1, pow(calc(1 / var(--k, 1)), .7)); }
 /* A double click on a card's header glides to it. */
 #world.zooming { transition: transform .25s ease-out; }
 @media (prefers-reduced-motion: reduce) { #world.zooming { transition: none; } }
