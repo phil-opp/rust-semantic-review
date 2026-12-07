@@ -381,6 +381,19 @@ pub(crate) enum Related {
     PublicApi,
 }
 
+impl Related {
+    /// The kind of a card's button, by its `data-act`.
+    pub(crate) fn of_act(act: &str) -> Option<Related> {
+        match act {
+            "callees" => Some(Related::Callees),
+            "callers" => Some(Related::Callers),
+            "uses" => Some(Related::UsedBy),
+            "public-api" => Some(Related::PublicApi),
+            _ => None,
+        }
+    }
+}
+
 /// Opens callees, callers or users of an item next to its card.
 /// A second click closes what the first one opened.
 pub(crate) fn expand(app: &mut App, id: &str, kind: Related) {

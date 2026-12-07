@@ -1,7 +1,7 @@
 //! Clicks, drags, wheel and toggle events on the canvas.
 
 use super::{
-    Drag, RESIZE_MAX, RESIZE_MIN, apply_pan, card_el,
+    Canvas, Drag, RESIZE_MAX, RESIZE_MIN, apply_pan, card_el,
     edges::draw_edges,
     layout::{arrange_by_calls, arrange_by_module, fit_view},
     open::{Related, close_tab, expand, members_as_tabs},
@@ -68,10 +68,7 @@ pub fn on_click(app: &mut App, el: &Element) -> bool {
     {
         let id = app.s.canvas.groups[gi].active.clone();
         match dom::data(&b, "act").as_deref() {
-            Some("callees") => expand(app, &id, Related::Callees),
-            Some("callers") => expand(app, &id, Related::Callers),
-            Some("uses") => expand(app, &id, Related::UsedBy),
-            Some("public-api") => expand(app, &id, Related::PublicApi),
+            Some(act) if let Some(kind) = Related::of_act(act) => expand(app, &id, kind),
             Some("tabs") => members_as_tabs(app, &id),
             Some("expand") => {
                 app.s.canvas.groups[gi].expanded.insert(id);
@@ -654,13 +651,33 @@ pub fn on_pointer_move(app: &mut App, ev: &PointerEvent) {
                 && let Some(el) = dom::target_element(ev)
             {
                 hover_spot(&el, x, y);
-                super::edges::hover_card(
-                    dom::closest(&el, "#cards .card")
-                        .and_then(|card| dom::data(&card, "gid"))
-                        .and_then(|g| g.parse().ok()),
-                );
+                super::edges::hover(hovered(c, &el));
             }
         }
+    }
+}
+
+/// What the mouse over `el` points at: a card, and if it is over the
+/// card's pressed "calls", "callers", "used by" or "public API" button,
+/// the cards that a click would close.
+fn hovered(c: &Canvas, el: &Element) -> super::edges::Hover {
+    let card = dom::closest(el, "#cards .card")
+        .and_then(|card| dom::data(&card, "gid"))
+        .and_then(|g| g.parse::<u32>().ok());
+    let (opened, linked) = match (
+        card.and_then(|g| c.by_gid(g)),
+        dom::closest(el, "button.on[data-act]"),
+    ) {
+        (Some(gi), Some(b)) => match dom::data(&b, "act").as_deref().and_then(Related::of_act) {
+            Some(kind) => c.expansion_cards(&c.groups[gi].active, kind),
+            None => Default::default(),
+        },
+        _ => Default::default(),
+    };
+    super::edges::Hover {
+        card,
+        opened,
+        linked,
     }
 }
 

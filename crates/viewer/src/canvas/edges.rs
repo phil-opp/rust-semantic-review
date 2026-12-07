@@ -1181,43 +1181,84 @@ pub fn draw_edges(app: &App) {
         ),
     );
     draw_frames(app, &rects);
-    HOVERED.with(|h| show_hovered(h.get()));
+    HOVERED.with(|h| show_hovered(&h.borrow()));
 }
 
 /// Opens a connector's group: the cards it connects in `data-a` and
-/// `data-b`, for [`hover_card`].
+/// `data-b`, for [`hover`].
 fn conn_group(c: &Conn) -> String {
     format!(r#"<g class="conn" data-a="{}" data-b="{}">"#, c.a.0, c.b.0)
 }
 
-thread_local! {
+/// What the mouse is over on the canvas.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Hover {
     /// The card under the mouse, whose connectors stand out.
-    static HOVERED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    pub card: Option<u32>,
+    /// With the mouse over a pressed "calls", "callers", "used by" or
+    /// "public API" button: the cards (by group) that a click would close.
+    /// They are outlined, and only the connectors among them and the
+    /// hovered card stand out.
+    pub opened: Vec<u32>,
+    /// Cards that were open already but got a connector from the same
+    /// click; those connectors stand out too.
+    pub linked: Vec<u32>,
 }
 
-/// With the mouse over the card `gid` (or none), shows its connectors in
-/// front and dims the others, so that they can be followed where many
-/// run side by side.
-pub(super) fn hover_card(gid: Option<u32>) {
-    if HOVERED.with(|h| h.replace(gid)) != gid {
-        show_hovered(gid);
+thread_local! {
+    static HOVERED: std::cell::RefCell<Hover> = std::cell::RefCell::new(Hover::default());
+}
+
+/// With the mouse over a card (or none), shows its connectors in front and
+/// dims the others, so that they can be followed where many run side by
+/// side.
+pub(super) fn hover(h: Hover) {
+    let changed = HOVERED.with(|cur| {
+        let changed = *cur.borrow() != h;
+        if changed {
+            *cur.borrow_mut() = h;
+        }
+        changed
+    });
+    if changed {
+        HOVERED.with(|cur| show_hovered(&cur.borrow()));
     }
 }
 
-fn show_hovered(gid: Option<u32>) {
+fn show_hovered(h: &Hover) {
     let Some(edges) = dom::by_id("edges") else {
         return;
     };
-    let gid = gid.map(|g| g.to_string());
+    let card = h.card.map(|g| g.to_string());
+    let button = !h.opened.is_empty() || !h.linked.is_empty();
+    let group: Vec<String> = h
+        .card
+        .iter()
+        .chain(&h.opened)
+        .chain(&h.linked)
+        .map(|g| g.to_string())
+        .collect();
     let mut any = false;
     for el in dom::query_all("#edges .conn") {
-        let hot = gid.as_deref().is_some_and(|g| {
-            dom::data(&el, "a").as_deref() == Some(g) || dom::data(&el, "b").as_deref() == Some(g)
-        });
+        let (a, b) = (dom::data(&el, "a"), dom::data(&el, "b"));
+        let hot = if button {
+            // Only the connectors the click added, which run among these cards.
+            [&a, &b]
+                .iter()
+                .all(|g| g.as_ref().is_some_and(|g| group.contains(g)))
+        } else {
+            card.is_some() && (a == card || b == card)
+        };
         any |= hot;
         dom::toggle_class(&el, "hot", hot);
     }
     dom::toggle_class(&edges, "focus", any);
+    for el in dom::query_all("#cards .card") {
+        let opened = dom::data(&el, "gid")
+            .and_then(|g| g.parse::<u32>().ok())
+            .is_some_and(|g| h.opened.contains(&g));
+        dom::toggle_class(&el, "opened-hover", opened);
+    }
 }
 
 /// Approximate width of a character of the labels' font, in pixels.
