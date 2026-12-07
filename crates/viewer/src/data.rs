@@ -1664,7 +1664,19 @@ impl Data {
                 })
                 .collect()
         };
-        let row_line_html = |r: usize| -> String {
+        // The items whose references already have their label (see
+        // `code::quiet_labels`), in the order the rows are rendered.
+        let labeled: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+        // A line's code, with its labels: none on the base side, which
+        // only shows what the PR removes, and on the PR's side only the
+        // first of each item's shown references. A line in a fold isn't
+        // shown, so it takes no label from the lines after it.
+        let quiet = |html: String, base: bool, shown: bool| -> String {
+            crate::code::quiet_labels(&html, |id| {
+                !base && (!shown || labeled.borrow_mut().insert(id.to_string()))
+            })
+        };
+        let row_line_html = |r: usize, shown: bool| -> String {
             let (o, n) = rows[r];
             if split {
                 let same = !changed_row(&(o, n));
@@ -1708,7 +1720,7 @@ impl Data {
                             } else {
                                 String::new()
                             },
-                            nonempty(code(i))
+                            nonempty(quiet(code(i), side == "o", shown))
                         )
                     }
                     None => {
@@ -1755,14 +1767,14 @@ impl Data {
                     } else {
                         String::new()
                     },
-                    nonempty(code)
+                    nonempty(quiet(code, tag == '-', shown))
                 )
             }
         };
         // One row of the diff, with the threads on its line.
-        let row_html = |r: usize| -> String {
+        let row_html = |r: usize, shown: bool| -> String {
             let list = threads_at(r);
-            row_line_html(r)
+            row_line_html(r, shown)
                 + &crate::threads::row_html(self, &list, split)
                 + &lnotes.boxes_at(self, &row_lines(r))
         };
@@ -1831,7 +1843,7 @@ impl Data {
                 "GitHub ↗",
                 "this change",
             );
-            let lines: String = part.map(&row_html).collect();
+            let lines: String = part.map(|r| row_html(r, true)).collect();
             match crate::review::hunk_controls(&it.info.id, &olds, &news) {
                 // Outside review mode, a change has no link of its own: the
                 // item's link (in a card's header or an item's row) leads to
@@ -1847,8 +1859,9 @@ impl Data {
         let mut r = 0;
         for g in &gaps {
             body += &part_html(r..g.start);
-            let inner: String = g.clone().map(&row_html).collect();
-            if unfolded.contains(&g.start) {
+            let shown = unfolded.contains(&g.start);
+            let inner: String = g.clone().map(|r| row_html(r, shown)).collect();
+            if shown {
                 body += &inner;
             } else {
                 folded += 1;
@@ -1945,9 +1958,10 @@ impl Data {
                 (false, false) => "",
             }
         );
+        // A long path wraps after a `/` rather than past a card's edge.
         let where_ = format!(
             "{}:{}{}",
-            esc(&it.info.file),
+            esc(&it.info.file).replace('/', "/<wbr>"),
             it.info.line,
             crate::threads::summary_note(&threads)
         );

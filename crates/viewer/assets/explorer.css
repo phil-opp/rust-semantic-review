@@ -23,13 +23,14 @@
   --fn: light-dark(#8f6529, #e0b27a);
   /* Call connectors on the canvas, one color per callee, after the
      Okabe-Ito palette: the first four stay apart with red-green color
-     vision deficiencies (checked with the Machado et al. simulation). */
+     vision deficiencies (checked with the Machado et al. simulation).
+     Each has at least 4:1 contrast to the canvas (`--bg-alt`). */
   --call-0: var(--fn);
   --call-1: light-dark(#0072b2, #56b4e9);
   --call-2: light-dark(#333333, #e6e6e6);
-  --call-3: light-dark(#c4709f, #e58bc0);
+  --call-3: light-dark(#b8538c, #e58bc0);
   /* Last: with red-green deficiencies, close to --call-0. */
-  --call-4: light-dark(#d55e00, #ff7a3d);
+  --call-4: light-dark(#c35600, #ff7a3d);
   --mod: light-dark(#366ea6, #79b0ec);
   --macro: light-dark(#067d00, #6fd36f);
   --kw: light-dark(#8959a8, #c49be6);
@@ -315,13 +316,15 @@ details.src.src-chg > summary b { color: var(--changed); }
 a.ref:hover { text-decoration: underline; }
 .cg-num { color: var(--link); cursor: pointer; }
 .cg-num:hover { text-decoration: underline; }
-/* In source views: names of items the PR adds. */
+/* In source views: names of items the PR adds, and calls of functions it
+   changes. Only the first one of an item in a source has the label
+   (`code::quiet_labels`); the others (`rep`) keep the underline. */
 .ref.new { font-weight: 700; text-decoration: underline 2px var(--added); text-underline-offset: 3px; }
-.ref.new::after, .ref.chg::after { content: "new"; display: inline-block; font-family: var(--sans); font-size: 9px; font-weight: 700; line-height: 0; vertical-align: super; margin-left: 1px; color: var(--added); }
+.ref.new:not(.rep)::after, .ref.chg:not(.rep)::after { content: "new"; display: inline-block; font-family: var(--sans); font-size: 9px; font-weight: 700; line-height: 0; vertical-align: super; margin-left: 1px; color: var(--added); }
 .ref.chg { font-weight: 700; text-decoration: underline 2px var(--changed); text-underline-offset: 3px; }
-.ref.chg::after { content: "changed"; color: var(--changed); }
-.reviewing .ref.new.rv-ok::after { content: "new ✓"; color: var(--reviewed); }
-.reviewing .ref.chg.rv-ok::after { content: "changed ✓"; color: var(--reviewed); }
+.ref.chg:not(.rep)::after { content: "changed"; color: var(--changed); }
+.reviewing .ref.new.rv-ok:not(.rep)::after { content: "new ✓"; color: var(--reviewed); }
+.reviewing .ref.chg.rv-ok:not(.rep)::after { content: "changed ✓"; color: var(--reviewed); }
 .ref.ext { color: inherit; border-bottom: 1px dotted var(--border); cursor: help; }
 .ref.on-canvas { background: var(--highlight); box-shadow: 0 0 0 1px var(--highlight); }
 .title-name { font-family: var(--mono); font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
@@ -472,21 +475,26 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #cards .pan-spot .ln, #cards .pan-spot .no, #cards pre.pan-spot, #cards .sig.pan-spot, #cards .sbs.pan-spot { cursor: grab; }
 #viewport.panning .pan-spot, #viewport.panning .pan-spot * { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+/* Zoomed out, lines and their dashes keep the width they have at 100% on
+   screen, instead of thinning to a fraction of a pixel and fading away:
+   each width below is multiplied by `--line`. Lengths in `calc()` have
+   units, since Firefox refuses unitless ones in `stroke-dasharray`. */
+#world { --line: max(1, calc(1 / var(--k, 1))); }
 /* A double click on a card's header glides to it. */
 #world.zooming { transition: transform .25s ease-out; }
 @media (prefers-reduced-motion: reduce) { #world.zooming { transition: none; } }
 #edges, #frames { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 #canvas-empty { position: absolute; inset: 40px; display: flex; align-items: center; justify-content: center; color: var(--muted); text-align: center; pointer-events: none; }
-.frame rect { fill: none; stroke: var(--mod); stroke-width: 1.5; }
+.frame rect { fill: none; stroke: var(--mod); stroke-width: calc(1.5px * var(--line)); }
 .frame rect.frame-bg { fill: var(--bg); fill-opacity: .55; stroke: none; }
-.frame rect.priv { stroke: var(--private); stroke-dasharray: 6 4; stroke-width: 1; }
+.frame rect.priv { stroke: var(--private); stroke-dasharray: calc(6px * var(--line)) calc(4px * var(--line)); stroke-width: calc(1px * var(--line)); }
 .frame text { font: 600 13px var(--mono); fill: var(--mod); }
 /* Module frames are moved by their border or their name. */
 .frame rect.frame-grip { stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: grab; }
 .frame text[data-frame] { pointer-events: auto; cursor: grab; user-select: none; }
 .card-h, .card-tabs, .card-loc { cursor: grab; }
 .frame text.priv { fill: var(--private); font-size: 11px; font-weight: 400; }
-.edge { fill: none; stroke-width: 1.6; }
+.edge { --w: 1.6px; fill: none; stroke-width: calc(var(--w) * var(--line)); }
 .edge.call { stroke: var(--fn); }
 /* A callee card and the names that call it, in the color of the
    connectors into it. */
@@ -506,27 +514,30 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .edge.call.c3 { stroke: var(--call-3); } .join.c3 { fill: var(--call-3); }
 .edge.call.c4 { stroke: var(--call-4); } .join.c4 { fill: var(--call-4); }
 /* Further call sites of one callee, up to where they join the connector. */
-.edge.call.branch { stroke-dasharray: 5 4; }
+.edge.call.branch { stroke-dasharray: calc(5px * var(--line)) calc(4px * var(--line)); }
 /* A call through an item without a card: dashed from where the caller
    calls that item (its name outlined), with a "via" label to open it. */
-.edge.call.via { stroke-dasharray: 9 3 2 3; }
+.edge.call.via { stroke-dasharray: calc(9px * var(--line)) calc(3px * var(--line)) calc(2px * var(--line)) calc(3px * var(--line)); }
 .ref.via-site[data-callc] { color: var(--callc-text); outline: 1px dashed var(--callc); outline-offset: 1px; border-radius: 2px; }
 .via-tag { pointer-events: auto; cursor: pointer; }
 .via-tag rect { fill: var(--bg); stroke: var(--callc); stroke-width: 1.2; }
 .via-tag text { fill: var(--callc-text); font: 11px var(--mono); text-anchor: middle; }
 .via-tag:hover rect { fill: color-mix(in srgb, var(--callc) 14%, var(--bg)); }
-.edge.use { stroke: var(--type); stroke-dasharray: 2 4; }
-.edge.member { stroke: var(--border); stroke-width: 1.2; }
-.edge.link { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 1 3; }
-.edge.hot { stroke-width: 3; }
+.edge.use { stroke: var(--type); stroke-dasharray: calc(2px * var(--line)) calc(4px * var(--line)); }
+/* Gray, but with 3:1 contrast to the canvas, as for any graphic. */
+.edge.member { --w: 1.2px; stroke: light-dark(#818b98, #6e7781); }
+.edge.link { --w: 1px; stroke: var(--muted); stroke-dasharray: calc(1px * var(--line)) calc(3px * var(--line)); }
+.edge.hot { --w: 3px; }
 /* A connector drawn over a longer one: a bit bolder, with a gap in the
    one below. */
-.edge.over { stroke-width: 2.2; }
-.edge-gap { fill: none; stroke: var(--bg-alt); stroke-width: 7; }
+.edge.over { --w: 2.2px; }
+.edge-gap { fill: none; stroke: var(--bg-alt); stroke-width: calc(7px * var(--line)); }
 /* The connectors of the card under the mouse stand out, the others fade
-   (`hover_card` in canvas/edges.rs). */
+   (`hover` in canvas/edges.rs). Over a pressed "calls", "callers", "used
+   by" or "public API" button, only the connectors that its click added
+   stand out, and the cards it opened are outlined. */
 #edges.focus .conn:not(.hot) { opacity: .15; }
-#edges.focus .conn.hot .edge { stroke-width: 2.6; }
+#edges.focus .conn.hot .edge { --w: 2.6px; }
 .card {
   position: absolute; width: 580px; background: var(--bg); border: 1px solid var(--border);
   border-radius: 10px; box-shadow: var(--shadow); cursor: default;
@@ -562,10 +573,11 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #world.far .frame text.priv { font-size: min(calc(10px / var(--k)), 14px); transform: none; }
 /* Arrow heads get smaller there more slowly than the zoom, so that they
    can still be seen: 4.5 pixels on screen at 25% instead of 2.8. They
-   grow from their tip, past the marker's own box. The lines keep their
-   width. */
+   grow from their tip, past the marker's own box. A marker is sized by
+   its line's width, which `--line` raises, so the scale takes that back. */
 #world marker { overflow: visible; }
-#world.far marker path { transform-origin: 10px 5px; transform: scale(pow(calc(.6 / var(--k)), .55)); }
+#world marker path { transform-origin: 10px 5px; transform: scale(calc(1 / var(--line))); }
+#world.far marker path { transform: scale(calc(pow(calc(.6 / var(--k)), .55) / var(--line))); }
 .frame .fr-short, #world.far .frame .fr-full { display: none; }
 #world.far .frame .fr-short { display: inline; }
 .card-rs { position: absolute; top: 0; bottom: 0; right: -5px; width: 10px; cursor: ew-resize; z-index: 1; }
@@ -584,7 +596,7 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .card.cs-unchanged { border-top: 4px solid var(--border); opacity: .93; }
 .card.context .card-b { font-size: 13px; }
 .card.flash { animation: flash 1s ease-out; }
-.card.hover-target { outline: 3px solid var(--highlight); }
+.card.hover-target, .card.opened-hover { outline: 3px solid var(--highlight); }
 @keyframes flash { from { box-shadow: 0 0 0 6px var(--highlight); } to { box-shadow: var(--shadow); } }
 .card-tabs { display: flex; gap: 2px; padding: 4px 4px 0; background: var(--panel); border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .card-tab { font: 12px var(--mono); padding: 3px 8px; border: 1px solid transparent; border-bottom: none; border-radius: 5px 5px 0 0; cursor: pointer; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
@@ -618,7 +630,11 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .card-h .grow { flex: 1; }
 .card-h .x { cursor: pointer; color: var(--muted); padding: 0 4px; font-size: 16px; line-height: 1; }
 .card-h .x:hover { color: var(--removed); }
-.card-loc { padding: 0 10px; font: 12px var(--mono); color: var(--muted); }
+/* `anywhere`: a path segment longer than the card still breaks inside it
+   (the module tag wraps after `::`, see canvas/card.rs). */
+.card-loc { padding: 0 10px; font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+/* A wrapped module tag keeps its padding and corners on each line. */
+.card-loc .mod-tag { -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 /* A card's module, tinted in a hue of its own (`--mod-hue`, see
    canvas/card.rs), so that one module's cards can be told apart without
    frames around them. */
@@ -1591,17 +1607,21 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgraph .cg-roots code { font: 600 15px var(--mono); }
 .cgraph .cg-title { font: 600 15px var(--sans); }
 .cgraph > .cg-sub, .cgraph > .cg-facts { grid-column: 1 / -1; }
-.cg-sub { display: flex; flex-wrap: wrap; gap: 4px 12px; font: 13px var(--sans); }
-.cg-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin-top: 6px; font: 13px var(--sans); }
+.cg-sub { display: flex; flex-wrap: wrap; gap: 4px 12px; font: 14px var(--sans); }
+/* The calls and lists are what a graph's card is about: their names at
+   the size of body text, their modules a step quieter. */
+.cg-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin-top: 8px; font: 14px var(--sans); }
+.cg-facts code { font-size: 14px; }
+.cg-facts .cgi-mod code { font-size: 13px; }
 .cg-extra .cg-facts { display: block; }
-.cg-label { color: var(--muted); padding-top: 1px; }
+.cg-label { color: var(--muted); padding-top: 1px; font-size: 13px; }
 .cg-val { min-width: 0; overflow-wrap: anywhere; }
 .cg-bul { margin: 0; padding-left: 18px; }
 /* One name per line; a name longer than the line wraps. */
 .cg-bul li { margin: 2px 0; overflow-wrap: anywhere; }
 /* Calls: one guide line per level of depth. */
 .cg-tree { list-style: none; margin: 0; padding: 0; }
-.cg-tree li { margin: 0; padding: 1px 0 1px calc(var(--depth, 0) * 18px);
+.cg-tree li { margin: 0; padding: 2px 0 2px calc(var(--depth, 0) * 18px);
   background: repeating-linear-gradient(to right, transparent 0 5px, color-mix(in srgb, var(--border) 60%, transparent) 5px 6px, transparent 6px 18px) no-repeat 0 0 / calc(var(--depth, 0) * 18px) 100%; }
 .cg-tree li .badge, .cg-bul li .badge, .cg-tree li .api, .cg-bul li .api { margin-left: 8px; }
 .cgraph .cg-roots .badge, .cgraph .cg-roots .vis { margin-left: 4px; }
