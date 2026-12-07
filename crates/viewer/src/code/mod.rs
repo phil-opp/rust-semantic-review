@@ -11,7 +11,7 @@ pub use docs_diff::{
     Seg, docs_compare_html, docs_diff_segs, mark_changed_lines, mark_removed_spans, mark_spans,
     markdown_diff_segs, marked_html,
 };
-pub use highlight::{Links, code_html, field_line, field_tag, ref_tag, std_docs_url};
+pub use highlight::{Links, code_html, field_line, field_tag, quiet_labels, ref_tag, std_docs_url};
 pub use markdown::{doc_sections, docs_html, first_paragraph, is_long_docs, markdown_file_html};
 pub use sig_diff::{note_html, sig_diff_html, structured_diff_html};
 
