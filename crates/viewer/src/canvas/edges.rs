@@ -599,6 +599,9 @@ struct Paths {
     /// Where a label of the connector goes: halfway along the longest
     /// straight run of `main`, or halfway along a curve.
     label: (f64, f64),
+    /// Where `main` starts (at the first call site) and ends (at the card
+    /// of `b`): the places a click on the connector jumps between.
+    ends: [(f64, f64); 2],
 }
 
 /// Where a connector through a gap meets the cards on either side, along
@@ -714,6 +717,9 @@ fn conn_path(c: &Conn, ends: Ends, lane: f64, detour: Option<&[(f64, f64)]>) -> 
                     len(x).total_cmp(&len(y))
                 })
                 .map_or(p, |w| ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0));
+            if let (Some(&s), Some(&e)) = (points.first(), points.last()) {
+                out.ends = [s, e];
+            }
             out.lines.push(points);
             // Further call sites run into the main connector's lane and
             // join it where its run along the lane is straight (its bends
@@ -740,6 +746,7 @@ fn conn_path(c: &Conn, ends: Ends, lane: f64, detour: Option<&[(f64, f64)]>) -> 
             let curve = site_curve(c.a.1, y, c.b.1);
             out.main = cubic_d(curve);
             out.label = cubic_mid(curve);
+            out.ends = [curve[0], curve[3]];
             for &y in &c.more_sites {
                 out.branches.push_str(&cubic_d(site_curve(c.a.1, y, c.b.1)));
                 out.branches.push(' ');
@@ -749,6 +756,7 @@ fn conn_path(c: &Conn, ends: Ends, lane: f64, detour: Option<&[(f64, f64)]>) -> 
             let curve = edge_curve(c.a.1, c.b.1);
             out.main = cubic_d(curve);
             out.label = cubic_mid(curve);
+            out.ends = [curve[0], curve[3]];
         }
     }
     out
@@ -1148,6 +1156,13 @@ pub fn draw_edges(app: &App) {
                 colors[i]
             ));
         }
+        // Wider than the line and invisible, so that it is easy to hit: a
+        // click jumps to the end farther from the click (see `follow`).
+        let [(x1, y1), (x2, y2)] = paths.ends;
+        out.push_str(&format!(
+            r#"<path class="edge-hit" d="{} {}" data-ends="{x1:.1},{y1:.1},{x2:.1},{y2:.1}"><title>{title}. Click to go to the other end.</title></path>"#,
+            paths.branches, paths.main
+        ));
         out.push_str("</g>");
     }
     // Labels of calls through items without a card, over the connectors.

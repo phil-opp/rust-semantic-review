@@ -797,7 +797,10 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         show_on_canvas(app, &nav::OnCanvas::Impact(id));
         return;
     }
-    if dom::closest(el, "#view-canvas").is_some() && canvas::on_click(app, el) {
+    let at = ev
+        .dyn_ref::<web_sys::MouseEvent>()
+        .map_or((0.0, 0.0), |m| (m.client_x() as f64, m.client_y() as f64));
+    if dom::closest(el, "#view-canvas").is_some() && canvas::on_click(app, el, at) {
         return;
     }
     if dom::closest(el, "#view-calls").is_some() && calls::on_click(app, el) {

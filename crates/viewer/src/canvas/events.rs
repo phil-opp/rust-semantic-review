@@ -4,7 +4,7 @@ use super::{
     Drag, RESIZE_MAX, RESIZE_MIN, apply_pan, card_el,
     edges::draw_edges,
     layout::{arrange_by_calls, arrange_by_module, fit_view},
-    open::{Related, close_tab, expand, members_as_tabs},
+    open::{Related, close_tab, expand, follow, members_as_tabs},
     place, render, set_privacy_view, visible, zoom,
 };
 use crate::data::within;
@@ -36,14 +36,20 @@ enum Lift {
     Frame(String),
 }
 
-/// Handles a click inside the canvas. Returns whether it was consumed.
-pub fn on_click(app: &mut App, el: &Element) -> bool {
+/// Handles a click inside the canvas, at `at` (client coordinates).
+/// Returns whether it was consumed.
+pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
     // The label of a call through an item without a card: opens that
     // item's card next to the caller's.
     if let Some(tag) = dom::closest(el, "[data-via]") {
         let via = dom::data(&tag, "via").unwrap_or_default();
         let from = dom::data(&tag, "from");
         super::open(app, &via, from.as_deref(), false);
+        return true;
+    }
+    // A connector: jumps to its other end.
+    if let Some(hit) = dom::closest(el, ".edge-hit") {
+        follow(app, &hit, at);
         return true;
     }
     let gid = dom::closest(el, ".card")
