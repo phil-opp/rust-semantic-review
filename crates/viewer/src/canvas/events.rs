@@ -73,6 +73,10 @@ pub fn on_click(app: &mut App, el: &Element) -> bool {
             Some("uses") => expand(app, &id, Related::UsedBy),
             Some("public-api") => expand(app, &id, Related::PublicApi),
             Some("tabs") => members_as_tabs(app, &id),
+            Some("isolate") => {
+                let gid = app.s.canvas.groups[gi].gid;
+                super::isolate::toggle(app, gid);
+            }
             Some("expand") => {
                 app.s.canvas.groups[gi].expanded.insert(id);
                 render(app);
@@ -143,6 +147,10 @@ pub fn on_click(app: &mut App, el: &Element) -> bool {
             toast("Cleared the canvas (Undo brings the cards back)");
         }
         Some("cv-undo") => super::undo(app),
+        Some("cv-show-all") => {
+            super::isolate::end(app);
+            toast("Showing all cards again");
+        }
         _ => return false,
     }
     true

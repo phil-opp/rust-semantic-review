@@ -1,8 +1,9 @@
 //! Undo for the canvas: every click, key press or drag that changes which
-//! cards are open, their tabs, their places, the connectors, the scope or
-//! the module frames can be taken back, with the Undo button or Ctrl+Z.
+//! cards are open, their tabs, their places, the connectors, the scope,
+//! the isolated card or the module frames can be taken back, with the
+//! Undo button or Ctrl+Z.
 
-use super::{Canvas, Expansion, Group, Pan, apply_pan, render};
+use super::{Canvas, Expansion, Group, Isolate, Pan, apply_pan, render};
 use crate::{App, dom, toast};
 
 /// At most this many changes can be undone.
@@ -13,6 +14,8 @@ pub struct Snapshot {
     groups: Vec<Group>,
     links: Vec<(String, String)>,
     scope: Option<String>,
+    /// The card isolated: undoing isolating it shows all cards again.
+    isolate: Option<Isolate>,
     /// Whether module frames were drawn: laying the cards out by module
     /// turns them on, and undoing that turns them off again.
     frames: bool,
@@ -27,6 +30,7 @@ impl Snapshot {
             groups: c.groups.clone(),
             links: c.links.clone(),
             scope: c.scope.clone(),
+            isolate: c.isolate.clone(),
             frames: c.frames,
             expansions: c.expansions.clone(),
         }
@@ -39,6 +43,11 @@ impl Snapshot {
     fn same_layout(&self, c: &Canvas) -> bool {
         self.links == c.links
             && self.scope == c.scope
+            && match (&self.isolate, &c.isolate) {
+                (Some(a), Some(b)) => a.same(b),
+                (None, None) => true,
+                _ => false,
+            }
             && self.frames == c.frames
             && self.groups.len() == c.groups.len()
             && self.groups.iter().zip(&c.groups).all(|(a, b)| {
@@ -87,6 +96,7 @@ pub fn undo(app: &mut App) {
     c.groups = s.groups;
     c.links = s.links;
     c.scope = s.scope;
+    c.isolate = s.isolate;
     c.frames = s.frames;
     c.expansions = s.expansions;
     // The restored places already fit the restored sizes: no card should
@@ -130,6 +140,7 @@ pub fn restore(app: &mut App, s: &Saved) {
     c.groups = s.layout.groups.clone();
     c.links = s.layout.links.clone();
     c.scope = s.layout.scope.clone();
+    c.isolate = s.layout.isolate.clone();
     c.frames = s.frames;
     c.expansions = s.layout.expansions.clone();
     c.pan = s.pan;

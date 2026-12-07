@@ -899,9 +899,9 @@ fn call_colors(conns: &[Conn], ends: &[Ends], lanes: &[f64], detours: &[Detour])
 /// (caller, callee, the paths of items in between, see
 /// [`indirect::reach`]). Only where the canvas shows no path of calls
 /// between the two cards otherwise.
-type CallsVia<'a> = Vec<(&'a Group, &'a Group, Vec<Vec<String>>)>;
+pub(super) type CallsVia<'a> = Vec<(&'a Group, &'a Group, Vec<Vec<String>>)>;
 
-fn calls_via<'a>(d: &Data, vis: &[&'a Group]) -> CallsVia<'a> {
+pub(super) fn calls_via<'a>(d: &Data, vis: &[&'a Group]) -> CallsVia<'a> {
     let mut on: HashMap<&str, usize> = HashMap::new();
     for (i, g) in vis.iter().enumerate() {
         on.entry(g.active.as_str()).or_insert(i);

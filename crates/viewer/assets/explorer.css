@@ -459,6 +459,7 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #canvas-bar .cv-zoom button:last-child { border-radius: 0 4px 4px 0; }
 #cv-zoom-reset { min-width: 52px !important; font-variant-numeric: tabular-nums; }
 .chip { font-size: 12px; color: var(--muted); border: 1px dashed var(--border); border-radius: 10px; padding: 1px 8px; }
+.chip.isolating { color: var(--text); border: 1px solid var(--link); max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #viewport { position: absolute; top: 40px; left: 0; right: 0; bottom: 0; overflow: hidden; cursor: grab;
   background-color: var(--bg-alt);
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
@@ -628,6 +629,10 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .card-h .grow { flex: 1; }
 .card-h .x { cursor: pointer; color: var(--muted); padding: 0 4px; font-size: 16px; line-height: 1; }
 .card-h .x:hover { color: var(--removed); }
+/* Isolate: shows only this card and the cards connected to it. */
+.card-h button.iso { display: inline-flex; align-items: center; padding: 2px 3px; border: 1px solid transparent; border-radius: 4px; background: none; box-shadow: none; color: var(--muted); cursor: pointer; }
+.card-h button.iso:hover { color: var(--text); border-color: var(--border); background: none; }
+.card-h button.iso.on { color: var(--bg); background: var(--link); border-color: var(--link); }
 /* `anywhere`: a path segment longer than the card still breaks inside it
    (the module tag wraps after `::`, see canvas/card.rs). */
 .card-loc { padding: 0 10px; font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
@@ -1347,7 +1352,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    to it) is left out, since the lists show the relatives. */
 .cg-focus, .cg-above { scroll-margin-top: 44px; }
 .cg-focus .card { position: relative; left: auto !important; top: auto !important; width: auto; }
-.cg-focus .card-h .x, .cg-focus .card-badge.private,
+.cg-focus .card-h .x, .cg-focus .card-h .iso, .cg-focus .card-badge.private,
 .cg-focus [data-act="callers"], .cg-focus [data-act="callees"], .cg-focus [data-act="uses"],
 .cg-focus [data-act="tabs"], .cg-focus [data-act="detach"], .cg-focus [data-act="public-api"] { display: none; }
 .cg-focus .card-h, .cg-focus .card-loc { cursor: auto; }
