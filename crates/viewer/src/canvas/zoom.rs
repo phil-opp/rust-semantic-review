@@ -138,6 +138,19 @@ pub(super) fn show_along(pos: f64, size: f64, k: f64, view: f64) -> f64 {
     }
 }
 
+/// How far to move the view along one axis to bring a card that starts at
+/// `start` and ends at `end` on screen into a view `view` long, moving it as
+/// little as possible: the whole card where it fits, else its start, where
+/// its name and code start. Only towards the far side: a card that starts
+/// before the view is left to the caller.
+pub(super) fn bring_end_in(start: f64, end: f64, view: f64) -> f64 {
+    if end > view - MARGIN {
+        -(end - (view - MARGIN)).min(start - MARGIN).max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// The view that shows a card at `x`, `y` (`w` by `h`, in canvas
 /// coordinates) at zoom `k` in a view `vw` by `vh`, see [`show_along`].
 fn view_of(x: f64, y: f64, w: f64, h: f64, k: f64, vw: f64, vh: f64) -> Pan {
@@ -259,6 +272,19 @@ mod tests {
         assert_eq!(show_along(100.0, 580.0, 1.0, 390.0), MARGIN - 100.0);
         // It fits in a wide view, and is centered there.
         assert_eq!(show_along(100.0, 580.0, 1.0, 1140.0), 280.0 - 100.0);
+    }
+
+    #[test]
+    fn a_card_below_the_view_comes_in_whole() {
+        // Its head 80 above the bottom of a 900 high view, 300 high: moved
+        // up until its bottom is in view.
+        assert_eq!(bring_end_in(820.0, 1120.0, 900.0), -(220.0 + MARGIN));
+        // Taller than the view: its head at the top.
+        assert_eq!(bring_end_in(820.0, 2820.0, 900.0), MARGIN - 820.0);
+        // Already in view: no move.
+        assert_eq!(bring_end_in(100.0, 400.0, 900.0), 0.0);
+        // Its head already above the margin: not moved further.
+        assert_eq!(bring_end_in(10.0, 2000.0, 900.0), 0.0);
     }
 
     #[test]
