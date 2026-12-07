@@ -122,6 +122,41 @@ fn mark_class(d: &Data, r: &Ref, of: &str) -> &'static str {
     }
 }
 
+/// Adds `rep` to the tagged references (see [`mark_class`]) in a line of
+/// rendered source for which `label(id)` says no, which hides their
+/// "new" or "changed" label but keeps their underline. Source views label
+/// only the first reference to an item in an item's source, and none on
+/// removed lines, as a label on every call would bury the code.
+pub fn quiet_labels(html: &str, mut label: impl FnMut(&str) -> bool) -> String {
+    const OPEN: &str = r#"<a class=""#;
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(OPEN) {
+        let start = at + OPEN.len();
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let Some(end) = rest.find('"') else {
+            break;
+        };
+        let class = &rest[..end];
+        let words = || class.split(' ');
+        let tagged = words().next() == Some("ref") && words().any(|w| w == "new" || w == "chg");
+        let id = rest[end..]
+            .strip_prefix(r#"" data-id=""#)
+            .and_then(|s| s.split_once('"'))
+            .map(|(id, _)| id);
+        out.push_str(class);
+        if let Some(id) = id.filter(|_| tagged)
+            && !label(id)
+        {
+            out.push_str(" rep");
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// How the source of item `of` tags a reference to item `id`: `new` for
 /// an item the PR adds, `chg` for a function or method it changes. Names
 /// of changed types are not tagged: they are everywhere, and calls are

@@ -1029,6 +1029,99 @@ fn source_links_both_versions_and_marks_new_and_changed_items() {
 }
 
 #[test]
+fn source_labels_only_the_first_shown_reference_to_an_item() {
+    use model::{Item, Kind, SourceLine, Status};
+    let item = |id: &str, status: Status| Item {
+        status,
+        info: model::ItemInfo {
+            id: id.into(),
+            kind: Kind::Fn,
+            name: id.rsplit("::").next().unwrap().into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let r = |id: &str| Ref {
+        id: Some(id.into()),
+        path: id.into(),
+        member: None,
+    };
+    let mut it = item("c::f", Status::Changed);
+    it.changes.body = true;
+    it.info.line = 10;
+    it.old_line = Some(4);
+    it.source = vec![
+        SourceLine(' ', "fn f() {".into()),
+        SourceLine('-', "    tweaked(a);".into()),
+        SourceLine('+', "    tweaked(b);".into()),
+        SourceLine(' ', "    tweaked(c);".into()),
+        SourceLine('+', "    new_helper();".into()),
+        SourceLine('+', "    new_helper();".into()),
+        SourceLine(' ', "}".into()),
+    ];
+    it.old_source_refs.insert("5:4".into(), r("c::tweaked"));
+    it.old_source_refs.insert("6:4".into(), r("c::tweaked"));
+    for (at, id) in [
+        ("11:4", "c::tweaked"),
+        ("12:4", "c::tweaked"),
+        ("13:4", "c::new_helper"),
+        ("14:4", "c::new_helper"),
+    ] {
+        it.info.source_refs.insert(at.into(), r(id));
+    }
+    let mut out = empty().out;
+    out.items.insert("c::f".into(), it.clone());
+    out.items
+        .insert("c::new_helper".into(), item("c::new_helper", Status::Added));
+    out.items
+        .insert("c::tweaked".into(), item("c::tweaked", Status::Changed));
+    let d = Data::new(out);
+    let html = d.source_html(&it, Some(true), false);
+    let count = |s: &str| html.matches(s).count();
+    // The removed call has no label, the added one has it, and the call
+    // on the unchanged line after it doesn't repeat it.
+    assert_eq!(
+        count(r#"<a class="ref chg" data-id="c::tweaked""#),
+        1,
+        "{html}"
+    );
+    assert_eq!(
+        count(r#"<a class="ref chg rep" data-id="c::tweaked""#),
+        2,
+        "{html}"
+    );
+    let added = html.find(r#"<a class="ref chg" data-id"#).unwrap();
+    assert!(html[..added].contains(r#"class="ref chg rep""#), "{html}");
+    assert_eq!(
+        count(r#"<a class="ref new" data-id="c::new_helper""#),
+        1,
+        "{html}"
+    );
+    assert_eq!(
+        count(r#"<a class="ref new rep" data-id="c::new_helper""#),
+        1,
+        "{html}"
+    );
+}
+
+#[test]
+fn quiet_labels_keeps_untagged_references_and_review_marks() {
+    let html = concat!(
+        r#"<a class="ref " data-id="a">a</a>"#,
+        r#"<a class="ref chg rv-ok" data-id="b">b</a>"#,
+        r#"<a class="ref new" data-id="c">c</a>"#,
+    );
+    assert_eq!(
+        quiet_labels(html, |id| id == "c"),
+        concat!(
+            r#"<a class="ref " data-id="a">a</a>"#,
+            r#"<a class="ref chg rv-ok rep" data-id="b">b</a>"#,
+            r#"<a class="ref new" data-id="c">c</a>"#,
+        )
+    );
+}
+
+#[test]
 fn a_line_whose_call_resolves_elsewhere_says_so() {
     use model::{Item, Kind, Retarget, SourceLine, Status};
     let item = |id: &str, status: Status| Item {
