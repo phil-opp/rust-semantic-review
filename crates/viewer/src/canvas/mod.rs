@@ -270,6 +270,34 @@ impl Canvas {
             .any(|e| e.item == item && e.kind == kind && self.expansion_live(e))
     }
 
+    /// For the pressed `kind` button of `item`: the cards (by group) it
+    /// opened that are still open, and the cards that were open already
+    /// but got a connector from it that is still there.
+    fn expansion_cards(&self, item: &str, kind: open::Related) -> (Vec<u32>, Vec<u32>) {
+        let mut opened = Vec::new();
+        let mut linked = Vec::new();
+        for e in self
+            .expansions
+            .iter()
+            .filter(|e| e.item == item && e.kind == kind)
+        {
+            for (gid, id) in &e.cards {
+                if self
+                    .by_gid(*gid)
+                    .is_some_and(|gi| self.groups[gi].tabs.contains(id))
+                {
+                    opened.push(*gid);
+                }
+            }
+            for (a, b) in e.links.iter().filter(|l| self.links.contains(l)) {
+                linked.extend([a, b].iter().filter_map(|id| self.group_of(id)));
+            }
+        }
+        let mut linked: Vec<u32> = linked.into_iter().map(|gi| self.groups[gi].gid).collect();
+        linked.retain(|g| !opened.contains(g));
+        (opened, linked)
+    }
+
     /// Closes what an expansion opened; returns how many cards.
     fn collapse(&mut self, i: usize) -> usize {
         let e = self.expansions.remove(i);

@@ -524,7 +524,9 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .edge.over { stroke-width: 2.2; }
 .edge-gap { fill: none; stroke: var(--bg-alt); stroke-width: 7; }
 /* The connectors of the card under the mouse stand out, the others fade
-   (`hover_card` in canvas/edges.rs). */
+   (`hover` in canvas/edges.rs). Over a pressed "calls", "callers", "used
+   by" or "public API" button, only the connectors that its click added
+   stand out, and the cards it opened are outlined. */
 #edges.focus .conn:not(.hot) { opacity: .15; }
 #edges.focus .conn.hot .edge { stroke-width: 2.6; }
 .card {
@@ -584,7 +586,7 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .card.cs-unchanged { border-top: 4px solid var(--border); opacity: .93; }
 .card.context .card-b { font-size: 13px; }
 .card.flash { animation: flash 1s ease-out; }
-.card.hover-target { outline: 3px solid var(--highlight); }
+.card.hover-target, .card.opened-hover { outline: 3px solid var(--highlight); }
 @keyframes flash { from { box-shadow: 0 0 0 6px var(--highlight); } to { box-shadow: var(--shadow); } }
 .card-tabs { display: flex; gap: 2px; padding: 4px 4px 0; background: var(--panel); border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .card-tab { font: 12px var(--mono); padding: 3px 8px; border: 1px solid transparent; border-bottom: none; border-radius: 5px 5px 0 0; cursor: pointer; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
