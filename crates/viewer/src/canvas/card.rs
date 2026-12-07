@@ -66,6 +66,22 @@ fn toggle_button(
     }
 }
 
+/// The button that isolates the card: shows only it and the cards
+/// connected to it. Pressed while it is isolated.
+fn isolate_button(c: &Canvas, gid: u32) -> String {
+    let on = c.isolate.as_ref().is_some_and(|i| i.focus == gid);
+    format!(
+        r#"<button class="iso{}" data-act="isolate" aria-pressed="{on}" title="{}" aria-label="Isolate">{}</button>"#,
+        if on { " on" } else { "" },
+        if on {
+            "Show all cards again, each where it was"
+        } else {
+            "Isolate: show only this card and the cards connected to it, closer together"
+        },
+        crate::icons::ISOLATE,
+    )
+}
+
 /// GitHub's icon, linking the item's first changed line in the pull
 /// request's diff, and the item's permalink.
 fn gh_link(d: &Data, it: &Item) -> String {
@@ -451,7 +467,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     format!(
         r#"<div class="card cs-{} {context}" data-gid="{}" style="left:{}px;top:{}px">
         {tabs}
-        <div class="card-h"><span class="kind">{}</span>{} {}{}<span class="grow"></span>{}{}<span class="x" data-close="{}" title="Close">×</span></div>
+        <div class="card-h"><span class="kind">{}</span>{} {}{}<span class="grow"></span>{}{}{}<span class="x" data-close="{}" title="Close">×</span></div>
         <div class="card-loc">{}</div>
         <div class="card-b">{impl_header}{unsafe_lines}{body}{}</div>{members}{}{}<div class="card-rs" title="Drag to resize. Double-click to fit the code again."></div>{far}</div>"#,
         it.status.css(),
@@ -464,6 +480,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         d.status_html(it),
         crate::unsafety::tag(it),
         gh_link(d, it),
+        isolate_button(c, g.gid),
         esc(id),
         if external.is_some() {
             String::new()

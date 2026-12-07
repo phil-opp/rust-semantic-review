@@ -76,6 +76,10 @@ pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
         match dom::data(&b, "act").as_deref() {
             Some(act) if let Some(kind) = Related::of_act(act) => expand(app, &id, kind),
             Some("tabs") => members_as_tabs(app, &id),
+            Some("isolate") => {
+                let gid = app.s.canvas.groups[gi].gid;
+                super::isolate::toggle(app, gid);
+            }
             Some("expand") => {
                 app.s.canvas.groups[gi].expanded.insert(id);
                 render(app);
@@ -146,6 +150,10 @@ pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
             toast("Cleared the canvas (Undo brings the cards back)");
         }
         Some("cv-undo") => super::undo(app),
+        Some("cv-show-all") => {
+            super::isolate::end(app);
+            toast("Showing all cards again");
+        }
         _ => return false,
     }
     true

@@ -12,3 +12,6 @@ pub const UNDO: &str = r#"<svg class="icon" viewBox="0 0 16 16" aria-hidden="tru
 
 /// A chevron pointing down (`chevron-down-16`).
 pub const CHEVRON_DOWN: &str = r#"<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.78 5.22a.749.749 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.06 0L3.22 6.28a.749.749 0 1 1 1.06-1.06L8 8.939l3.72-3.719a.749.749 0 0 1 1.06 0Z"/></svg>"#;
+
+/// Isolating a card on the canvas: a dot in a frame of corners.
+pub const ISOLATE: &str = r#"<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 1h4v1.5H2.5V5H1Zm10 0h4v4h-1.5V2.5H11Zm4 10v4h-4v-1.5h2.5V11ZM1 11h1.5v2.5H5V15H1Zm7-5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/></svg>"#;

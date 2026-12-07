@@ -13,6 +13,7 @@ mod detour;
 mod edges;
 mod events;
 mod hints;
+mod isolate;
 mod layout;
 mod open;
 mod reflow;
@@ -26,6 +27,7 @@ pub use events::{
     on_pointer_down, on_pointer_move, on_pointer_up, on_unfold, on_wheel, swallow_click,
 };
 pub use hints::html as hints_html;
+pub use isolate::Isolate;
 pub use layout::{show_impact, show_items, show_module_graph};
 pub use open::{open, open_for_review};
 pub use undo::{Saved, after_change, before_change, restore, save, undo};
@@ -115,6 +117,9 @@ pub struct Canvas {
     /// cards of items that code in this module can name are shown. Off by
     /// default, so that every card is shown.
     pub scope: Option<String>,
+    /// The card isolated, if any: then only it and the cards connected
+    /// to it are shown (see [`isolate`]).
+    pub isolate: Option<Isolate>,
     pub groups: Vec<Group>,
     /// Connectors recording where a card was opened from.
     pub links: Vec<(String, String)>,
@@ -173,6 +178,7 @@ impl Canvas {
     pub fn new(scope: Option<String>) -> Canvas {
         Canvas {
             scope,
+            isolate: None,
             groups: Vec::new(),
             links: Vec::new(),
             next_gid: 1,
@@ -323,8 +329,10 @@ impl Canvas {
     }
 }
 
+/// Whether a card is shown: the privacy view shows its item, and
+/// isolating another card doesn't hide it.
 fn visible(d: &Data, c: &Canvas, g: &Group) -> bool {
-    c.shows(d, &g.active)
+    c.shows(d, &g.active) && !c.isolate.as_ref().is_some_and(|i| i.hides(g.gid))
 }
 
 fn card_el(gid: u32) -> Option<Element> {
@@ -521,11 +529,19 @@ pub fn set_privacy_view(app: &mut App, scope: Option<String>) {
 }
 
 pub fn render(app: &mut App) {
+    // The isolated card was closed, or all cards replaced: the others
+    // show again, and `end` renders them.
+    if let Some(i) = &app.s.canvas.isolate
+        && app.s.canvas.by_gid(i.focus).is_none()
+    {
+        isolate::end(app);
+        return;
+    }
     let d = app.d.clone();
     let c = &app.s.canvas;
-    let hidden = c.groups.iter().filter(|g| !visible(&d, c, g)).count();
+    let hidden = c.groups.iter().filter(|g| !c.shows(&d, &g.active)).count();
     let bar = format!(
-        r#"<button id="cv-undo" title="Undo the last change to the cards (Ctrl+Z)"{undo}>{}Undo</button>{}{}
+        r#"<button id="cv-undo" title="Undo the last change to the cards (Ctrl+Z)"{undo}>{}Undo</button>{}{}{}
         <span class="sep"></span>
         <button id="cv-arrange-calls" title="Lay cards out by calls: callers left of what they call">Arrange by calls</button>
         <button id="cv-arrange" title="Lay cards out inside their modules">Arrange by module</button>
@@ -543,6 +559,7 @@ pub fn render(app: &mut App) {
         } else {
             String::new()
         },
+        isolate::bar_html(&d, c),
         if c.frames { "on" } else { "" },
         undo = if c.history.is_empty() {
             " disabled"
