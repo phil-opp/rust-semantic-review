@@ -1741,7 +1741,7 @@ fn rows_of_changed_definitions_have_their_source() {
         html.contains(r#"<details class="src "  ><summary><b>Source</b>"#),
         "{html}"
     );
-    assert!(html.contains("src/lib.rs:1"), "{html}");
+    assert!(html.contains("src/<wbr>lib.rs:1"), "{html}");
     assert!(html.contains("Four equal sides."), "{html}");
 }
 
