@@ -961,8 +961,9 @@ pub fn in_module(d: &Data, m: &str, home: Option<&str>) -> String {
 /// caller's. An item of `near` gets nothing. Otherwise an item of
 /// another crate than `home`, the crate that the graphs are grouped
 /// under, is named with its crate (see [`in_module`]), and one of
-/// another module of `near`'s crate by its path within the crate, or by
-/// the crate for the crate root. Without `near` (the lists that aren't of
+/// another module of `near`'s crate by its path within the crate or, where
+/// that has fewer segments, relative to `near` (see [`relative_path`]), or
+/// by the crate for the crate root. Without `near` (the lists that aren't of
 /// one graph), only an item of another crate than `home` is named.
 fn elsewhere(d: &Data, id: &str, home: Option<&str>, near: Option<&str>) -> String {
     let Some(it) = d.item(id) else {
@@ -975,7 +976,15 @@ fn elsewhere(d: &Data, id: &str, home: Option<&str>, near: Option<&str>) -> Stri
         (_, Some(n)) if !m.is_empty() => {
             let k = crate_of(m);
             let path = match m.strip_prefix(k).and_then(|r| r.strip_prefix("::")) {
-                Some(rest) if k == crate_of(n) => format!("<code>{}</code>", esc_name(rest)),
+                Some(rest) if k == crate_of(n) => {
+                    let rel = relative_path(m, n);
+                    let segments = |p: &str| p.matches("::").count();
+                    let path = rel
+                        .as_deref()
+                        .filter(|r| segments(r) < segments(rest))
+                        .unwrap_or(rest);
+                    format!("<code>{}</code>", esc_name(path))
+                }
                 _ => crate_path_html(d, m),
             };
             format!(r#" <span class="cgi-mod"><span class="dim">in</span> {path}</span>"#)
@@ -984,7 +993,32 @@ fn elsewhere(d: &Data, id: &str, home: Option<&str>, near: Option<&str>) -> Stri
     }
 }
 
-/// The module of graph `g`'s first root, which its heading names.
+/// Module `m`'s path relative to module `near` of the same crate, as a
+/// `use` in `near` could write it: "`self::lexer`" for a module inside
+/// it, "`super::env`" for a sibling's. `None` for one more than two
+/// levels up, where the `super`s would be harder to follow than the path.
+fn relative_path(m: &str, near: &str) -> Option<String> {
+    let (m, near): (Vec<&str>, Vec<&str>) = (m.split("::").collect(), near.split("::").collect());
+    let common = m.iter().zip(&near).take_while(|(a, b)| a == b).count();
+    let up = near.len() - common;
+    if common == 0 || up > 2 {
+        return None;
+    }
+    let start = if up == 0 {
+        vec!["self"]
+    } else {
+        vec!["super"; up]
+    };
+    Some(
+        start
+            .into_iter()
+            .chain(m[common..].iter().copied())
+            .collect::<Vec<_>>()
+            .join("::"),
+    )
+}
+
+/// The module of graph `g`'s first root.
 fn root_module<'a>(d: &'a Data, g: &Graph) -> Option<&'a str> {
     g.roots
         .first()
@@ -993,37 +1027,38 @@ fn root_module<'a>(d: &'a Data, g: &Graph) -> Option<&'a str> {
 }
 
 /// The first roots of graph `g`, each written by `name` and followed by
-/// its `tags`, with their modules: once after all of them when they share
-/// it ("`a` · `b` in `m`"), else after each name ("`a` in `m` pub").
+/// its `tags`: "`a` · `b` · `c`". Their modules are left to the graph's
+/// call tree, which names each root's (see [`graph_html`]): written out
+/// here, a path for each root made the heading wrap over several lines.
+/// The module is in each name's tooltip. Each name keeps its separator,
+/// so that a line doesn't start with one.
 pub fn roots_html(
     d: &Data,
     g: &Graph,
-    home: Option<&str>,
     name: impl Fn(&str) -> String,
     tags: impl Fn(&str) -> String,
 ) -> String {
     let shown = &g.roots[..g.roots.len().min(SHOWN_ROOTS)];
-    let module = |r: &str| d.item(r).map_or("", |it| it.info.module.as_str());
-    let sep = r#"<span class="dim"> · </span>"#;
-    let shared = shown
-        .first()
-        .map(|r| module(r))
-        .filter(|m| shown.len() > 1 && shown.iter().all(|r| module(r) == *m));
-    match shared {
-        Some(m) => {
-            shown
-                .iter()
-                .map(|r| name(r) + &tags(r))
-                .collect::<Vec<_>>()
-                .join(sep)
-                + &in_module(d, m, home)
-        }
-        None => shown
-            .iter()
-            .map(|r| name(r) + &in_module(d, module(r), home) + &tags(r))
-            .collect::<Vec<_>>()
-            .join(sep),
-    }
+    shown
+        .iter()
+        .enumerate()
+        .map(|(k, r)| {
+            let module = d
+                .item(r)
+                .map_or(String::new(), |it| d.mod_label(&it.info.module));
+            let sep = if k + 1 < shown.len() {
+                r#"<span class="dim"> ·</span>"#
+            } else {
+                ""
+            };
+            format!(
+                r#"<span class="cg-root" title="{}">{}{}{sep}</span>"#,
+                esc(&module),
+                name(r),
+                tags(r)
+            )
+        })
+        .collect()
 }
 
 /// A link to an item that is context, not a change.
@@ -1171,7 +1206,8 @@ fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> (String, String) {
 /// which would only repeat it. Repeated at the start of the graph's
 /// section of changed items (`in_section`), as its structure only.
 /// `home`: the crate it is listed under, when the graphs are grouped
-/// by crate.
+/// by crate. `alone`: the only graph in its crate's box, whose heading
+/// shows the same review state already.
 pub fn graph_html(
     d: &Data,
     i: usize,
@@ -1179,6 +1215,7 @@ pub fn graph_html(
     g: &Graph,
     home: Option<&str>,
     in_section: bool,
+    alone: bool,
 ) -> String {
     let single = match (g.rows.as_slice(), g.roots.as_slice()) {
         ([row], [root]) if row.id == *root => d.item(root),
@@ -1218,7 +1255,6 @@ pub fn graph_html(
         None => roots_html(
             d,
             g,
-            home,
             |r| format!("<code>{}</code>", esc_name(&d.display_name_of(r))),
             |r| public(r).to_string(),
         ),
@@ -1229,15 +1265,20 @@ pub fn graph_html(
     };
     // Each row's module is named where it isn't that of its caller, the
     // row above it one level less deep, as in a file tree; a root's where
-    // it isn't that of the first root, which the heading names.
-    let mut callers: Vec<Option<&str>> = vec![root_module(d, g)];
+    // it isn't that of the root before it. The first root's always, since
+    // the heading names none (see [`roots_html`]).
+    let mut callers: Vec<Option<&str>> = vec![None];
     let near: Vec<Option<&str>> = g
         .rows
         .iter()
         .map(|r| {
             callers.truncate(r.depth + 1);
             let caller = callers.last().copied().flatten();
-            callers.push(d.item(&r.id).map(|it| it.info.module.as_str()));
+            let module = d.item(&r.id).map(|it| it.info.module.as_str());
+            if r.depth == 0 {
+                callers[0] = module;
+            }
+            callers.push(module);
             caller
         })
         .collect();
@@ -1283,7 +1324,10 @@ pub fn graph_html(
             r#"<li style="--depth:{}">{}{}{via} {} {}</li>"#,
             r.depth.min(MAX_INDENT),
             item_link(d, &r.id),
-            elsewhere(d, &r.id, home, near[k]),
+            match near[k] {
+                None if r.depth == 0 => in_module(d, &it.info.module, home),
+                near => elsewhere(d, &r.id, home, near),
+            },
             badge(it),
             api_tag(d, it),
         )
@@ -1319,7 +1363,11 @@ pub fn graph_html(
         )
     };
     let (code, tests) = graph_ids(d, g);
-    let state = crate::review::split_group_html(&code, &tests);
+    let state = if alone {
+        String::new()
+    } else {
+        crate::review::split_group_html(&code, &tests)
+    };
     let ids: Vec<&str> = code.iter().chain(&tests).copied().collect();
     // "Graph 2 of 5", so that a graph's summary and its card of diffs
     // can be matched up. The card's heading says it already.
@@ -1604,7 +1652,8 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
                     target_html(d, h)
                 ));
             }
-            body.push_str(&graph_html(d, i, n, &gs.graphs[i], home, false));
+            let alone = home.is_some() && end - start == 1;
+            body.push_str(&graph_html(d, i, n, &gs.graphs[i], home, false, alone));
         }
         match gs.home(start) {
             Some(h) => graphs.push_str(&package_html(d, gs, h, start..end, &body)),
@@ -2287,6 +2336,7 @@ mod tests {
             in_mod("c::root_fn", "c"),
             in_mod("c::p::near_fn", "c::p"),
             in_mod("c::p::q::deeper_fn", "c::p::q"),
+            in_mod("c::p::q::u::deep_fn", "c::p::q::u"),
             in_mod("other::x::far_fn", "other::x"),
         ]);
         // Without tags, as the page shows it.
@@ -2309,6 +2359,24 @@ mod tests {
         // Another module of the crate, by its path within the crate.
         assert_eq!(text("c::p::q::deeper_fn", None, Some("c::p")), "in p::q");
         assert_eq!(text("c::p::near_fn", Some("c"), Some("c")), "in p");
+        // Relative to the module in mind, where that takes fewer segments.
+        assert_eq!(
+            text("c::p::q::u::deep_fn", None, Some("c::p::q")),
+            "in self::u"
+        );
+        assert_eq!(
+            text("c::p::q::u::deep_fn", None, Some("c::p::q::t")),
+            "in super::u"
+        );
+        assert_eq!(
+            text("c::p::q::deeper_fn", None, Some("c::p::r::s")),
+            "in p::q"
+        );
+        // More than two levels up: within the crate again.
+        assert_eq!(
+            text("c::p::q::u::deep_fn", None, Some("c::p::q::t::v::w")),
+            "in p::q::u"
+        );
         // The crate root, by the crate.
         assert_eq!(text("c::root_fn", None, Some("c::p")), "in c");
         // Another crate, with its crate.
@@ -2320,6 +2388,22 @@ mod tests {
         // Outside a graph, only another crate is named.
         assert_eq!(text("c::p::near_fn", Some("c"), None), "");
         assert_eq!(text("other::x::far_fn", Some("c"), None), "in other::x");
+    }
+
+    #[test]
+    fn relative_paths_go_up_with_super_and_down_with_self() {
+        assert_eq!(relative_path("c::a::b", "c::a").as_deref(), Some("self::b"));
+        assert_eq!(
+            relative_path("c::a::b", "c::a::x").as_deref(),
+            Some("super::b")
+        );
+        assert_eq!(
+            relative_path("c::a::b", "c::a::x::y").as_deref(),
+            Some("super::super::b")
+        );
+        assert_eq!(relative_path("c::a", "c::a::x").as_deref(), Some("super"));
+        assert_eq!(relative_path("c::a::b", "c::a::x::y::z"), None);
+        assert_eq!(relative_path("c::a", "d::a"), None);
     }
 
     #[test]

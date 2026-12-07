@@ -1587,17 +1587,21 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgraph .cg-roots code { font: 600 15px var(--mono); }
 .cgraph .cg-title { font: 600 15px var(--sans); }
 .cgraph > .cg-sub, .cgraph > .cg-facts { grid-column: 1 / -1; }
-.cg-sub { display: flex; flex-wrap: wrap; gap: 4px 12px; font: 13px var(--sans); }
-.cg-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin-top: 6px; font: 13px var(--sans); }
+.cg-sub { display: flex; flex-wrap: wrap; gap: 4px 12px; font: 14px var(--sans); }
+/* The calls and lists are what a graph's card is about: their names at
+   the size of body text, their modules a step quieter. */
+.cg-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin-top: 8px; font: 14px var(--sans); }
+.cg-facts code { font-size: 14px; }
+.cg-facts .cgi-mod code { font-size: 13px; }
 .cg-extra .cg-facts { display: block; }
-.cg-label { color: var(--muted); padding-top: 1px; }
+.cg-label { color: var(--muted); padding-top: 1px; font-size: 13px; }
 .cg-val { min-width: 0; overflow-wrap: anywhere; }
 .cg-bul { margin: 0; padding-left: 18px; }
 /* One name per line; a name longer than the line wraps. */
 .cg-bul li { margin: 2px 0; overflow-wrap: anywhere; }
 /* Calls: one guide line per level of depth. */
 .cg-tree { list-style: none; margin: 0; padding: 0; }
-.cg-tree li { margin: 0; padding: 1px 0 1px calc(var(--depth, 0) * 18px);
+.cg-tree li { margin: 0; padding: 2px 0 2px calc(var(--depth, 0) * 18px);
   background: repeating-linear-gradient(to right, transparent 0 5px, color-mix(in srgb, var(--border) 60%, transparent) 5px 6px, transparent 6px 18px) no-repeat 0 0 / calc(var(--depth, 0) * 18px) 100%; }
 .cg-tree li .badge, .cg-bul li .badge, .cg-tree li .api, .cg-bul li .api { margin-left: 8px; }
 .cgraph .cg-roots .badge, .cgraph .cg-roots .vis { margin-left: 4px; }
