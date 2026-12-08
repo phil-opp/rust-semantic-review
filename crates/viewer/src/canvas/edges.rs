@@ -1,6 +1,6 @@
 //! Connectors between cards, and frames around the cards of a module.
 
-use super::detour::{self, Seg};
+use super::detour::{self, HEAD_CLEAR, Seg};
 use super::{Canvas, Group, card_el, visible};
 use crate::code::esc;
 use crate::data::{Data, within};
@@ -523,15 +523,14 @@ fn detours(
     let bands = detour::bands(frames);
     let mut kept: Vec<Seg> = Vec::new();
     let mut need: Vec<usize> = Vec::new();
+    // Where each connector meets the card it ends at, and its last corner.
+    let mut heads: Vec<detour::Head> = Vec::new();
     for (i, c) in conns.iter().enumerate() {
-        let Route::Ortho(..) = c.route else {
+        let Route::Ortho(_, sb) = c.route else {
             continue;
         };
-        let segs: Vec<Seg> = conn_path(c, ends[i], lanes[i], None)
-            .lines
-            .iter()
-            .flat_map(|l| Seg::all(l))
-            .collect();
+        let lines = conn_path(c, ends[i], lanes[i], None).lines;
+        let segs: Vec<Seg> = lines.iter().flat_map(|l| Seg::all(l)).collect();
         let bad = |s: &Seg| {
             cards.iter().any(|(g, r)| {
                 let own = *g == c.a.0 || *g == c.b.0;
@@ -539,10 +538,23 @@ fn detours(
             }) || bands.iter().any(|b| b.holds(s))
                 || kept.iter().any(|k| s.along(k, MIN_SEP))
         };
+        let q = ends[i].1;
         if segs.iter().any(bad) {
             need.push(i);
+            // Its detour leaves the card straight out.
+            let (dx, dy) = match sb {
+                Side::Left => (-1.0, 0.0),
+                Side::Right => (1.0, 0.0),
+                Side::Top => (0.0, -1.0),
+                Side::Bottom => (0.0, 1.0),
+            };
+            heads.push((q, (q.0 + dx * HEAD_CLEAR, q.1 + dy * HEAD_CLEAR)));
         } else {
             kept.extend(segs);
+            let main = &lines[0];
+            if main.len() >= 2 {
+                heads.push((q, main[main.len() - 2]));
+            }
         }
     }
     let mut out = vec![None; conns.len()];
@@ -565,7 +577,7 @@ fn detours(
         }
     }
     let rects: Vec<Rect> = cards.iter().map(|c| c.1).collect();
-    let mut grid = detour::Grid::new(&rects, &bands, &xs, &ys);
+    let mut grid = detour::Grid::new(&rects, &bands, &xs, &ys, &heads);
     for s in &kept {
         grid.mark(s);
     }
