@@ -198,6 +198,7 @@ pub fn refine(
         let mut resolved = ctx.resolve_all(host, &to_resolve, threads);
         resolved.extend(kept.iter().map(|id| ws.resolved.get(id).cloned()));
         let mut now = HashMap::new();
+        let mut ext_methods: Vec<(String, BTreeMap<String, DefPos>)> = Vec::new();
         for (id, r) in to_resolve.into_iter().chain(kept).zip(resolved) {
             let Some(r) = r else {
                 continue;
@@ -211,6 +212,9 @@ pub fn refine(
             item.info.calls = r.calls.into_iter().map(|to| Call { to }).collect();
             item.info.unresolved_calls = r.unresolved;
             item.info.source_refs.extend(r.site_refs);
+            if !r.ext_methods.is_empty() {
+                ext_methods.push((id.clone(), r.ext_methods));
+            }
             // A function called is no longer only "used".
             let calls = item.info.calls.clone();
             item.info
@@ -241,14 +245,10 @@ pub fn refine(
         let goto_config = GotoDefinitionConfig {
             ra_fixture: RaFixtureConfig::default(),
         };
-        describe_externals(
-            &host.analysis(),
-            vfs,
-            (paths, depth),
-            &mut texts,
-            analysis,
-            &goto_config,
-        );
+        let ra = host.analysis();
+        let describer = Describer::new(&ra, host.raw_database(), vfs, (paths, depth), &goto_config);
+        describe_externals(&describer, &mut texts, analysis);
+        describe_methods(&describer, ext_methods, analysis);
         stats.load_secs += (loaded - started).as_secs_f64();
         stats.calls_secs += (called - loaded).as_secs_f64();
         stats.rest_secs += called.elapsed().as_secs_f64();
@@ -305,8 +305,22 @@ struct Resolved {
     calls: BTreeSet<String>,
     /// Method call sites with their targets, by `line:column`.
     site_refs: BTreeMap<String, Ref>,
+    /// Method call sites that call a method outside the analyzed crates
+    /// (the standard library's, a dependency's), by `line:column`, with
+    /// where that method is defined.
+    ext_methods: BTreeMap<String, DefPos>,
     resolved_sites: usize,
     unresolved: u32,
+}
+
+/// Where a definition is: its file and the start of its name.
+type DefPos = (ra_ap_vfs::FileId, TextSize);
+
+fn def_pos(nav: &NavigationTarget) -> DefPos {
+    (
+        nav.file_id,
+        nav.focus_range.unwrap_or(nav.full_range).start(),
+    )
 }
 
 /// Resolves functions' calls in one loaded workspace.
@@ -399,7 +413,7 @@ impl Resolver<'_> {
         };
 
         // Where each call goes, by the range of its call site.
-        let mut ranges: Vec<(LineCol, LineCol, Target)> = Vec::new();
+        let mut ranges: Vec<(LineCol, LineCol, Target, DefPos)> = Vec::new();
         let mut targets: BTreeSet<String> = BTreeSet::new();
         for call in calls {
             let target = target_of(vfs, paths, texts, by_name_pos, &call.target);
@@ -410,13 +424,14 @@ impl Resolver<'_> {
                 if range.file_id == file_id {
                     let start = to_linecol(&text, range.range.start().into());
                     let end = to_linecol(&text, range.range.end().into());
-                    ranges.push((start, end, target.clone()));
+                    ranges.push((start, end, target.clone(), def_pos(&call.target)));
                 }
             }
         }
         // Check every syntactic call site; ask "go to definition" for
         // those the call hierarchy doesn't list (e.g. inside macros).
         let mut site_refs: BTreeMap<String, Ref> = BTreeMap::new();
+        let mut ext_methods: BTreeMap<String, DefPos> = BTreeMap::new();
         let (mut resolved_sites, mut unresolved) = (0, 0);
         let goto = |texts: &mut Texts, pos: LineCol| {
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -425,34 +440,32 @@ impl Resolver<'_> {
             let Ok(Ok(Some(info))) = result else {
                 return None;
             };
-            let found: Vec<Target> = info
-                .info
-                .iter()
-                .map(|nav| target_of(vfs, paths, texts, by_name_pos, nav))
-                .collect();
             // Several definitions (e.g. ambiguous macro code): unknown.
-            (found.len() == 1).then(|| found[0].clone())
+            let [nav] = info.info.as_slice() else {
+                return None;
+            };
+            Some((target_of(vfs, paths, texts, by_name_pos, nav), def_pos(nav)))
         };
         for site in &item.call_sites {
             let listed = ranges
                 .iter()
-                .find(|(start, end, _)| *start <= site.pos && site.pos < *end)
-                .map(|(.., t)| t.clone());
+                .find(|(start, end, ..)| *start <= site.pos && site.pos < *end)
+                .map(|(.., t, def)| (t.clone(), *def));
             let target = match listed {
                 // A standard library method that only forwards to a trait
                 // impl, such as `into()` to `From::from`: the impl, if it
                 // is one of the analyzed crates'.
-                Some(Target::Other) if site.method && forwards(&text, site.pos) => {
+                Some((Target::Other, def)) if site.method && forwards(&text, site.pos) => {
                     match goto(texts, site.pos) {
-                        Some(Target::Item(t)) => Some(Target::Item(t)),
-                        _ => Some(Target::Other),
+                        Some((Target::Item(t), def)) => Some((Target::Item(t), def)),
+                        _ => Some((Target::Other, def)),
                     }
                 }
                 Some(t) => Some(t),
                 None => goto(texts, site.pos),
             };
             match target {
-                Some(Target::Item(t)) => {
+                Some((Target::Item(t), _)) => {
                     resolved_sites += 1;
                     let callable = self
                         .analysis
@@ -486,7 +499,15 @@ impl Resolver<'_> {
                         targets.insert(t);
                     }
                 }
-                Some(Target::Other) => resolved_sites += 1,
+                Some((Target::Other, def)) => {
+                    resolved_sites += 1;
+                    // A method of the standard library or a dependency
+                    // links to its description (see [`describe_methods`]).
+                    if site.method {
+                        let at = format!("{}:{}", site.pos.line, site.pos.column);
+                        ext_methods.insert(at, def);
+                    }
+                }
                 None => unresolved += 1,
             }
         }
@@ -494,6 +515,7 @@ impl Resolver<'_> {
         Some(Resolved {
             calls: targets,
             site_refs,
+            ext_methods,
             resolved_sites,
             unresolved,
         })
@@ -617,96 +639,107 @@ fn field_accesses(
     }
 }
 
-/// Describes the items outside the analyzed crates that the code names
-/// (the standard library and dependencies): rust-analyzer's hover at one
-/// place that names each of them gives its declaration and docs. Only
-/// what the analyzed code refers to is looked up, not whole crates.
-fn describe_externals(
-    ra: &ra_ap_ide::Analysis,
-    vfs: &Vfs,
-    (paths, depth): (Paths, usize),
-    texts: &mut Texts,
-    analysis: &mut Analysis,
-    goto_config: &GotoDefinitionConfig,
-) {
-    let config = HoverConfig {
-        links_in_hover: true,
-        memory_layout: None,
-        documentation: true,
-        keywords: false,
-        format: HoverDocFormat::Markdown,
-        max_trait_assoc_items_count: Some(12),
-        max_fields_count: Some(12),
-        max_enum_variants_count: Some(12),
-        max_subst_ty_len: SubstTyLen::Hide,
-        show_drop_glue: false,
-        ra_fixture: RaFixtureConfig::default(),
-    };
-    // One place in the code per external path.
-    let mut sites: BTreeMap<String, (String, LineCol)> = BTreeMap::new();
-    for item in analysis.items.values() {
-        for (path, pos) in &item.ext_sites {
-            sites
-                .entry(path.clone())
-                .or_insert_with(|| (item.info.file.clone(), *pos));
+/// Describes items outside the analyzed crates with rust-analyzer's
+/// answers about them, for one loaded workspace.
+struct Describer<'a> {
+    ra: &'a ra_ap_ide::Analysis,
+    db: &'a ra_ap_ide_db::RootDatabase,
+    vfs: &'a Vfs,
+    paths: Paths<'a>,
+    goto_config: &'a GotoDefinitionConfig<'a>,
+    hover_config: HoverConfig<'a>,
+    /// The whole checkout, as the VFS has it and on disk.
+    vfs_tree: PathBuf,
+    disk_tree: PathBuf,
+    /// Where the items described may be defined, see [`allowed_sources`].
+    allowed: Vec<PathBuf>,
+    /// The paths [`public_path`] found, by item and calling crate.
+    public_paths:
+        std::cell::RefCell<HashMap<(ra_ap_hir::ModuleDef, ra_ap_hir::Crate), Option<String>>>,
+}
+
+impl<'a> Describer<'a> {
+    fn new(
+        ra: &'a ra_ap_ide::Analysis,
+        db: &'a ra_ap_ide_db::RootDatabase,
+        vfs: &'a Vfs,
+        (paths, depth): (Paths<'a>, usize),
+        goto_config: &'a GotoDefinitionConfig<'a>,
+    ) -> Self {
+        let hover_config = HoverConfig {
+            links_in_hover: true,
+            memory_layout: None,
+            documentation: true,
+            keywords: false,
+            format: HoverDocFormat::Markdown,
+            max_trait_assoc_items_count: Some(12),
+            max_fields_count: Some(12),
+            max_enum_variants_count: Some(12),
+            max_subst_ty_len: SubstTyLen::Hide,
+            show_drop_glue: false,
+            ra_fixture: RaFixtureConfig::default(),
+        };
+        let tree = |dir: &Path| dir.ancestors().nth(depth).unwrap_or(dir).to_path_buf();
+        let (vfs_tree, disk_tree) = (tree(paths.vfs), tree(paths.disk));
+        let allowed = allowed_sources(&vfs_tree);
+        Describer {
+            ra,
+            db,
+            vfs,
+            paths,
+            goto_config,
+            hover_config,
+            vfs_tree,
+            disk_tree,
+            allowed,
+            public_paths: Default::default(),
         }
     }
-    // The whole checkout, as the VFS has it and on disk.
-    let tree = |dir: &Path| dir.ancestors().nth(depth).unwrap_or(dir).to_path_buf();
-    let (vfs_tree, disk_tree) = (tree(paths.vfs), tree(paths.disk));
-    let allowed = allowed_sources(&vfs_tree);
-    for (path, (rel, pos)) in sites {
-        if analysis.externals.contains_key(&path) {
-            continue;
-        }
-        let Some(file_id) = paths.file_id(vfs, &rel) else {
-            continue;
-        };
-        let Some(text) = texts.get(paths.disk, &rel) else {
-            continue;
-        };
-        let offset = TextSize::from(to_offset(text, pos) as u32);
-        let position = FilePosition { file_id, offset };
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let nav = ra.goto_definition(position, goto_config).ok()??;
-            let [nav] = nav.info.as_slice() else {
-                return None;
-            };
-            let hover = ra
-                .hover(
-                    &config,
-                    FileRange {
-                        file_id,
-                        range: TextRange::empty(offset),
-                    },
-                )
-                .ok()??;
-            let url = ra
-                .external_docs(position, None, None)
-                .ok()
-                .and_then(|l| l.web_url);
-            Some((nav.clone(), hover.info.markup.as_str().to_string(), url))
-        }));
-        let Ok(Some((nav, markup, url))) = result else {
-            continue;
-        };
+
+    /// rust-analyzer's hover text and documentation link for the name at
+    /// `position`.
+    fn hover(&self, position: FilePosition) -> Option<(String, Option<String>)> {
+        let hover = self
+            .ra
+            .hover(
+                &self.hover_config,
+                FileRange {
+                    file_id: position.file_id,
+                    range: TextRange::empty(position.offset),
+                },
+            )
+            .ok()??;
+        let url = self
+            .ra
+            .external_docs(position, None, None)
+            .ok()
+            .and_then(|l| l.web_url);
+        Some((hover.info.markup.as_str().to_string(), url))
+    }
+
+    /// The description of the item defined at `nav`, from the hover text
+    /// and documentation link of a name that refers to it.
+    fn describe(
+        &self,
+        nav: &NavigationTarget,
+        (markup, url): (String, Option<String>),
+    ) -> Option<External> {
         // Only describe items whose source is in the checkout, the
         // toolchain or Cargo's download directory: a path dependency
         // could point at any file on this machine.
-        let source = vfs
+        let source = self
+            .vfs
             .file_path(nav.file_id)
             .as_path()
-            .map(|p| PathBuf::from(p.as_str()));
-        let Some(source) = source.filter(|p| allowed.iter().any(|a| p.starts_with(a))) else {
-            continue;
-        };
+            .map(|p| PathBuf::from(p.as_str()))
+            .filter(|p| self.allowed.iter().any(|a| p.starts_with(a)))?;
         // An item of the checkout (another crate of the repository) is
         // shown where it is defined. rust-analyzer's documentation link for
         // it is a guess at docs.rs, which has an unpublished crate, or this
         // version of it, rarely.
-        let (url, location) = match source.strip_prefix(&vfs_tree) {
+        let (url, location) = match source.strip_prefix(&self.vfs_tree) {
             Ok(rel) => {
-                let line = std::fs::read_to_string(disk_tree.join(rel))
+                let line = std::fs::read_to_string(self.disk_tree.join(rel))
                     .ok()
                     .map(|text| {
                         let at = nav.focus_range.unwrap_or(nav.full_range).start();
@@ -720,11 +753,281 @@ fn describe_externals(
             }
             Err(_) => (url, None),
         };
-        if let Some(mut ext) = external_from(&path, &nav, &markup, url) {
-            ext.location = location;
+        let mut ext = external_from(nav, &markup, url)?;
+        ext.location = location;
+        Some(ext)
+    }
+}
+
+/// Describes the items outside the analyzed crates that the code names
+/// (the standard library and dependencies): rust-analyzer's hover at one
+/// place that names each of them gives its declaration and docs. Only
+/// what the analyzed code refers to is looked up, not whole crates.
+fn describe_externals(d: &Describer, texts: &mut Texts, analysis: &mut Analysis) {
+    // One place in the code per external path.
+    let mut sites: BTreeMap<String, (String, LineCol)> = BTreeMap::new();
+    for item in analysis.items.values() {
+        for (path, pos) in &item.ext_sites {
+            sites
+                .entry(path.clone())
+                .or_insert_with(|| (item.info.file.clone(), *pos));
+        }
+    }
+    for (path, (rel, pos)) in sites {
+        if analysis.externals.contains_key(&path) {
+            continue;
+        }
+        let Some(file_id) = d.paths.file_id(d.vfs, &rel) else {
+            continue;
+        };
+        let Some(text) = texts.get(d.paths.disk, &rel) else {
+            continue;
+        };
+        let offset = TextSize::from(to_offset(text, pos) as u32);
+        let position = FilePosition { file_id, offset };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let nav = d.ra.goto_definition(position, d.goto_config).ok()??;
+            let [nav] = nav.info.as_slice() else {
+                return None;
+            };
+            d.describe(nav, d.hover(position)?)
+                .filter(|ext| describes(ext, &path))
+        }));
+        if let Ok(Some(ext)) = result {
             analysis.externals.insert(path, ext);
         }
     }
+}
+
+/// Describes the methods outside the analyzed crates that method calls
+/// call (`writer.flush()`, `names.push(…)`), and links each such call to
+/// its method's description: `ext_methods` has the call sites of each
+/// function by `line:column`, with where the method called is defined.
+///
+/// A method that implements a trait's (`BufWriter`'s `flush`) is the
+/// trait's method (`Write::flush`), whose documentation is the one that
+/// tells what it does. Each is described once, under the path that the
+/// calling code would import its trait or type by, e.g.
+/// `std::io::Write::flush` or `std::collections::HashMap::insert`.
+fn describe_methods(
+    d: &Describer,
+    ext_methods: Vec<(String, BTreeMap<String, DefPos>)>,
+    analysis: &mut Analysis,
+) {
+    let mut paths: HashMap<DefPos, Option<String>> = HashMap::new();
+    for (id, sites) in ext_methods {
+        let Some(caller) = d.paths.file_id(d.vfs, &analysis.items[&id].info.file) else {
+            continue;
+        };
+        for (at, def) in sites {
+            let path = paths
+                .entry(def)
+                .or_insert_with(|| {
+                    let (path, ext) = describe_method(d, def, caller)?;
+                    analysis.externals.entry(path.clone()).or_insert(ext);
+                    Some(path)
+                })
+                .clone();
+            if let Some(path) = path
+                && let Some(item) = analysis.items.get_mut(&id)
+            {
+                item.info.source_refs.entry(at).or_insert(Ref {
+                    id: None,
+                    path,
+                    member: None,
+                });
+            }
+        }
+    }
+}
+
+/// Describes the method defined at `def`, called from the file `caller`
+/// (see [`describe_methods`]), with the path it is described under.
+fn describe_method(
+    d: &Describer,
+    def: DefPos,
+    caller: ra_ap_vfs::FileId,
+) -> Option<(String, External)> {
+    // A method of the analyzed crates that the analysis has no item for
+    // (generated by a macro, say) is not outside them.
+    if d.paths.rel(d.vfs, def.0).is_some() {
+        return None;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let (file_id, offset) = def;
+        let decl =
+            d.ra.goto_declaration(FilePosition { file_id, offset }, d.goto_config)
+                .ok()??;
+        let [nav] = decl.info.as_slice() else {
+            return None;
+        };
+        let (file_id, offset) = def_pos(nav);
+        let (markup, url) = d.hover(FilePosition { file_id, offset })?;
+        let mut ext = d.describe(nav, (markup, None))?;
+        if !matches!(ext.kind, Kind::Fn | Kind::Method) {
+            return None;
+        }
+        // rust-analyzer calls a trait's methods functions.
+        ext.kind = Kind::Method;
+        let owner = method_owner(d, (file_id, offset), caller)?;
+        ext.url = match &owner {
+            Owner::Path(path) => url.and_then(|u| public_docs_url(&u, &ext.module, path)),
+            Owner::Primitive(name) => Some(format!(
+                "https://doc.rust-lang.org/stable/std/primitive.{name}.html#method.{}",
+                ext.name
+            )),
+        }
+        .filter(|_| ext.location.is_none());
+        ext.module = owner.path();
+        Some((format!("{}::{}", ext.module, ext.name), ext))
+    }));
+    result.ok()?
+}
+
+/// The trait or type whose method a method is.
+enum Owner {
+    /// A trait or a type that has a path, as the calling code would import
+    /// it: `std::io::Write`.
+    Path(String),
+    /// A primitive type: `str`, `slice`, `char`, `f64`, …
+    Primitive(String),
+}
+
+impl Owner {
+    /// The path the owner's methods are described under: a primitive type
+    /// is under `std::primitive`.
+    fn path(&self) -> String {
+        match self {
+            Owner::Path(p) => p.clone(),
+            Owner::Primitive(p) => format!("std::primitive::{p}"),
+        }
+    }
+}
+
+/// The owner of the method whose name is at `def`, see [`Owner`].
+fn method_owner(
+    d: &Describer,
+    (file_id, offset): DefPos,
+    caller: ra_ap_vfs::FileId,
+) -> Option<Owner> {
+    use ra_ap_hir::{self as hir, AsAssocItem, AssocItemContainer};
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+    let db = d.db;
+    let sema = hir::Semantics::new(db);
+    let file = sema.parse_guess_edition(file_id);
+    let token = file
+        .syntax()
+        .token_at_offset(offset)
+        .find(|t| t.kind() == SyntaxKind::IDENT)?;
+    let func = token.parent_ancestors().find_map(ast::Fn::cast)?;
+    let assoc = sema.to_fn_def(&func)?.as_assoc_item(db)?;
+    let owner = match assoc.container(db) {
+        AssocItemContainer::Trait(t) => hir::ModuleDef::Trait(t),
+        AssocItemContainer::Impl(i) => {
+            let ty = i.self_ty(db);
+            match ty.as_adt() {
+                Some(adt) => hir::ModuleDef::Adt(adt),
+                None if ty.is_slice() => return Some(Owner::Primitive("slice".into())),
+                None => {
+                    let name = ty.as_builtin()?.name();
+                    return Some(Owner::Primitive(name.as_str().to_string()));
+                }
+            }
+        }
+    };
+    let caller = sema.file_to_module_def(caller)?;
+    d.public_paths
+        .borrow_mut()
+        .entry((owner, caller.krate(db)))
+        .or_insert_with(|| public_path(db, owner, caller))
+        .clone()
+        .map(Owner::Path)
+}
+
+/// The shortest path by which `caller` can name `def`, an item of another
+/// crate, from that crate's root: where rustdoc documents it, unless it is
+/// re-exported closer to the root. The standard library's items are named
+/// through `std` (or, in a `no_std` crate, `core` or `alloc`), which
+/// re-exports `core` and `alloc`. rust-analyzer's own `find_path` gives
+/// the name in scope, which for the prelude's traits and types is just
+/// their name.
+fn public_path(
+    db: &ra_ap_ide_db::RootDatabase,
+    def: ra_ap_hir::ModuleDef,
+    caller: ra_ap_hir::Module,
+) -> Option<String> {
+    use ra_ap_hir::{ModuleDef, ScopeDef};
+    /// Paths longer than this aren't searched.
+    const MAX_DEPTH: usize = 5;
+    let def_crate = def.module(db)?.krate(db);
+    let deps = caller.krate(db).dependencies(db);
+    let def_name = deps
+        .iter()
+        .find(|d| d.krate == def_crate)
+        .map(|d| d.name.as_str().to_string())
+        .or_else(|| {
+            let name = def_crate.display_name(db)?;
+            Some(name.to_string().replace('-', "_"))
+        })?;
+    let std = |n: &str| matches!(n, "std" | "core" | "alloc");
+    let start: Vec<(ra_ap_hir::Crate, String)> = if std(&def_name) {
+        ["std", "core", "alloc"]
+            .iter()
+            .filter_map(|n| {
+                let d = deps.iter().find(|d| d.name.as_str() == *n)?;
+                Some((d.krate, n.to_string()))
+            })
+            .collect()
+    } else {
+        vec![(def_crate, def_name)]
+    };
+    for (krate, name) in start {
+        let mut queue = std::collections::VecDeque::from([(krate.root_module(db), vec![name])]);
+        let mut seen = HashSet::new();
+        while let Some((module, path)) = queue.pop_front() {
+            for (name, item) in module.scope(db, Some(caller)) {
+                let ScopeDef::ModuleDef(item) = item else {
+                    continue;
+                };
+                let mut path = path.clone();
+                path.push(name.as_str().to_string());
+                if item == def {
+                    return Some(path.join("::"));
+                }
+                if let ModuleDef::Module(child) = item
+                    && path.len() < MAX_DEPTH
+                    && seen.insert(child)
+                {
+                    queue.push_back((child, path));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// rust-analyzer's documentation link for a method of `defined` (the
+/// trait or type as its definition path has it, e.g.
+/// `core::iter::traits::iterator::Iterator`), moved to where rustdoc
+/// documents it: `public`, the path the code would import it by, e.g.
+/// `std::iter::Iterator`. rustdoc has no page under private modules
+/// (`traits::iterator`). Only within the documentation of one crate, or
+/// of the standard library's crates, which are all on one site.
+fn public_docs_url(url: &str, defined: &str, public: &str) -> Option<String> {
+    let (page, fragment) = url.split_once('#')?;
+    let (dir, file) = page.rsplit_once('/')?;
+    let (def_mod, _) = defined.rsplit_once("::")?;
+    let (pub_mod, _) = public.rsplit_once("::")?;
+    let base = dir.strip_suffix(&def_mod.replace("::", "/"))?;
+    let std = |p: &str| matches!(p.split("::").next(), Some("std" | "core" | "alloc"));
+    let same_crate = def_mod.split("::").next() == pub_mod.split("::").next();
+    if !same_crate && !(std(def_mod) && std(pub_mod)) {
+        return None;
+    }
+    Some(format!(
+        "{base}{}/{file}#{fragment}",
+        pub_mod.replace("::", "/")
+    ))
 }
 
 /// Directories whose files may be described: the checkout, the toolchain
@@ -751,14 +1054,24 @@ fn allowed_sources(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Builds the description of `path` from rust-analyzer's answers, if they
-/// are about the item the analysis means by `path`.
-fn external_from(
-    path: &str,
-    nav: &NavigationTarget,
-    markup: &str,
-    url: Option<String>,
-) -> Option<External> {
+/// Whether `ext`, rust-analyzer's description of the item a name refers
+/// to, is about the item the analysis means by `path`: same name, and from
+/// the same crate (the standard library re-exports `core` and `alloc` as
+/// `std`).
+fn describes(ext: &External, path: &str) -> bool {
+    let (Some(path_crate), Some(path_name)) = (path.split("::").next(), path.rsplit("::").next())
+    else {
+        return false;
+    };
+    let module_crate = ext.module.split("::").next().unwrap_or_default();
+    let std = |c: &str| matches!(c, "std" | "core" | "alloc");
+    let same_crate = path_crate == module_crate || (std(path_crate) && std(module_crate));
+    ext.name == path_name && same_crate
+}
+
+/// Builds the description of the item defined at `nav` from
+/// rust-analyzer's answers.
+fn external_from(nav: &NavigationTarget, markup: &str, url: Option<String>) -> Option<External> {
     let kind = match nav.kind? {
         SymbolKind::Module | SymbolKind::CrateRoot => Kind::Mod,
         SymbolKind::Struct => Kind::Struct,
@@ -776,15 +1089,6 @@ fn external_from(
     };
     let (module, sig, docs) = parse_hover(markup)?;
     let name = nav.name.to_string();
-    // The same item: same name, and from the same crate (the standard
-    // library re-exports `core` and `alloc` as `std`).
-    let (path_crate, path_name) = (path.split("::").next()?, path.rsplit("::").next()?);
-    let module_crate = module.split("::").next()?;
-    let std = |c: &str| matches!(c, "std" | "core" | "alloc");
-    let same_crate = path_crate == module_crate || (std(path_crate) && std(module_crate));
-    if name != path_name || !same_crate {
-        return None;
-    }
     // Functions are laid out like the analyzed ones; an associated
     // function's hover starts with its impl header.
     let sig = match (kind, sig.split_once('\n')) {
