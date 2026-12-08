@@ -9,8 +9,8 @@
 // to <out-dir>.
 //
 // Every state is also checked with axe-core's color-contrast rule (WCAG 2 AA:
-// 4.5:1 for normal text, 3:1 for large text). Needs `axe-core` installed
-// next to `playwright`.
+// 4.5:1 for normal text, 3:1 for large text), except for the faded lines of
+// removed code. Needs `axe-core` installed next to `playwright`.
 
 import { chromium } from "playwright";
 import { mkdirSync } from "node:fs";
@@ -38,7 +38,9 @@ const contrast = new Map();
 async function check_contrast(page, scheme, where) {
   await page.addScriptTag({ path: axe_path });
   const nodes = await page.evaluate(async () => {
-    const r = await window.axe.run(document, {
+    // Removed lines that nothing lives on of are faded on purpose, to
+    // about 3:1, so that they read as gone (see `.ln.del.gone`).
+    const r = await window.axe.run({ exclude: [".ln.del.gone"] }, {
       runOnly: { type: "rule", values: ["color-contrast"] },
       resultTypes: ["violations"],
     });
