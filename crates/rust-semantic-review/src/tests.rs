@@ -2210,6 +2210,110 @@ fn semantic_externals_of_other_workspace_crates() {
     assert!(!analysis.externals.contains_key("shared::Handle"));
 }
 
+/// A method call to a method outside the analyzed crates links to its
+/// description: a trait impl's method (`BufWriter`'s `flush`) as the
+/// trait's method, under the path the code would import it by and with
+/// the page rustdoc documents it on, not the private module that defines
+/// it.
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_external_method_calls() {
+    let ws = tempfile::tempdir().unwrap();
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/app\", \"crates/shared\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "crates/shared/Cargo.toml",
+            "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/shared/src/lib.rs",
+            "pub struct Counter(pub u32);\nimpl Counter {\n    /// Counts one.\n    pub fn bump(&mut self) {\n        self.0 += 1;\n    }\n}\n",
+        ),
+        (
+            "crates/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nshared = { path = \"../shared\" }\n",
+        ),
+        (
+            "crates/app/src/lib.rs",
+            concat!(
+                "use std::io::{BufWriter, Write};\n",
+                "\n",
+                "pub fn save(out: std::fs::File, names: &[&str], c: &mut shared::Counter) -> std::io::Result<usize> {\n",
+                "    let mut writer = BufWriter::new(out);\n",
+                "    writer.flush()?;\n",
+                "    let mut all = Vec::new();\n",
+                "    all.push(names.len());\n",
+                "    c.bump();\n",
+                "    Ok(names.iter().map(|n| n.trim().len()).sum())\n",
+                "}\n",
+            ),
+        ),
+    ];
+    for (path, text) in files {
+        let p = ws.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let app = ws.path().join("crates/app");
+    let mut analysis = Analyzer::run(&app, &crate::source::find_crates(&app));
+    crate::semantic::refine(
+        &app,
+        ws.path(),
+        std::slice::from_ref(&app),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    let refs = &analysis.items["app::save"].info.source_refs;
+    let at = |key: &str| refs.get(key).map(|r| (r.id.as_deref(), r.path.as_str()));
+    // `writer.flush()`: `Write::flush`, not `BufWriter`'s impl of it.
+    assert_eq!(at("5:11"), Some((None, "std::io::Write::flush")));
+    let flush = &analysis.externals["std::io::Write::flush"];
+    assert_eq!(flush.kind, model::Kind::Method);
+    assert_eq!(
+        (flush.module.as_str(), flush.name.as_str()),
+        ("std::io::Write", "flush")
+    );
+    assert_eq!(
+        flush.url.as_deref(),
+        Some("https://doc.rust-lang.org/stable/std/io/trait.Write.html#tymethod.flush")
+    );
+    assert!(flush.docs.starts_with("Flushes"), "{}", flush.docs);
+    // An inherent method of a prelude type, under its public path.
+    assert_eq!(at("7:8"), Some((None, "std::vec::Vec::push")));
+    assert_eq!(
+        analysis.externals["std::vec::Vec::push"].url.as_deref(),
+        Some("https://doc.rust-lang.org/stable/std/vec/struct.Vec.html#method.push")
+    );
+    // A provided method of a trait defined in a private module of `core`.
+    assert_eq!(at("9:20"), Some((None, "std::iter::Iterator::map")));
+    assert_eq!(
+        analysis.externals["std::iter::Iterator::map"]
+            .url
+            .as_deref(),
+        Some("https://doc.rust-lang.org/stable/std/iter/trait.Iterator.html#method.map")
+    );
+    // A method of a primitive type.
+    assert_eq!(at("9:30"), Some((None, "std::primitive::str::trim")));
+    assert_eq!(
+        analysis.externals["std::primitive::str::trim"]
+            .url
+            .as_deref(),
+        Some("https://doc.rust-lang.org/stable/std/primitive.str.html#method.trim")
+    );
+    // A method of another crate of the checkout: where it is defined.
+    assert_eq!(at("8:6"), Some((None, "shared::Counter::bump")));
+    let bump = &analysis.externals["shared::Counter::bump"];
+    assert_eq!(bump.location.as_deref(), Some("crates/shared/src/lib.rs:4"));
+    assert_eq!(bump.url, None);
+}
+
 /// Calls inside `#[test]` functions resolve like any others, in unit tests
 /// and in integration tests. rust-analyzer expands `#[test]` to
 /// `#[cfg(test)]`, so without `cfg(test)` set the function's body is gone
