@@ -44,12 +44,15 @@ pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
     if let Some(tag) = dom::closest(el, "[data-via]") {
         let via = dom::data(&tag, "via").unwrap_or_default();
         let from = dom::data(&tag, "from");
-        super::open(app, &via, from.as_deref(), false);
+        crate::nav::jump(app, |app| {
+            super::open(app, &via, from.as_deref(), false);
+            Some(via)
+        });
         return true;
     }
     // A connector: jumps to its other end.
     if let Some(hit) = dom::closest(el, ".edge-hit") {
-        follow(app, &hit, at);
+        crate::nav::jump(app, |app| follow(app, &hit, at));
         return true;
     }
     let gid = dom::closest(el, ".card")

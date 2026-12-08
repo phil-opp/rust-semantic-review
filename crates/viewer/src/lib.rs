@@ -106,6 +106,9 @@ pub struct State {
     /// history entry shows the canvas as it is, instead of laying it out
     /// again.
     pub canvas_graph: Option<nav::OnCanvas>,
+    /// The card that a link on the canvas last jumped to, for the history
+    /// entry (see [`nav::jump`]).
+    pub canvas_at: Option<String>,
     /// Where on the overview or module page a link last jumped to, for the
     /// history entry (see [`nav`]).
     pub anchor: Option<nav::PageAnchor>,
@@ -179,6 +182,7 @@ pub fn start() {
             canvas: canvas::Canvas::new(None),
             canvas_focus: None,
             canvas_graph: None,
+            canvas_at: None,
             anchor: None,
             calls: calls::Calls::default(),
             space: space::Space::new(),
@@ -224,6 +228,7 @@ pub fn set_view_at(app: &mut App, view: View, anchor: Option<nav::Anchor>) {
     });
     if view != View::Canvas {
         app.s.canvas_focus = None;
+        app.s.canvas_at = None;
     }
     app.s.view = view;
     for b in dom::query_all("#views [data-view]") {
@@ -812,6 +817,10 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         let from =
             dom::closest(&a, ".card").and_then(|card| canvas::active_item_of_card(app, &card));
         match from {
+            Some(from) if app.s.view == View::Canvas => nav::jump(app, |app| {
+                canvas::open(app, &id, Some(&from), false);
+                Some(id)
+            }),
             Some(from) => canvas::open(app, &id, Some(&from), false),
             // On a page: jump to the item if the page shows it, else open
             // it on the canvas.

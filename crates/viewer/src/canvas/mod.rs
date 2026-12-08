@@ -29,7 +29,7 @@ pub use events::{
 pub use hints::html as hints_html;
 pub use isolate::Isolate;
 pub use layout::{show_impact, show_items, show_module_graph};
-pub use open::{open, open_for_review};
+pub use open::{open, open_for_review, reveal_item};
 pub use undo::{Saved, after_change, before_change, restore, save, undo};
 
 use card::card_html;
