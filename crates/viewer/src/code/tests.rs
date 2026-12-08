@@ -2187,3 +2187,42 @@ fn field_notes_list_where_the_field_is_used() {
     assert!(!lis[2].contains("field-users"), "{}", lis[2]);
     assert!(!lis[3].contains("field-users"), "{}", lis[3]);
 }
+
+/// The marks of `mark_changed_lines` on code, per side, as with `marks`.
+fn code_marks(old: &str, new: &str) -> (Vec<String>, Vec<String>) {
+    let d = empty();
+    let html =
+        |s: &str| -> Vec<String> { s.lines().map(|l| code_html(&d, l, Links::None)).collect() };
+    let (a, b) = mark_changed_lines(&html(old), &html(new)).unwrap();
+    let m = |l: Vec<String>| l.iter().map(|l| marks(l)).collect();
+    (m(a), m(b))
+}
+
+#[test]
+fn brackets_are_kept_or_marked_with_their_partners() {
+    // A closure body that became an expression: both of its braces are
+    // removed, not only the `{`.
+    let (a, _) = code_marks(
+        "    let ok = items.iter().map(|item| {\n        item.size + 1\n    });\n    total(ok)",
+        "    let ok = items.iter().map(|item| item.size + 1);\n    total(ok)",
+    );
+    assert_eq!(a[0], "    ___ __ _ _______________________ {");
+    assert_eq!(a[2], "    }__");
+    // A loop that became a closure: the closure's braces are both added,
+    // rather than its `{` added and its `}` kept from the old loop.
+    let (_, b) = code_marks(
+        "    if let Some(cfg) = load() {\n        apply(cfg);\n    }\n    for x in xs {\n        run(x);\n    }",
+        "    let cfg = load().unwrap_or_default();\n    apply(cfg);\n    xs.iter().for_each(|x| {\n        run(x);\n    });",
+    );
+    assert_eq!(b[2], "    xs.iter().for_each(|x| {");
+    assert_eq!(b[4], "    });");
+    // A block that became an expression: the line that only closed it
+    // shows its `}` as removed instead of being faded, so that the two
+    // braces are seen together.
+    let (a, _) = code_marks(
+        "        Kind::Empty => {\n            Ok(build(()).into_data())\n        }\n        Kind::Full(x) => Ok(x),",
+        "        Kind::Empty => Ok(empty()),\n        Kind::Full(x) => Ok(x),",
+    );
+    assert_eq!(a[0], "        ___________ _____ {");
+    assert_eq!(a[2], "        }");
+}

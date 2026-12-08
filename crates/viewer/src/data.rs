@@ -1611,6 +1611,49 @@ impl Data {
             }
             crate::code::mark_removed_spans(&html, &removed, &unqualified)
         };
+        // The brackets whose partners are on changed lines, wrapped so
+        // that hovering one shows the other (see `code::brackets`). Inline,
+        // an unchanged line is on both sides and has the ids of both.
+        use crate::code::brackets::{Line, line_ids, pair, wrap};
+        let (old_html, new_html, old_ids, new_ids, same_old) = {
+            let old_html: Vec<String> = (0..old.len()).map(old_code).collect();
+            let new_html: Vec<String> = (0..new.len()).map(new_code).collect();
+            let mut old_changed = vec![false; old.len()];
+            let mut new_changed = vec![false; new.len()];
+            // For each new line on an unchanged row, its old line.
+            let mut same_old: Vec<Option<usize>> = vec![None; new.len()];
+            for r in &rows {
+                let changed = changed_row(r);
+                if let Some(a) = r.0 {
+                    old_changed[a] |= changed;
+                }
+                if let Some(b) = r.1 {
+                    new_changed[b] |= changed;
+                    if !changed && !split {
+                        same_old[b] = r.0;
+                    }
+                }
+            }
+            let side = |html: &[String], changed: &[bool], prefix: &str, skip_removed: bool| {
+                let lines: Vec<Line> = html
+                    .iter()
+                    .zip(changed)
+                    .map(|(html, &changed)| Line { html, changed })
+                    .collect();
+                pair(&lines, prefix, skip_removed)
+            };
+            let old_ids = side(&old_html, &old_changed, "o", false);
+            let new_ids = side(&new_html, &new_changed, "n", true);
+            (old_html, new_html, old_ids, new_ids, same_old)
+        };
+        let old_code = |a: usize| wrap(&old_html[a], &line_ids(&[&old_ids[a]]), false);
+        let new_code = |b: usize| {
+            let ids = match same_old[b] {
+                Some(a) => line_ids(&[&old_ids[a], &new_ids[b]]),
+                None => line_ids(&[&new_ids[b]]),
+            };
+            wrap(&new_html[b], &ids, true)
+        };
         let nonempty = |s: String| if s.is_empty() { " ".to_string() } else { s };
         // Lines inside `unsafe` code that changed get a stripe, and the
         // first one says what it is.

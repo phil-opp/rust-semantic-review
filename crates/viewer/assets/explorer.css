@@ -880,6 +880,11 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .ln .wc.tq { background: none; color: var(--muted); text-decoration: underline 1px dotted var(--muted); text-underline-offset: 3px; cursor: help; }
 .ln .wc.tq.td { text-decoration: line-through 1px var(--muted); }
 
+/* A bracket whose partner is on a changed line, and while the mouse is over
+   it, the two of them (see `code::brackets`). */
+b.br { font-weight: inherit; }
+.ln b.br.br-on { outline: 1.5px solid var(--text); outline-offset: 0; border-radius: 2px; background: var(--highlight); }
+
 /* Word changes in docs: inserted words underlined, removed ones struck out. */
 ins.wd { text-decoration: underline 2px var(--added); text-underline-offset: 3px; background: var(--added-bg); }
 del.wd { text-decoration: line-through 1.5px var(--removed); background: var(--removed-bg); margin-right: 3px; }

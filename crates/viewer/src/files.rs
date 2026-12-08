@@ -196,6 +196,7 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
         }
         i += (dels + adds).max(1);
     }
+    link_brackets(lines, &mut codes);
     // The `@` hunk the lines are in, and whether it is in a box.
     let mut at: Option<usize> = None;
     let mut boxed = false;
@@ -291,6 +292,45 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
             esc(&u)
         ),
         None => pre,
+    }
+}
+
+/// Wraps the brackets of a diff's code whose partners are on changed lines
+/// (see [`crate::code::brackets`]), each hunk on its own.
+fn link_brackets(lines: &[SourceLine], codes: &mut [String]) {
+    use crate::code::brackets::{Line, line_ids, pair, wrap};
+    let mut start = 0;
+    for (h, hunk) in lines.split(|l| l.0 == '@').enumerate() {
+        let range = start..start + hunk.len();
+        start = range.end + 1;
+        let side = |sign: char| -> (Vec<usize>, Vec<Vec<Option<String>>>) {
+            let idx: Vec<usize> = range.clone().filter(|&i| lines[i].0 != sign).collect();
+            let side: Vec<Line> = idx
+                .iter()
+                .map(|&i| Line {
+                    html: &codes[i],
+                    changed: lines[i].0 != ' ',
+                })
+                .collect();
+            let ids = pair(
+                &side,
+                &format!("{}{h}-", if sign == '+' { 'o' } else { 'n' }),
+                false,
+            );
+            (idx, ids)
+        };
+        let (old_idx, old_ids) = side('+');
+        let (new_idx, new_ids) = side('-');
+        let mut per_line: Vec<Vec<&[Option<String>]>> = vec![Vec::new(); hunk.len()];
+        for (idx, ids) in [(&old_idx, &old_ids), (&new_idx, &new_ids)] {
+            for (&i, line) in idx.iter().zip(ids) {
+                per_line[i - range.start].push(line);
+            }
+        }
+        for (k, sides) in per_line.iter().enumerate() {
+            let i = range.start + k;
+            codes[i] = wrap(&codes[i], &line_ids(sides), false);
+        }
     }
 }
 
@@ -2582,6 +2622,36 @@ mod tests {
         let mut added = f.clone();
         added.status = Status::Added;
         assert!(review_hunks(&added).is_empty());
+    }
+
+    #[test]
+    fn brackets_of_changed_blocks_link_to_their_partners_per_side_and_hunk() {
+        let lines: Vec<SourceLine> = [
+            ('@', "1 1"),
+            (' ', "fn f() {"),
+            ('-', "    if a {"),
+            ('-', "        g();"),
+            ('-', "    }"),
+            ('+', "    g();"),
+            (' ', "}"),
+            ('@', "9 7"),
+            ('+', "fn h() {"),
+            ('+', "}"),
+        ]
+        .into_iter()
+        .map(|(c, l)| SourceLine(c, l.into()))
+        .collect();
+        let mut codes: Vec<String> = lines.iter().map(|l| l.1.clone()).collect();
+        link_brackets(&lines, &mut codes);
+        // The removed `if` block's braces; `f`'s are unchanged on both
+        // sides, and `g()` is on one line.
+        assert_eq!(codes[1], "fn f() {");
+        assert_eq!(codes[2], r#"    if a <b class="br" data-br="o1-0">{</b>"#);
+        assert_eq!(codes[3], "        g();");
+        assert_eq!(codes[4], r#"    <b class="br" data-br="o1-0">}</b>"#);
+        // The next hunk has ids of its own.
+        assert_eq!(codes[8], r#"fn h() <b class="br" data-br="n2-0">{</b>"#);
+        assert_eq!(codes[9], r#"<b class="br" data-br="n2-0">}</b>"#);
     }
 
     #[test]
