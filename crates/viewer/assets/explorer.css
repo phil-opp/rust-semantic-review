@@ -847,14 +847,15 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 /* Removed lines are marked by their background and "-" alone. A changed
    line paired with its new version also has its changed words marked.
    A removed line of which nothing lives on is faded, so that it reads as
-   gone from its start: its text is gray, without syntax colors, which on
-   the removed background would drop below the WCAG AA contrast ratio
-   (4.5:1) if they were faded too. */
-.ln.del.gone { color: var(--muted); }
+   gone from its start: its text is a pale gray, without syntax colors, at
+   about 3:1 contrast against the removed background in both themes. That
+   is below the 4.5:1 of WCAG AA for text, on purpose: a fade that keeps
+   4.5:1 is too subtle to see, and what such a line was can still be read. */
+.ln.del.gone { --gone: color-mix(in srgb, var(--muted) 72%, var(--removed-bg)); color: var(--gone); }
 .ln.del.gone :not(.mv-note, .mv-note *) {
-  --type: var(--muted); --trait: var(--muted); --fn: var(--muted); --mod: var(--muted);
-  --macro: var(--muted); --kw: var(--muted); --str: var(--muted); --num: var(--muted);
-  --comment: var(--muted); --link: var(--muted);
+  --type: var(--gone); --trait: var(--gone); --fn: var(--gone); --mod: var(--gone);
+  --macro: var(--gone); --kw: var(--gone); --str: var(--gone); --num: var(--gone);
+  --comment: var(--gone); --link: var(--gone);
 }
 .ln.del .wc { background: color-mix(in srgb, var(--removed) 28%, transparent); text-decoration: line-through 1.5px var(--removed); border-radius: 2px; }
 .ln.add .wc { background: color-mix(in srgb, var(--added) 28%, transparent); border-radius: 2px; }
