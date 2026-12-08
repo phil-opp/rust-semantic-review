@@ -28,6 +28,12 @@
 //! storage host's address expires after a few minutes. Browsers keep the
 //! fragment across the redirect, since its target has none.
 //!
+//! A link on the canvas that jumps to another card (a name in a card, a
+//! connector, the label of a call through an item without a card) adds an
+//! entry too, which names the card it jumped to (`…/at/<id>`), so that Back
+//! returns to the cards and the view before the jump. Moving the view by
+//! hand doesn't.
+//!
 //! Stepping through the review (Next ▸, `j`, `k`) adds one entry for the
 //! first step that changes the view and replaces it for the steps after,
 //! so that Back returns to where the review steps started instead of going
@@ -77,6 +83,9 @@ pub enum Route {
     Module(String, Option<Anchor>),
     /// The canvas, with what it was last asked to show from elsewhere.
     Canvas(Option<OnCanvas>),
+    /// The canvas after a link on it jumped to the card of an item (see
+    /// [`jump`]).
+    CanvasAt(OnCanvas, String),
     /// The call view, focused on an item.
     Calls(Option<String>),
     Space,
@@ -101,6 +110,11 @@ impl Route {
             }
             Route::Canvas(Some(OnCanvas::ModuleGraph(m))) => format!("#/module-graph/{}", enc(m)),
             Route::Canvas(Some(OnCanvas::Impact(id))) => format!("#/impact/{}", enc(id)),
+            Route::CanvasAt(shows, at) => format!(
+                "{}/at/{}",
+                Route::Canvas(Some(shows.clone())).hash(),
+                enc(at)
+            ),
             Route::Calls(None) => "#/calls".to_string(),
             Route::Calls(Some(id)) => format!("#/calls/{}", enc(id)),
             Route::Space => "#/structure".to_string(),
@@ -124,7 +138,7 @@ impl Route {
             Some("file") => arg(i + 1).map(Anchor::File),
             _ => None,
         };
-        match parts[0] {
+        let route = match parts[0] {
             "overview" => Route::Overview(anchor(1)),
             "module" => match arg(1) {
                 Some(m) => Route::Module(m, anchor(2)),
@@ -147,6 +161,12 @@ impl Route {
             "calls" => Route::Calls(arg(1)),
             "structure" => Route::Space,
             _ => Route::Overview(None),
+        };
+        // The card a link on the canvas jumped to, after what the canvas
+        // shows (one part).
+        match (route, parts.get(2).copied(), arg(3)) {
+            (Route::Canvas(Some(shows)), Some("at"), Some(at)) => Route::CanvasAt(shows, at),
+            (route, ..) => route,
         }
     }
 
@@ -157,7 +177,7 @@ impl Route {
             Route::Overview(_) => Some("view-overview"),
             Route::Module(..) => Some("view-module"),
             Route::Calls(_) => Some("view-calls"),
-            Route::Canvas(_) | Route::Space => None,
+            Route::Canvas(_) | Route::CanvasAt(..) | Route::Space => None,
         }
     }
 }
@@ -335,7 +355,7 @@ pub fn remember_canvas(app: &App) {
     }
     CURRENT.with(|c| {
         let c = c.borrow();
-        if matches!(*c, Route::Canvas(_)) {
+        if matches!(*c, Route::Canvas(_) | Route::CanvasAt(..)) {
             let saved = crate::canvas::save(&app.s.canvas);
             CANVASES.with(|m| m.borrow_mut().insert(c.hash(), saved));
         }
@@ -359,7 +379,10 @@ fn route_of(app: &App) -> Route {
     match app.s.view {
         View::Overview => Route::Overview(anchor(View::Overview)),
         View::Module => Route::Module(app.s.module.clone(), anchor(View::Module)),
-        View::Canvas => Route::Canvas(app.s.canvas_focus.clone()),
+        View::Canvas => match (app.s.canvas_focus.clone(), app.s.canvas_at.clone()) {
+            (Some(shows), Some(at)) => Route::CanvasAt(shows, at),
+            (shows, _) => Route::Canvas(shows),
+        },
         View::Calls => Route::Calls(app.s.calls.focus.clone()),
         View::Space => Route::Space,
     }
@@ -403,7 +426,31 @@ pub fn sync_canvas(app: &mut App) {
     if app.s.view != View::Canvas {
         return;
     }
+    note_cards(app);
+    let route = route_of(app);
+    let old = CURRENT.with(|c| std::mem::replace(&mut *c.borrow_mut(), route.clone()));
+    if old == route {
+        return;
+    }
+    let _ = dom::window().location().replace(&route.hash());
+    // The entry's cards (see [`remember_canvas`]) under its new fragment.
+    CANVASES.with(|m| m.borrow_mut().remove(&old.hash()));
+    remember_canvas(app);
+}
+
+/// Points what the canvas shows, for its entry, at its cards (see
+/// [`sync_canvas`]).
+fn note_cards(app: &mut App) {
     let mut cards = crate::canvas::shown_items(app);
+    // A card that a link jumped to and that was closed since.
+    if app
+        .s
+        .canvas_at
+        .as_ref()
+        .is_some_and(|at| cards.len() < 2 || !cards.contains(at))
+    {
+        app.s.canvas_at = None;
+    }
     let laid_out = matches!(
         app.s.canvas_focus,
         Some(OnCanvas::Items(_) | OnCanvas::ModuleGraph(_) | OnCanvas::Impact(_))
@@ -425,12 +472,31 @@ pub fn sync_canvas(app: &mut App) {
         app.s.canvas_graph = shows.clone();
     }
     app.s.canvas_focus = shows;
+}
+
+/// A link on the canvas jumps to another card through `f`, which returns
+/// the card's item: an entry of its own (`…/at/<id>`), so that Back shows
+/// the cards and the view as they were before. A second jump to the same
+/// card, with the same cards, adds none.
+pub fn jump(app: &mut App, f: impl FnOnce(&mut App) -> Option<String>) {
+    // The view's position, which moving it by hand doesn't keep.
+    remember_canvas(app);
+    let Some(at) = f(app) else {
+        return;
+    };
+    if app.s.view != View::Canvas {
+        return;
+    }
+    app.s.canvas_at = Some(at);
+    note_cards(app);
     let route = route_of(app);
     let old = CURRENT.with(|c| std::mem::replace(&mut *c.borrow_mut(), route.clone()));
-    let _ = dom::window().location().replace(&route.hash());
-    // The entry's cards (see [`remember_canvas`]) under its new fragment.
-    CANVASES.with(|m| m.borrow_mut().remove(&old.hash()));
-    remember_canvas(app);
+    if old == route {
+        return;
+    }
+    STEP_ENTRY.set(false);
+    // Fires `hashchange` later, which then finds the route current.
+    let _ = dom::window().location().set_hash(&route.hash());
 }
 
 /// Points the view buttons at what each view shows now, so that one opened
@@ -488,14 +554,17 @@ pub fn start(app: &mut App) {
 pub fn on_hash_change(app: &mut App) {
     let wanted = location_route();
     if CURRENT.with(|c| *c.borrow() != wanted) {
+        // The entry left keeps the view's position, which moving it by
+        // hand doesn't keep.
+        remember_canvas(app);
         show(app, wanted, false);
     }
 }
 
-fn show(app: &mut App, wanted: Route, first: bool) {
-    // A route to an item that isn't there (a link from another analysis):
-    // the nearest view that exists, which then replaces the entry.
-    let route = match wanted.clone() {
+/// The nearest route to `wanted` whose items are there: a route from a link
+/// of another analysis can name items that this one doesn't have.
+fn existing(app: &App, wanted: Route) -> Route {
+    match wanted {
         Route::Module(m, a) if app.d.item(&m).is_some_and(|it| it.info.kind == Kind::Mod) => {
             Route::Module(m, a)
         }
@@ -524,9 +593,19 @@ fn show(app: &mut App, wanted: Route, first: bool) {
             ids.retain(|id| app.d.item(id).is_some());
             Route::Canvas((!ids.is_empty()).then_some(OnCanvas::Items(ids)))
         }
+        Route::CanvasAt(shows, at) => match existing(app, Route::Canvas(Some(shows))) {
+            Route::Canvas(Some(shows)) if app.d.item(&at).is_some() => Route::CanvasAt(shows, at),
+            r => r,
+        },
         Route::Calls(Some(id)) if app.d.item(&id).is_none() => Route::Calls(None),
         r => r,
-    };
+    }
+}
+
+fn show(app: &mut App, wanted: Route, first: bool) {
+    // A route to an item that isn't there: the nearest view that exists,
+    // which then replaces the entry.
+    let route = existing(app, wanted.clone());
     CURRENT.with(|c| *c.borrow_mut() = route.clone());
     STEP_ENTRY.set(false);
     if route != wanted {
@@ -534,6 +613,7 @@ fn show(app: &mut App, wanted: Route, first: bool) {
     }
     crate::close_modal();
     SHOWING.set(true);
+    app.s.canvas_at = None;
     match route.clone() {
         Route::Overview(a) => show_page(app, View::Overview, None, a, first),
         Route::Module(m, a) => show_page(app, View::Module, Some(m), a, first),
@@ -562,6 +642,29 @@ fn show(app: &mut App, wanted: Route, first: bool) {
         }
         Route::Canvas(Some(shows)) => crate::show_on_canvas(app, &shows),
         Route::Canvas(None) => crate::show_canvas(app),
+        // Back or Forward to the canvas after a jump: as the reader left it.
+        Route::CanvasAt(shows, at)
+            if !first
+                && let Some(saved) = CANVASES.with(|m| m.borrow().get(&route.hash()).cloned()) =>
+        {
+            crate::canvas::restore(app, &saved);
+            app.s.canvas_focus = Some(shows);
+            app.s.canvas_at = Some(at);
+            crate::set_view(app, View::Canvas);
+        }
+        // Not seen in this visit: what the canvas showed, with the card
+        // that the link jumped to in view.
+        Route::CanvasAt(shows, at) => {
+            SHOWING.set(false);
+            show(app, Route::Canvas(Some(shows)), first);
+            if app.s.view == View::Canvas && crate::canvas::reveal_item(app, &at) {
+                app.s.canvas_at = Some(at);
+                CURRENT.with(|c| *c.borrow_mut() = route.clone());
+            }
+            let now = CURRENT.with(|c| c.borrow().hash());
+            let _ = dom::window().location().replace(&now);
+            return;
+        }
         Route::Calls(Some(id)) => crate::calls::focus(app, &id),
         Route::Calls(None) => {
             app.s.calls = Default::default();
@@ -687,6 +790,26 @@ mod tests {
             parse("#/impact/demo%3A%3Aeval"),
             Route::Canvas(Some(OnCanvas::Impact("demo::eval".into())))
         );
+        assert_eq!(
+            parse("#/graph/demo%3A%3Aeval,demo%3A%3Aast%3A%3AExpr/at/demo%3A%3Aeval"),
+            Route::CanvasAt(
+                OnCanvas::Items(vec!["demo::eval".into(), "demo::ast::Expr".into()]),
+                "demo::eval".into()
+            )
+        );
+        assert_eq!(
+            parse("#/module-graph/demo%3A%3Aast/at/demo%3A%3Aeval"),
+            Route::CanvasAt(
+                OnCanvas::ModuleGraph("demo::ast".into()),
+                "demo::eval".into()
+            )
+        );
+        // Without a card, or on what the canvas can't show: no jump.
+        assert_eq!(parse("#/graph//at/demo%3A%3Aeval"), Route::Canvas(None));
+        assert_eq!(
+            parse("#/canvas/demo%3A%3Aeval/at/"),
+            Route::Canvas(Some(OnCanvas::Item("demo::eval".into())))
+        );
         assert_eq!(parse("#/calls"), Route::Calls(None));
         assert_eq!(
             parse("#/calls/demo%3A%3Aeval"),
@@ -740,6 +863,11 @@ mod tests {
             ]))),
             Route::Canvas(Some(OnCanvas::ModuleGraph("demo::ast".into()))),
             Route::Canvas(Some(OnCanvas::Impact("demo::eval".into()))),
+            Route::CanvasAt(
+                OnCanvas::Items(vec!["demo::a".into(), "demo::<impl Foo, Bar>::f".into()]),
+                "demo::<impl Foo, Bar>::f".into(),
+            ),
+            Route::CanvasAt(OnCanvas::Impact("demo::eval".into()), "demo::a".into()),
             Route::Calls(Some("demo::eval".into())),
             Route::Space,
         ];

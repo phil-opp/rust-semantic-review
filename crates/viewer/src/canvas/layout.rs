@@ -408,6 +408,7 @@ pub fn show_module_graph(app: &mut App, m: &str) {
     let shows = OnCanvas::ModuleGraph(m.to_string());
     app.s.canvas_focus = Some(shows.clone());
     app.s.canvas_graph = Some(shows);
+    app.s.canvas_at = None;
     crate::set_view(app, View::Canvas);
     arrange_by_module(app);
     render(app);
@@ -477,6 +478,7 @@ fn show_items_from(app: &mut App, ids: &[String], first: &str, shows: OnCanvas) 
     }
     app.s.canvas_focus = Some(shows.clone());
     app.s.canvas_graph = Some(shows);
+    app.s.canvas_at = None;
     crate::set_view(app, View::Canvas);
     arrange_by_calls(app);
     render(app);

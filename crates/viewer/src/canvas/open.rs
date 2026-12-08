@@ -138,6 +138,7 @@ fn open_at(
     if switch_view {
         // Opened from outside the canvas, or jumped to: a history entry.
         app.s.canvas_focus = Some(crate::nav::OnCanvas::Item(id.to_string()));
+        app.s.canvas_at = None;
     }
     if switch_view && app.s.view != View::Canvas {
         crate::set_view(app, View::Canvas);
@@ -340,11 +341,10 @@ fn flash(gid: u32) {
 /// view to the connector's end farther from the click, the call site in
 /// the caller's card or where it meets the callee's card. `hit` is the
 /// connector's hit area (see [`draw_edges`]).
-pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) {
+/// Returns the item of the card that it moved to.
+pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) -> Option<String> {
     const MARGIN: f64 = 24.0;
-    let Some(conn) = dom::closest(hit, ".conn") else {
-        return;
-    };
+    let conn = dom::closest(hit, ".conn")?;
     let gid = |k: &str| dom::data(&conn, k).and_then(|g| g.parse::<u32>().ok());
     let ends: Vec<f64> = dom::data(hit, "ends")
         .unwrap_or_default()
@@ -352,12 +352,9 @@ pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) {
         .filter_map(|v| v.parse().ok())
         .collect();
     let (Some(a), Some(b), &[x1, y1, x2, y2]) = (gid("a"), gid("b"), ends.as_slice()) else {
-        return;
+        return None;
     };
-    let Some(vp) = dom::by_id("viewport") else {
-        return;
-    };
-    let r = vp.get_bounding_client_rect();
+    let r = dom::by_id("viewport")?.get_bounding_client_rect();
     let d = app.d.clone();
     let c = &mut app.s.canvas;
     let p = (
@@ -370,8 +367,9 @@ pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) {
     } else {
         (b, x2, y2)
     };
-    let Some(gi) = c.by_gid(gid) else { return };
+    let gi = c.by_gid(gid)?;
     let g = &c.groups[gi];
+    let id = g.active.clone();
     let k = c.pan.k;
     // The card centered (or from its left edge or head, where it is larger
     // than the view), unless that leaves the end out of view. In a card
@@ -391,6 +389,17 @@ pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) {
     apply_pan(c);
     draw_edges(app);
     flash(gid);
+    Some(id)
+}
+
+/// Moves the view to the card of item `id`, if there is one.
+pub fn reveal_item(app: &App, id: &str) -> bool {
+    let c = &app.s.canvas;
+    let Some(gi) = c.group_of(id) else {
+        return false;
+    };
+    reveal(c.groups[gi].gid, true);
+    true
 }
 
 /// Moves the view to a card: always if `force`, otherwise only if the card
