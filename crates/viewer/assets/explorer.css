@@ -44,7 +44,6 @@
   --changed: light-dark(#9a6700, #e3b341);
   --changed-bg: light-dark(#fff7df, #3a3116);
   --moved: light-dark(#5b4ec2, #ada2ff);
-  --moved-bg: light-dark(#f2f0fb, #29253f);
   --private: light-dark(#595959, #b4b4bc);
   --highlight: light-dark(#ffe48a, #6b5a12);
   --reviewed: light-dark(#0b7285, #4fc3d6);
@@ -798,9 +797,10 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .ln .wc.ti { background: color-mix(in srgb, var(--added) 28%, transparent); border-radius: 2px; }
 .ln .wc.td { background: color-mix(in srgb, var(--removed) 28%, transparent); text-decoration: line-through 1.5px var(--removed); border-radius: 2px; }
 /* Moved lines (code that went to or came from another place, e.g. an
-   extracted helper) keep their "-" or "+" but get their own color and a
-   rule on the left, so that they read as moved, not as new code. */
-.ln.mv { background: var(--moved-bg) !important; box-shadow: inset 2px 0 0 var(--moved); }
+   extracted helper) keep the look of removed or added lines. A note on
+   the right of a block's first line says where they went, and a rule
+   along the notes of all its lines (empty after the first) shows how many
+   lines it is about. */
 /* Unsafe code: hazard stripes, the same in both themes, so that it looks
    like nothing else on the page. */
 .src .ln.uns, .sbs .ln.uns { background-image: var(--hazard); background-size: 5px 100%; background-repeat: no-repeat; }
@@ -834,13 +834,29 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .api-fold > summary { cursor: pointer; color: var(--link); width: fit-content; }
 .api-allowed { color: var(--muted); border: 1px dashed var(--border); }
 .api-why.api-allowed { border: none; padding: 0 0 0 18px; display: block; cursor: auto; font: 13px var(--sans); color: var(--muted); }
-.ln.mv::before, .ln.mv .sg { color: var(--moved) !important; }
-.mv-note { float: right; margin-left: 16px; font: 12px var(--sans); color: var(--moved); }
+/* The notes stay in view when long lines are scrolled sideways. */
+.mv-note { float: right; position: sticky; right: 0; margin-left: 16px; padding-right: 6px; border-right: 3px solid var(--moved);
+  color: var(--moved); }
+/* The note's own font (the code's) sets its height to the row's, so that
+   the rules of a block's rows meet; only its text is smaller. */
+.mv-t { font: 12px var(--sans); }
+.mv-cont::before { content: "\200b"; }
 .d-mv { color: var(--moved); }
 .rt-note { margin: 4px 0 6px; font-size: 13px; color: var(--moved); overflow-wrap: anywhere; }
 .rt-note code { font-size: 12px; }
 /* Removed lines are marked by their background and "-" alone. A changed
-   line paired with its new version also has its changed words marked. */
+   line paired with its new version also has its changed words marked.
+   A removed line of which nothing lives on is faded, so that it reads as
+   gone from its start: its text is a pale gray, without syntax colors, at
+   about 3:1 contrast against the removed background in both themes. That
+   is below the 4.5:1 of WCAG AA for text, on purpose: a fade that keeps
+   4.5:1 is too subtle to see, and what such a line was can still be read. */
+.ln.del.gone { --gone: color-mix(in srgb, var(--muted) 72%, var(--removed-bg)); color: var(--gone); }
+.ln.del.gone :not(.mv-note, .mv-note *) {
+  --type: var(--gone); --trait: var(--gone); --fn: var(--gone); --mod: var(--gone);
+  --macro: var(--gone); --kw: var(--gone); --str: var(--gone); --num: var(--gone);
+  --comment: var(--gone); --link: var(--gone);
+}
 .ln.del .wc { background: color-mix(in srgb, var(--removed) 28%, transparent); text-decoration: line-through 1.5px var(--removed); border-radius: 2px; }
 .ln.add .wc { background: color-mix(in srgb, var(--added) 28%, transparent); border-radius: 2px; }
 /* Changed words have a stronger background than their line, on which the

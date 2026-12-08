@@ -1,4 +1,4 @@
-use super::docs_diff::{docs_diff_html, mark_changed_lines, word_diff_html};
+use super::docs_diff::{docs_diff_html, has_marks, mark_changed_lines, word_diff_html};
 use super::markdown::doc_blocks;
 use super::*;
 use crate::data::Data;
@@ -1509,12 +1509,85 @@ fn moved_lines_are_marked_with_where_they_went() {
         extracted: false,
     }];
     let html = d.source_html(&it, Some(true), false);
-    assert!(html.contains(r#"class="ln del mv""#), "{html}");
+    // A moved line has nothing marked, so it is faded like other removed
+    // lines that nothing lives on of.
+    assert!(html.contains(r#"class="ln del mv gone""#), "{html}");
     // `c::g` is not in the data, so the note gives the line only.
     assert!(html.contains("moved to line 7"), "{html}");
     assert!(html.contains("(1 moved)"), "{html}");
     // The other removed line is an ordinary one, with its words marked.
-    assert_eq!(html.matches(" mv\"").count(), 1, "{html}");
+    assert_eq!(html.matches(" mv ").count(), 1, "{html}");
+    assert!(html.contains(r#"class="ln del" "#), "{html}");
+}
+
+#[test]
+fn moved_blocks_have_a_note_on_each_line() {
+    use model::{Item, MovedLines, SourceLine, Status};
+    let d = empty();
+    let mut it = Item {
+        status: Status::Changed,
+        ..Default::default()
+    };
+    it.changes.body = true;
+    it.info.id = "c::f".into();
+    it.info.kind = model::Kind::Fn;
+    it.info.line = 1;
+    it.source = vec![
+        SourceLine(' ', "fn f() {".into()),
+        SourceLine('-', "    if let Some(x) = compute_everything() {".into()),
+        SourceLine('-', "        report(x);".into()),
+        SourceLine('-', "    }".into()),
+        SourceLine('-', "    done();".into()),
+        SourceLine(' ', "}".into()),
+    ];
+    it.moved_lines = vec![MovedLines {
+        side: '-',
+        start: 1,
+        len: 3,
+        other: "c::g".into(),
+        other_line: 7,
+        extracted: false,
+    }];
+    let html = d.source_html(&it, Some(true), false);
+    // The first line says where the block went; the others have an empty
+    // note, for the rule along the block.
+    assert_eq!(html.matches("moved to line 7").count(), 1, "{html}");
+    assert_eq!(
+        html.matches(r#"class="mv-note mv-cont""#).count(),
+        2,
+        "{html}"
+    );
+    // Removed lines that nothing lives on of are faded, moved or not.
+    assert_eq!(
+        html.matches(r#"class="ln del mv gone""#).count(),
+        3,
+        "{html}"
+    );
+    assert_eq!(html.matches(r#"class="ln del gone""#).count(), 1, "{html}");
+}
+
+#[test]
+fn removed_lines_that_keep_nothing_are_not_marked() {
+    let d = empty();
+    let html = |lines: &[&str]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| code_html(&d, l, Links::None))
+            .collect()
+    };
+    let old = html(&[
+        "    let total = sum(values);",
+        "    println!(\"total computed\");",
+        "    old();",
+    ]);
+    let new = html(&["    let total = sum_all(values);", "    new();"]);
+    let (ma, _) = mark_changed_lines(&old, &new).unwrap();
+    // A line that keeps a word, or most of its tokens, has its changes
+    // marked.
+    assert!(has_marks(&ma[0]), "{}", ma[0]);
+    assert!(has_marks(&ma[2]), "{}", ma[2]);
+    // Of the `println!`, at most a bracket is kept: it is removed whole.
+    assert!(!has_marks(&ma[1]), "{}", ma[1]);
 }
 
 #[test]
@@ -1789,7 +1862,9 @@ fn joined_method_chain_marks_changed_words() {
     // `match self.pending` and the `{` that moved up are the same.
     assert_eq!(marks(&ma[1]), "        _____ ____");
     assert_eq!(marks(&ma[2]), "            ________");
-    assert!(marks(&ma[3]).contains("entry"), "{}", ma[3]);
+    // Of `.entry((page_id, zoom))`, only brackets and a comma are kept, so
+    // it is shown as removed whole, without marks.
+    assert!(!has_marks(&ma[3]), "{}", ma[3]);
     assert_eq!(marks(&ma[4]), "        _");
     let chain = marks(&mb[2]);
     assert!(
@@ -1797,8 +1872,9 @@ fn joined_method_chain_marks_changed_words() {
         "{chain}"
     );
     assert!(chain.contains("&amp;key"), "{chain}");
-    // A `get` of a removed line two lines down isn't taken for this one.
-    assert!(marks(&ma[5]).contains("get"), "{}", ma[5]);
+    // A `get` of a removed line two lines down isn't taken for this one:
+    // nothing of that line is kept, so it is shown as removed whole.
+    assert!(!has_marks(&ma[5]), "{}", ma[5]);
 }
 
 #[test]

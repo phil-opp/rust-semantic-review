@@ -490,8 +490,9 @@ pub fn docs_compare_html(d: &Data, it: &model::Item) -> String {
 /// of the shorter side remains is marked whole, since marking its few
 /// common words (a `(` or `=>`) wouldn't help. So a method chain that was
 /// joined into one line gets its changed words marked even when the lines
-/// around it were rewritten. `None` if no region keeps enough, and for
-/// blocks too long to compare.
+/// around it were rewritten. A removed line of which no word is kept isn't
+/// marked at all (see `unmark_gone_lines`). `None` if no region keeps
+/// enough, and for blocks too long to compare.
 pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>, Vec<String>)> {
     let a: Vec<Vec<&str>> = old.iter().map(|l| html_tokens(l)).collect();
     let b: Vec<Vec<&str>> = new.iter().map(|l| html_tokens(l)).collect();
@@ -560,6 +561,7 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
     }
     keep_trailing_commas(&a, &mut changed_a);
     keep_trailing_commas(&b, &mut changed_b);
+    unmark_gone_lines(&a, &mut changed_a);
     let render = |toks: &[Vec<&str>], changed: &[Vec<bool>]| -> Vec<String> {
         toks.iter()
             .zip(changed)
@@ -567,6 +569,33 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
             .collect()
     };
     Some((render(&a, &changed_a), render(&b, &changed_b)))
+}
+
+/// Takes the marks off removed lines of which almost nothing is kept: no
+/// word, and less than half of their tokens, such as a `println!(…);` of
+/// which only the `)` matched. Such a line is shown as removed as a whole
+/// (see `has_marks`), and its marks would only suggest that some of it
+/// lives on. A line such as `old();` that became `new();` keeps its marks.
+fn unmark_gone_lines(toks: &[Vec<&str>], changed: &mut [Vec<bool>]) {
+    let word = |t: &str| t.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    for (t, c) in toks.iter().zip(changed) {
+        let text: Vec<(&str, bool)> = t
+            .iter()
+            .zip(c.iter())
+            .filter(|(t, _)| is_text(t))
+            .map(|(t, &c)| (*t, c))
+            .collect();
+        let kept = text.iter().filter(|(_, c)| !c).count();
+        if !text.iter().any(|&(t, c)| !c && word(t)) && kept * 2 < text.len() {
+            c.fill(false);
+        }
+    }
+}
+
+/// Whether a line's HTML from [`mark_changed_lines`] has changed text
+/// marked, so that some of it lives on in the other side.
+pub fn has_marks(html: &str) -> bool {
+    html.contains(r#"<span class="wc">"#)
 }
 
 /// Takes the mark off a comma that ends a line after an unchanged token,

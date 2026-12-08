@@ -1448,11 +1448,15 @@ impl Data {
                 .find(|m| m.side == side && (m.start..m.start + m.len).contains(&(i as u32)))
         };
         // What the first line of a moved block says: where it went or came
-        // from.
+        // from. The other lines get an empty note, for the rule along the
+        // block's notes.
         let moved_note = |side: char, i: usize| -> String {
-            let Some(m) = moved(side, i).filter(|m| m.start as usize == i) else {
+            let Some(m) = moved(side, i) else {
                 return String::new();
             };
+            if m.start as usize != i {
+                return r#"<span class="mv-note mv-cont"></span>"#.to_string();
+            }
             let dir = match side {
                 '-' => "moved to",
                 _ if m.extracted => "extracted from",
@@ -1470,7 +1474,7 @@ impl Data {
                 ),
                 _ => format!("line {}", m.other_line),
             };
-            format!(r#"<span class="mv-note">{dir} {target}</span>"#)
+            format!(r#"<span class="mv-note"><span class="mv-t">{dir} {target}</span></span>"#)
         };
         // Changed lines with their changed words marked. Moved lines are
         // shown whole.
@@ -1676,6 +1680,20 @@ impl Data {
                 !base && (!shown || labeled.borrow_mut().insert(id.to_string()))
             })
         };
+        // Removed lines of a changed item of which nothing lives on in an
+        // added line (no marked words, see `mark_changed_lines`): they are
+        // faded, so that they read as gone before their end is reached.
+        let gone = |a: usize| {
+            if it.status == Status::Changed
+                && !marked_old
+                    .get(&a)
+                    .is_some_and(|h| crate::code::has_marks(h))
+            {
+                " gone"
+            } else {
+                ""
+            }
+        };
         let row_line_html = |r: usize, shown: bool| -> String {
             let (o, n) = rows[r];
             if split {
@@ -1696,7 +1714,7 @@ impl Data {
                             _ => lc_attr(side == "o", start + i),
                         };
                         format!(
-                            r#"<span class="no {side}"{lc}>{}</span><span class="ln {}{}{un}" data-t="{}">{un_note}{}{}</span>"#,
+                            r#"<span class="no {side}"{lc}>{}</span><span class="ln {}{}{}{un}" data-t="{}">{un_note}{}{}</span>"#,
                             start + i,
                             if rf && class == "add" && rf_adds(i) {
                                 "add rfa"
@@ -1710,6 +1728,11 @@ impl Data {
                                 class
                             },
                             if mv { " mv" } else { "" },
+                            if !same && !rf && class == "del" {
+                                gone(i)
+                            } else {
+                                ""
+                            },
                             if same || rf && !changed_row(&(o, n)) {
                                 String::new()
                             } else {
@@ -1753,8 +1776,9 @@ impl Data {
                     matches!(tag, '+' | '-') && class != "add rfa" && moved(tag, idx).is_some();
                 let (un, un_note) = uns(tag == '-', no);
                 format!(
-                    r#"<span class="ln {class}{}{un}" data-t="{}" data-no="{no}"{}>{}{un_note}{}{}</span>"#,
+                    r#"<span class="ln {class}{}{}{un}" data-t="{}" data-no="{no}"{}>{}{un_note}{}{}</span>"#,
                     if mv { " mv" } else { "" },
+                    if class == "del" { gone(idx) } else { "" },
                     if tag == ' ' {
                         String::new()
                     } else {

@@ -5,8 +5,8 @@
 //! macro calls and `extern` blocks as parts, and the remaining lines.
 
 use crate::code::{
-    Links, Seg, code_html, esc, mark_changed_lines, markdown_diff_segs, markdown_file_html,
-    marked_html, sig_diff_html,
+    Links, Seg, code_html, esc, has_marks, mark_changed_lines, markdown_diff_segs,
+    markdown_file_html, marked_html, sig_diff_html,
 };
 use crate::css;
 use crate::data::Data;
@@ -222,8 +222,11 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
             }
             continue;
         }
+        // A removed line of which nothing lives on in an added line is
+        // faded, as in item diffs.
         let (class, no) = match l.0 {
             '+' => ("add", new_line),
+            '-' if !has_marks(&code) => ("del gone", old_line),
             '-' => ("del", old_line),
             _ => ("", new_line),
         };

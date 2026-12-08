@@ -8,8 +8,8 @@ mod sig_diff;
 mod tests;
 
 pub use docs_diff::{
-    Seg, docs_compare_html, docs_diff_segs, mark_changed_lines, mark_removed_spans, mark_spans,
-    markdown_diff_segs, marked_html,
+    Seg, docs_compare_html, docs_diff_segs, has_marks, mark_changed_lines, mark_removed_spans,
+    mark_spans, markdown_diff_segs, marked_html,
 };
 pub use highlight::{Links, code_html, field_line, field_tag, quiet_labels, ref_tag, std_docs_url};
 pub use markdown::{doc_sections, docs_html, first_paragraph, is_long_docs, markdown_file_html};
