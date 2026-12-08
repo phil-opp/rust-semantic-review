@@ -196,7 +196,7 @@ pub(super) fn html_tokens(s: &str) -> Vec<&str> {
     out
 }
 
-fn is_tag(t: &str) -> bool {
+pub(super) fn is_tag(t: &str) -> bool {
     t.starts_with('<') && t.len() > 1
 }
 

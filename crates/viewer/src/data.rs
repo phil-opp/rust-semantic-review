@@ -1615,7 +1615,7 @@ impl Data {
         // that hovering one shows the other (see `code::brackets`). Inline,
         // an unchanged line is on both sides and has the ids of both.
         use crate::code::brackets::{Line, line_ids, pair, wrap};
-        let (old_html, new_html, old_ids, new_ids, same_old) = {
+        let (old_html, new_html, old_pairs, new_pairs, same_old) = {
             let old_html: Vec<String> = (0..old.len()).map(old_code).collect();
             let new_html: Vec<String> = (0..new.len()).map(new_code).collect();
             let mut old_changed = vec![false; old.len()];
@@ -1642,9 +1642,49 @@ impl Data {
                     .collect();
                 pair(&lines, prefix, skip_removed)
             };
-            let old_ids = side(&old_html, &old_changed, "o", false);
-            let new_ids = side(&new_html, &new_changed, "n", true);
-            (old_html, new_html, old_ids, new_ids, same_old)
+            let old_pairs = side(&old_html, &old_changed, "o", false);
+            let new_pairs = side(&new_html, &new_changed, "n", true);
+            (old_html, new_html, old_pairs, new_pairs, same_old)
+        };
+        let (old_ids, new_ids) = (&old_pairs.ids, &new_pairs.ids);
+        // The rails beside blocks that changed whole, by row: inline one
+        // list for both sides, side by side one for each.
+        let (old_rails, new_rails) = {
+            let mut old_row = vec![None; old.len()];
+            let mut new_row = vec![None; new.len()];
+            for (r, &(o, n)) in rows.iter().enumerate() {
+                if let Some(a) = o {
+                    old_row[a].get_or_insert(r);
+                }
+                if let Some(b) = n {
+                    new_row[b].get_or_insert(r);
+                }
+            }
+            let by_row = |p: &crate::code::brackets::Pairs, row: &[Option<usize>], removed| {
+                p.rails
+                    .iter()
+                    .filter_map(|&r| {
+                        let (first, last) = (row[r.first]?, row[r.last]?);
+                        Some((crate::code::brackets::Rail { first, last, ..r }, removed))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (o, n) = (
+                by_row(&old_pairs, &old_row, true),
+                by_row(&new_pairs, &new_row, false),
+            );
+            if split {
+                (
+                    crate::code::brackets::rails_html(rows.len(), &o),
+                    crate::code::brackets::rails_html(rows.len(), &n),
+                )
+            } else {
+                let both: Vec<_> = o.into_iter().chain(n).collect();
+                (
+                    crate::code::brackets::rails_html(rows.len(), &both),
+                    vec![String::new(); rows.len()],
+                )
+            }
         };
         let old_code = |a: usize| wrap(&old_html[a], &line_ids(&[&old_ids[a]]), false);
         let new_code = |b: usize| {
@@ -1739,6 +1779,13 @@ impl Data {
         };
         let row_line_html = |r: usize, shown: bool| -> String {
             let (o, n) = rows[r];
+            let rail = |side: &str| {
+                if side == "o" {
+                    &old_rails[r]
+                } else {
+                    &new_rails[r]
+                }
+            };
             if split {
                 let same = !changed_row(&(o, n));
                 let rf = rf_row(&(o, n));
@@ -1757,7 +1804,7 @@ impl Data {
                             _ => lc_attr(side == "o", start + i),
                         };
                         format!(
-                            r#"<span class="no {side}"{lc}>{}</span><span class="ln {}{}{}{un}" data-t="{}">{un_note}{}{}</span>"#,
+                            r#"<span class="no {side}"{lc}>{}</span><span class="ln {}{}{}{un}" data-t="{}">{un_note}{}{}{}</span>"#,
                             start + i,
                             if rf && class == "add" && rf_adds(i) {
                                 "add rfa"
@@ -1786,11 +1833,15 @@ impl Data {
                             } else {
                                 String::new()
                             },
+                            rail(side),
                             nonempty(quiet(code(i), side == "o", shown))
                         )
                     }
                     None => {
-                        format!(r#"<span class="no {side}"></span><span class="ln gap"> </span>"#)
+                        format!(
+                            r#"<span class="no {side}"></span><span class="ln gap">{} </span>"#,
+                            rail(side)
+                        )
                     }
                 };
                 cell(o, old_start, "del", "o", &old_code)
@@ -1819,7 +1870,7 @@ impl Data {
                     matches!(tag, '+' | '-') && class != "add rfa" && moved(tag, idx).is_some();
                 let (un, un_note) = uns(tag == '-', no);
                 format!(
-                    r#"<span class="ln {class}{}{}{un}" data-t="{}" data-no="{no}"{}>{}{un_note}{}{}</span>"#,
+                    r#"<span class="ln {class}{}{}{un}" data-t="{}" data-no="{no}"{}>{}{un_note}{}{}{}</span>"#,
                     if mv { " mv" } else { "" },
                     if class == "del" { gone(idx) } else { "" },
                     if tag == ' ' {
@@ -1834,6 +1885,7 @@ impl Data {
                     } else {
                         String::new()
                     },
+                    old_rails[r],
                     nonempty(quiet(code, tag == '-', shown))
                 )
             }
