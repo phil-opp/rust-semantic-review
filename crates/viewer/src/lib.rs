@@ -2054,6 +2054,7 @@ fn on_mouse_over(app: &mut App, el: &Element) {
         }
     }
     outline::on_hover(app, el);
+    graphs::sketch_hover(el);
     // No hover previews for taps: the tap opens the item anyway.
     let Some(r) = dom::closest(el, ".ref").filter(|_| !TOUCH.get()) else {
         hide_tooltip();

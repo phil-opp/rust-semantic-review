@@ -1393,11 +1393,29 @@ pub fn graph_html(
         );
     }
     let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
+    // A sketch of the graph on the canvas, but not on a phone, which opens
+    // a graph in the call view instead.
+    let sketch = if single.is_some() || crate::narrow() {
+        String::new()
+    } else {
+        let via: Vec<(&str, &str)> = g
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.via.is_some() && r.depth > 0)
+            .filter_map(|(k, r)| {
+                let caller = g.rows[..k].iter().rev().find(|c| c.depth + 1 == r.depth)?;
+                Some((caller.id.as_str(), r.id.as_str()))
+            })
+            .collect();
+        let rows: Vec<String> = g.rows.iter().map(|r| r.id.clone()).collect();
+        crate::canvas::preview_html(d, i, &rows, &via)
+    };
     format!(
         r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
         <div class="cg-sub">{count}{state}</div>
-        <div class="cg-facts">{public_api}{calls}{}{}{reached}</div></div>"#,
+        <div class="cg-facts">{public_api}{calls}{}{}{reached}</div>{sketch}</div>"#,
         crate::nav::href(&crate::nav::Route::Canvas(Some(
             crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
         ))),
@@ -1746,6 +1764,35 @@ pub fn used_by_html(gs: &Graphs, id: &str, attr: &str) -> String {
 /// The index of the graph that lists item `id`: as a function, or among
 /// the types and constants, or the changed tests and test helpers that
 /// reach it.
+/// On hover over a box of a graph's sketch or a function in its Calls
+/// list, marks both.
+pub fn sketch_hover(el: &Element) {
+    for h in crate::dom::query_all(".sk-hot") {
+        crate::dom::toggle_class(&h, "sk-hot", false);
+    }
+    let Some(on) = crate::dom::closest(el, ".cg-sketch [data-id], .cgraph .cg-tree a.ref[data-id]")
+    else {
+        return;
+    };
+    let (Some(id), Some(graph)) = (
+        crate::dom::data(&on, "id"),
+        crate::dom::closest(&on, ".cgraph"),
+    ) else {
+        return;
+    };
+    if graph.query_selector(".cg-sketch").ok().flatten().is_none() {
+        return;
+    }
+    for x in crate::dom::query_all_in(
+        &graph.into(),
+        ".cg-sketch [data-id], .cg-tree a.ref[data-id]",
+    ) {
+        if crate::dom::data(&x, "id").as_deref() == Some(id.as_str()) {
+            crate::dom::toggle_class(&x, "sk-hot", true);
+        }
+    }
+}
+
 pub fn graph_of(d: &Data, id: &str) -> Option<usize> {
     graphs(d).graphs.iter().position(|g| lists(g, id))
 }

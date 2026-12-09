@@ -16,6 +16,7 @@ mod hints;
 mod isolate;
 mod layout;
 mod open;
+mod preview;
 mod reflow;
 mod spot;
 mod undo;
@@ -30,6 +31,7 @@ pub use hints::html as hints_html;
 pub use isolate::Isolate;
 pub use layout::{show_impact, show_items, show_module_graph};
 pub use open::{open, open_for_review, reveal_item};
+pub use preview::html as preview_html;
 pub use undo::{Saved, after_change, before_change, restore, save, undo};
 
 use card::card_html;
