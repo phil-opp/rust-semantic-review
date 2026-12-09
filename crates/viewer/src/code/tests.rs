@@ -2351,7 +2351,7 @@ fn changed_docs_are_diffed_apart_from_the_code() {
     let html = d.source_html(&it, Some(true), true);
     let visible = outside_folds(&html);
     assert!(
-        visible.contains(r#"↑ 4 lines of docs, changed <span class="d-add">+3</span> <span class="d-del">−1</span>, rendered above"#),
+        visible.contains("↑ 4 lines of docs, changed +3 −1, rendered above"),
         "{visible}"
     );
     assert!(!visible.contains("Evaluates"), "{visible}");

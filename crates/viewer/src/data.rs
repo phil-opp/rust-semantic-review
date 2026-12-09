@@ -2036,7 +2036,7 @@ impl Data {
                         format!("{} {} of docs", g.len(), lines(g.len()))
                     } else {
                         format!(
-                            r#"{} {} of docs, changed <span class="d-add">+{plus}</span> <span class="d-del">−{minus}</span>"#,
+                            "{} {} of docs, changed +{plus} −{minus}",
                             g.len(),
                             lines(g.len())
                         )
