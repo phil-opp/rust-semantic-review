@@ -880,6 +880,20 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .ln .wc.tq { background: none; color: var(--muted); text-decoration: underline 1px dotted var(--muted); text-underline-offset: 3px; cursor: help; }
 .ln .wc.tq.td { text-decoration: line-through 1px var(--muted); }
 
+/* A bracket whose partner is on a changed line, and while the mouse is over
+   it, the two of them (see `code::brackets`). */
+b.br { font-weight: inherit; }
+.ln b.br.br-on { outline: 1.5px solid var(--text); outline-offset: 0; border-radius: 2px; background: var(--highlight); }
+/* The rail beside a block that was removed or added as a whole, at the
+   indentation of its first line; a removed block's a few pixels further
+   left than an added one's, so that the two don't cover each other where
+   they overlap (see `code::brackets`). */
+.ln:has(> .rail) { position: relative; }
+.ln > .rail { position: absolute; top: 0; bottom: 0; width: 5px; box-sizing: border-box; margin-left: calc(var(--rail-at) - 12px); border: 0 solid var(--removed); border-left-width: 2px; pointer-events: none; }
+.ln > .rail.add { margin-left: calc(var(--rail-at) - 7px); border-color: var(--added); }
+.ln > .rail.first { top: 4px; border-top-width: 2px; border-top-left-radius: 3px; }
+.ln > .rail.last { bottom: 4px; border-bottom-width: 2px; border-bottom-left-radius: 3px; }
+
 /* Word changes in docs: inserted words underlined, removed ones struck out. */
 ins.wd { text-decoration: underline 2px var(--added); text-underline-offset: 3px; background: var(--added-bg); }
 del.wd { text-decoration: line-through 1.5px var(--removed); background: var(--removed-bg); margin-right: 3px; }

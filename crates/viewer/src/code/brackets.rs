@@ -1,0 +1,356 @@
+//! Brackets of a diff's code that open and close each other, so that
+//! hovering one shows the other: a removed `{` and the `}` that closed it
+//! can be many lines apart.
+//!
+//! Each side of a diff is paired on its own, as its code reads. A pair on
+//! two lines gets an id if one of its brackets is on a changed line, and
+//! both of its brackets are wrapped in `<b class="br" data-br="…">` with
+//! that id. An unchanged line belongs to both sides, so a bracket on it can
+//! close a removed block and an added one: it then has the ids of both.
+//!
+//! A block (`{…}` on two or more lines) that was removed or added, with
+//! both braces on changed lines and at least one of them marked (or on a
+//! line that changed as a whole), also gets a rail: a bracket at the left of
+//! its lines, at the indentation of its first line, so that it can be seen
+//! which lines it held without looking for its `}`.
+
+use super::docs_diff::{html_tokens, is_tag, is_text, quoted_tokens};
+
+/// A line of one side of a diff for [`pair`]: its highlighted HTML and
+/// whether it changed.
+pub struct Line<'a> {
+    pub html: &'a str,
+    pub changed: bool,
+}
+
+/// The brackets of one side of a diff, from [`pair`].
+pub struct Pairs {
+    /// For each line, the id of the pair of each of its brackets (outside
+    /// strings and comments, in order), if it has one.
+    pub ids: Vec<Vec<Option<String>>>,
+    /// The blocks that changed whole, by their first and last line and the
+    /// indentation of their first line, outer ones first.
+    pub rails: Vec<Rail>,
+}
+
+/// A block that was removed or added as a whole (see [`Pairs::rails`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rail {
+    pub first: usize,
+    pub last: usize,
+    pub indent: usize,
+}
+
+/// The pairs of brackets of a side of a diff. Ids are `prefix` and a
+/// number. Brackets inside inline removed text (`td`, see
+/// [`super::mark_spans`]) are left out where `skip_removed`: they are the
+/// other side's.
+pub fn pair(lines: &[Line], prefix: &str, skip_removed: bool) -> Pairs {
+    let mut ids: Vec<Vec<Option<String>>> = Vec::with_capacity(lines.len());
+    let mut rails = Vec::new();
+    // Open brackets: the bracket, whether it changed, its line and its
+    // place on the line.
+    let mut open: Vec<(char, bool, usize, usize)> = Vec::new();
+    let mut next = 0;
+    for (l, line) in lines.iter().enumerate() {
+        let brackets = brackets(line.html, skip_removed);
+        // A changed line without marked words changed as a whole.
+        let whole = !has_marks(line.html);
+        let changed = |marked: bool| line.changed && (marked || whole);
+        ids.push(vec![None; brackets.len()]);
+        for (i, (c, marked)) in brackets.into_iter().enumerate() {
+            let opener = match c {
+                '}' => '{',
+                ')' => '(',
+                ']' => '[',
+                _ => {
+                    open.push((c, changed(marked), l, i));
+                    continue;
+                }
+            };
+            // A stray closing bracket closes nothing.
+            if let Some(&(o, o_changed, ol, oi)) = open.last()
+                && o == opener
+            {
+                open.pop();
+                if ol != l && (lines[ol].changed || line.changed) {
+                    let id = format!("{prefix}{next}");
+                    next += 1;
+                    ids[ol][oi] = Some(id.clone());
+                    ids[l][i] = Some(id);
+                }
+                if ol != l
+                    && c == '}'
+                    && lines[ol].changed
+                    && line.changed
+                    && (o_changed || changed(marked))
+                {
+                    rails.push(Rail {
+                        first: ol,
+                        last: l,
+                        indent: indent(lines[ol].html),
+                    });
+                }
+            }
+        }
+    }
+    rails.sort_by_key(|r| (r.first, std::cmp::Reverse(r.last)));
+    Pairs { ids, rails }
+}
+
+/// Whether a line's HTML has marked words.
+fn has_marks(html: &str) -> bool {
+    html.contains(r#"class="wc"#)
+}
+
+/// How many characters a line's indentation has.
+fn indent(html: &str) -> usize {
+    html_tokens(html)
+        .into_iter()
+        .filter(|t| !is_tag(t))
+        .take_while(|t| t.trim().is_empty())
+        .map(|t| t.chars().count())
+        .sum()
+}
+
+/// The brackets of a line of highlighted code, outside strings, comments
+/// and attributes, and inline removed text where `skip_removed`, each with
+/// whether it is marked as changed.
+fn brackets(html: &str, skip_removed: bool) -> Vec<(char, bool)> {
+    let toks = html_tokens(html);
+    let quoted = quoted_tokens(&toks, skip_removed);
+    // For each open tag, whether it marks a change.
+    let mut tags: Vec<bool> = Vec::new();
+    let mut out = Vec::new();
+    for (t, q) in toks.iter().zip(quoted) {
+        if is_tag(t) {
+            if t.starts_with("</") {
+                tags.pop();
+            } else if !t.ends_with("/>") {
+                let class = t
+                    .split_once(r#"class=""#)
+                    .and_then(|(_, c)| c.split_once('"'))
+                    .map_or("", |(c, _)| c);
+                let words = || class.split(' ');
+                tags.push(words().any(|c| c == "wc") && !words().any(|c| c == "tq"));
+            }
+            continue;
+        }
+        if !q && is_text(t) && matches!(*t, "{" | "}" | "(" | ")" | "[" | "]") {
+            out.extend(t.chars().next().map(|c| (c, tags.iter().any(|&m| m))));
+        }
+    }
+    out
+}
+
+/// The rails of the lines of a diff as shown: for each line, the HTML that
+/// goes before its code. `rails` are the rails of the two sides, with each
+/// first and last line as an index into the lines shown, and whether the
+/// block was removed.
+pub fn rails_html(len: usize, rails: &[(Rail, bool)]) -> Vec<String> {
+    let mut out = vec![String::new(); len];
+    for &(r, removed) in rails {
+        for (k, line) in out.iter_mut().enumerate().take(r.last + 1).skip(r.first) {
+            line.push_str(&format!(
+                r#"<span class="rail {}{}{}" style="--rail-at: {}ch"></span>"#,
+                if removed { "del" } else { "add" },
+                if k == r.first { " first" } else { "" },
+                if k == r.last { " last" } else { "" },
+                r.indent
+            ));
+        }
+    }
+    out
+}
+
+/// A line's HTML with its brackets that have ids (`ids`, in order as from
+/// [`pair`], each with the ids of the sides it is on) wrapped, so that
+/// hovering them can find their partners.
+pub fn wrap(html: &str, ids: &[Vec<&str>], skip_removed: bool) -> String {
+    if ids.iter().all(|i| i.is_empty()) {
+        return html.to_string();
+    }
+    let toks = html_tokens(html);
+    let quoted = quoted_tokens(&toks, skip_removed);
+    let mut out = String::with_capacity(html.len() + 32 * ids.len());
+    let mut k = 0;
+    for (t, q) in toks.iter().zip(quoted) {
+        if q || !matches!(*t, "{" | "}" | "(" | ")" | "[" | "]") {
+            out.push_str(t);
+            continue;
+        }
+        match ids.get(k).filter(|i| !i.is_empty()) {
+            Some(i) => out.push_str(&format!(
+                r#"<b class="br" data-br="{}">{t}</b>"#,
+                i.join(" ")
+            )),
+            None => out.push_str(t),
+        }
+        k += 1;
+    }
+    out
+}
+
+/// The ids of one line's brackets from one or two sides, for [`wrap`].
+pub fn line_ids<'a>(sides: &[&'a [Option<String>]]) -> Vec<Vec<&'a str>> {
+    let len = sides.iter().map(|s| s.len()).max().unwrap_or(0);
+    (0..len)
+        .map(|k| sides.iter().filter_map(|s| s.get(k)?.as_deref()).collect())
+        .collect()
+}
+
+/// Shows a bracket's partner while the mouse is over it: both get the
+/// `br-on` class, in the code block they are in.
+pub fn install() {
+    use wasm_bindgen::JsCast;
+    let doc: web_sys::EventTarget = crate::dom::document().into();
+    let on = |ev: &web_sys::Event| -> Option<web_sys::Element> {
+        crate::dom::target_element(ev)?.closest("b.br").ok()?
+    };
+    let set = |br: &web_sys::Element, show: bool| {
+        let Some(block) = br
+            .closest(".src-code")
+            .ok()
+            .flatten()
+            .or_else(|| br.closest("pre").ok().flatten())
+        else {
+            return;
+        };
+        let ids = br.get_attribute("data-br").unwrap_or_default();
+        for id in ids.split(' ').filter(|i| !i.is_empty()) {
+            let Ok(list) = block.query_selector_all(&format!(r#"b.br[data-br~="{id}"]"#)) else {
+                continue;
+            };
+            for k in 0..list.length() {
+                if let Some(el) = list
+                    .item(k)
+                    .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+                {
+                    let _ = el.class_list().toggle_with_force("br-on", show);
+                }
+            }
+        }
+    };
+    crate::dom::listen(&doc, "pointerover", move |ev| {
+        if let Some(br) = on(&ev) {
+            set(&br, true);
+        }
+    });
+    crate::dom::listen(&doc, "pointerout", move |ev| {
+        if let Some(br) = on(&ev) {
+            set(&br, false);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines<'a>(html: &[&'a str], changed: &[bool]) -> Vec<Line<'a>> {
+        html.iter()
+            .zip(changed)
+            .map(|(&html, &changed)| Line { html, changed })
+            .collect()
+    }
+
+    #[test]
+    fn pairs_with_a_changed_bracket_get_ids() {
+        let html = [
+            "match x {",
+            "    A => {",
+            r#"        f(<span class="str">"{"</span>)"#,
+            "    }",
+            "}",
+        ];
+        let pairs = pair(
+            &lines(&html, &[false, true, false, true, false]),
+            "o",
+            false,
+        );
+        let ids = &pairs.ids;
+        // The arm's braces are on changed lines; the `match` braces
+        // aren't, the call's parentheses are on one line, and the `{` in
+        // the string is no bracket.
+        assert_eq!(ids[0], [None]);
+        assert_eq!(ids[1], [Some("o0".to_string())]);
+        assert_eq!(ids[2], [None, None]);
+        assert_eq!(ids[3], [Some("o0".to_string())]);
+        assert_eq!(ids[4], [None]);
+        // The arm's lines changed as a whole, so its block has a rail.
+        assert_eq!(
+            pairs.rails,
+            [Rail {
+                first: 1,
+                last: 3,
+                indent: 4
+            }]
+        );
+        // An unchanged line with the ids of both sides.
+        let (old, new) = ([Some("o1".to_string())], [Some("n4".to_string())]);
+        let both = line_ids(&[&old, &new]);
+        assert_eq!(
+            wrap("}", &both, false),
+            r#"<b class="br" data-br="o1 n4">}</b>"#
+        );
+    }
+
+    #[test]
+    fn only_blocks_with_a_changed_brace_get_rails() {
+        // Both lines changed, but only words on them: the block is kept.
+        let kept = [
+            r#"if <span class="wc">a</span> {"#,
+            "    f();",
+            r#"} <span class="wc">// x</span>"#,
+        ];
+        assert_eq!(
+            pair(&lines(&kept, &[true, false, true]), "o", false).rails,
+            []
+        );
+        // A marked `{` whose `}` is on a changed line: removed with it.
+        let removed = [r#"x => <span class="wc">{</span>"#, "    f()", "}"];
+        assert_eq!(
+            pair(&lines(&removed, &[true, true, true]), "o", false).rails,
+            [Rail {
+                first: 0,
+                last: 2,
+                indent: 0
+            }]
+        );
+        let html = rails_html(
+            3,
+            &[(
+                Rail {
+                    first: 0,
+                    last: 2,
+                    indent: 4,
+                },
+                true,
+            )],
+        );
+        assert_eq!(
+            html[0],
+            r#"<span class="rail del first" style="--rail-at: 4ch"></span>"#
+        );
+        assert_eq!(
+            html[2],
+            r#"<span class="rail del last" style="--rail-at: 4ch"></span>"#
+        );
+    }
+
+    #[test]
+    fn removed_text_shown_inline_is_the_other_sides() {
+        let html = r#"f(<span class="wc td">{</span>x)"#;
+        assert_eq!(brackets(html, true), [('(', false), (')', false)]);
+        // On the old side, it is marked as changed.
+        assert_eq!(
+            brackets(html, false),
+            [('(', false), ('{', true), (')', false)]
+        );
+        let ids = [vec!["n0"], vec!["n1"]];
+        assert_eq!(
+            wrap(html, &ids, true),
+            r#"f<b class="br" data-br="n0">(</b><span class="wc td">{</span>x<b class="br" data-br="n1">)</b>"#
+        );
+    }
+}

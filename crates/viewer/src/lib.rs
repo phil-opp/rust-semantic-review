@@ -204,6 +204,7 @@ pub fn start() {
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
     help::install();
+    code::brackets::install();
     side_width::install();
     with_app(nav::start);
 }

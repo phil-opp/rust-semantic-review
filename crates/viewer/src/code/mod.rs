@@ -1,5 +1,6 @@
 //! Rust syntax highlighting with cross links, and doc comment rendering.
 
+pub mod brackets;
 mod docs_diff;
 mod highlight;
 mod markdown;

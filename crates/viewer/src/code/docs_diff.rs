@@ -168,7 +168,7 @@ pub fn docs_diff_html(d: &Data, old: &str, new: &str, refs: &BTreeMap<String, Re
 
 /// Splits rendered HTML into tags, character references, words, runs of
 /// whitespace and single other characters.
-fn html_tokens(s: &str) -> Vec<&str> {
+pub(super) fn html_tokens(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
@@ -196,12 +196,12 @@ fn html_tokens(s: &str) -> Vec<&str> {
     out
 }
 
-fn is_tag(t: &str) -> bool {
+pub(super) fn is_tag(t: &str) -> bool {
     t.starts_with('<') && t.len() > 1
 }
 
 /// Visible text other than whitespace.
-fn is_text(t: &str) -> bool {
+pub(super) fn is_text(t: &str) -> bool {
     !is_tag(t) && !t.trim().is_empty()
 }
 
@@ -493,10 +493,29 @@ pub fn docs_compare_html(d: &Data, it: &model::Item) -> String {
 /// around it were rewritten. A removed line of which no word is kept isn't
 /// marked at all (see `unmark_gone_lines`). `None` if no region keeps
 /// enough, and for blocks too long to compare.
+///
+/// Brackets are kept or marked with their partners (see `pair_brackets`),
+/// so that a marked `{` comes with its marked `}` when both are among the
+/// lines.
 pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>, Vec<String>)> {
     let a: Vec<Vec<&str>> = old.iter().map(|l| html_tokens(l)).collect();
     let b: Vec<Vec<&str>> = new.iter().map(|l| html_tokens(l)).collect();
-    let (ta, tb) = (Text::of(&a), Text::of(&b));
+    let (changed_a, changed_b) = changed_tokens(&a, &b)?;
+    let render = |toks: &[Vec<&str>], changed: &[Vec<bool>]| -> Vec<String> {
+        toks.iter()
+            .zip(changed)
+            .map(|(t, c)| render_marked(t, c))
+            .collect()
+    };
+    Some((render(&a, &changed_a), render(&b, &changed_b)))
+}
+
+/// For each token of each line, whether it is marked.
+type Marks = Vec<Vec<bool>>;
+
+/// Which tokens of the lines of [`mark_changed_lines`] are marked.
+fn changed_tokens(a: &[Vec<&str>], b: &[Vec<&str>]) -> Option<(Marks, Marks)> {
+    let (ta, tb) = (Text::of(a), Text::of(b));
     if ta.keys.len().max(tb.keys.len()) > MAX_COMPARED_TOKENS {
         return None;
     }
@@ -512,22 +531,27 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
             changed[l][i] = is_text(toks[l][i]);
         }
     };
-    let same = common_keys(&ta, &tb);
+    // Regions are judged by the keys in common as found, before brackets
+    // are paired: a bracket that loses its match isn't a reason to show a
+    // line as rewritten.
+    let found = common_keys(&ta, &tb);
+    let mut same = found.clone();
+    pair_brackets(&ta, &tb, &mut same);
     let (mut in_a, mut in_b) = (vec![false; ta.keys.len()], vec![false; tb.keys.len()]);
     for &(ka, kb) in &same {
         in_a[ka] = true;
         in_b[kb] = true;
     }
     for k in (0..ta.keys.len()).filter(|&k| !in_a[k]) {
-        mark(&mut changed_a, &a, &ta, &tb, k);
+        mark(&mut changed_a, a, &ta, &tb, k);
     }
     for k in (0..tb.keys.len()).filter(|&k| !in_b[k]) {
-        mark(&mut changed_b, &b, &tb, &ta, k);
+        mark(&mut changed_b, b, &tb, &ta, k);
     }
     // Regions of lines joined by unchanged words, each with the words
     // that pair them.
     let mut regions: Vec<Region> = Vec::new();
-    for (ka, kb) in same.into_iter().filter(|&(_, kb)| tb.word(kb)) {
+    for (ka, kb) in found.into_iter().filter(|&(_, kb)| tb.word(kb)) {
         let (la, lb) = (ta.pos[ka][0].0, tb.pos[kb][0].0);
         match regions.last_mut() {
             Some(r) if la <= r.old.1 || lb <= r.new.1 => {
@@ -552,23 +576,38 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
             continue;
         }
         for &(ka, kb) in &r.same {
-            mark(&mut changed_a, &a, &ta, &tb, ka);
-            mark(&mut changed_b, &b, &tb, &ta, kb);
+            mark(&mut changed_a, a, &ta, &tb, ka);
+            mark(&mut changed_b, b, &tb, &ta, kb);
         }
     }
     if !kept {
         return None;
     }
-    keep_trailing_commas(&a, &mut changed_a);
-    keep_trailing_commas(&b, &mut changed_b);
-    unmark_gone_lines(&a, &mut changed_a);
-    let render = |toks: &[Vec<&str>], changed: &[Vec<bool>]| -> Vec<String> {
-        toks.iter()
-            .zip(changed)
-            .map(|(t, c)| render_marked(t, c))
-            .collect()
-    };
-    Some((render(&a, &changed_a), render(&b, &changed_b)))
+    // A kept bracket that a region marked takes its partner along, on
+    // both sides, so that the block reads as changed as a whole.
+    let marked =
+        |changed: &[Vec<bool>], t: &Text, k: usize| t.pos[k].iter().any(|&(l, i)| changed[l][i]);
+    for &(x, y) in &same {
+        let (Some(px), Some(py)) = (ta.partner[x], tb.partner[y]) else {
+            continue;
+        };
+        if marked(&changed_a, &ta, x)
+            || marked(&changed_a, &ta, px)
+            || marked(&changed_b, &tb, y)
+            || marked(&changed_b, &tb, py)
+        {
+            for k in [x, px] {
+                mark(&mut changed_a, a, &ta, &tb, k);
+            }
+            for k in [y, py] {
+                mark(&mut changed_b, b, &tb, &ta, k);
+            }
+        }
+    }
+    keep_trailing_commas(a, &mut changed_a);
+    keep_trailing_commas(b, &mut changed_b);
+    unmark_gone_lines(a, &ta, &mut changed_a);
+    Some((changed_a, changed_b))
 }
 
 /// Takes the marks off removed lines of which almost nothing is kept: no
@@ -576,17 +615,38 @@ pub fn mark_changed_lines(old: &[String], new: &[String]) -> Option<(Vec<String>
 /// which only the `)` matched. Such a line is shown as removed as a whole
 /// (see `has_marks`), and its marks would only suggest that some of it
 /// lives on. A line such as `old();` that became `new();` keeps its marks.
-fn unmark_gone_lines(toks: &[Vec<&str>], changed: &mut [Vec<bool>]) {
+///
+/// So does a line of closing brackets alone (`}` or `});`) that closes a
+/// block whose opening bracket is marked on a line that keeps its marks,
+/// so that the two marks show which block was removed.
+fn unmark_gone_lines(toks: &[Vec<&str>], t: &Text, changed: &mut [Vec<bool>]) {
     let word = |t: &str| t.starts_with(|c: char| c.is_alphanumeric() || c == '_');
-    for (t, c) in toks.iter().zip(changed) {
-        let text: Vec<(&str, bool)> = t
-            .iter()
-            .zip(c.iter())
-            .filter(|(t, _)| is_text(t))
-            .map(|(t, &c)| (*t, c))
-            .collect();
-        let kept = text.iter().filter(|(_, c)| !c).count();
-        if !text.iter().any(|&(t, c)| !c && word(t)) && kept * 2 < text.len() {
+    let gone: Vec<bool> = toks
+        .iter()
+        .zip(changed.iter())
+        .map(|(t, c)| {
+            let text: Vec<(&str, bool)> = t
+                .iter()
+                .zip(c.iter())
+                .filter(|(t, _)| is_text(t))
+                .map(|(t, &c)| (*t, c))
+                .collect();
+            let kept = text.iter().filter(|(_, c)| !c).count();
+            !text.iter().any(|&(t, c)| !c && word(t)) && kept * 2 < text.len()
+        })
+        .collect();
+    let mut closes_kept = vec![false; toks.len()];
+    for (k, p) in t.partner.iter().enumerate() {
+        let (Some(p), [(l, i)]) = (*p, t.pos[k].as_slice()) else {
+            continue;
+        };
+        let (pl, pi) = t.pos[p][0];
+        if pl != *l && changed[*l][*i] && changed[pl][pi] && !gone[pl] {
+            closes_kept[*l] = !toks[*l].iter().any(|t| !is_tag(t) && word(t));
+        }
+    }
+    for (l, c) in changed.iter_mut().enumerate() {
+        if gone[l] && !closes_kept[l] {
             c.fill(false);
         }
     }
@@ -728,6 +788,57 @@ fn common_keys(a: &Text, b: &Text) -> Vec<(usize, usize)> {
     out
 }
 
+/// Makes the kept brackets of `same` (the keys that `a` and `b` have in
+/// common) keep their partners too, so that a block is kept or changed as
+/// a whole: a `{` is only kept if it is kept with its `}`. Otherwise a
+/// lone marked `{` or `}` would leave the reader to look for the other.
+///
+/// A kept bracket whose partner was paired with another one (two
+/// closing braces in a row, say, of which the wrong one was kept) takes
+/// that partner from it if only punctuation and whitespace stand in the
+/// way; otherwise it is marked. A bracket whose partner is outside the
+/// lines is only kept with one whose partner is outside them too.
+fn pair_brackets(a: &Text, b: &Text, same: &mut Vec<(usize, usize)>) {
+    let named = |k: &String| k.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    // Each fix keeps a pair of partners or drops a pair, which can leave
+    // another bracket without its partner, so it takes a few rounds.
+    let rounds = 4 * a.partner.iter().filter(|p| p.is_some()).count();
+    for _ in 0..=rounds {
+        let broken = same.iter().enumerate().find_map(|(k, &(x, y))| {
+            match (a.partner[x], b.partner[y]) {
+                // Not brackets, or both partners outside the lines.
+                (None, None) => None,
+                (Some(px), Some(py)) if same.binary_search(&(px, py)).is_ok() => None,
+                (Some(px), Some(py)) => Some((k, Some((px, py)))),
+                _ => Some((k, None)),
+            }
+        });
+        let Some((k, partners)) = broken else {
+            return;
+        };
+        // The pairs in the way of keeping the partners: those of either
+        // of them, and those that would cross them.
+        let blocking = |(px, py): (usize, usize)| {
+            move |&(u, v): &(usize, usize)| u == px || v == py || (u < px) != (v < py)
+        };
+        match partners {
+            Some(p)
+                if same
+                    .iter()
+                    .filter(|q| blocking(p)(q))
+                    .all(|&(u, _)| !named(&a.keys[u])) =>
+            {
+                same.retain(|q| !blocking(p)(q));
+                let at = same.partition_point(|&q| q < p);
+                same.insert(at, p);
+            }
+            _ => {
+                same.remove(k);
+            }
+        }
+    }
+}
+
 /// Lines of both sides of `mark_changed_lines` that share unchanged words
 /// (first and last line of each side), and those words' keys.
 struct Region {
@@ -748,6 +859,9 @@ struct Text {
     keys: Vec<String>,
     pos: Vec<Vec<(usize, usize)>>,
     breaks: Vec<bool>,
+    /// For each bracket outside strings and comments, the key of the one
+    /// that closes or opens it, if that is among the lines.
+    partner: Vec<Option<usize>>,
 }
 
 impl Text {
@@ -757,9 +871,13 @@ impl Text {
             keys: Vec::new(),
             pos: Vec::new(),
             breaks: Vec::new(),
+            partner: Vec::new(),
         };
+        // Open brackets, by key.
+        let mut open: Vec<usize> = Vec::new();
         for (l, toks) in lines.iter().enumerate() {
             let text: Vec<usize> = (0..toks.len()).filter(|&i| !is_tag(toks[i])).collect();
+            let quoted = quoted_tokens(toks, false);
             // Each line starts with a line break: its indentation and
             // comment marker.
             let marker = comment_marker(&text.iter().map(|&i| toks[i]).collect::<Vec<_>>());
@@ -767,15 +885,38 @@ impl Text {
             t.keys.push(format!("\n{key}"));
             t.pos.push(text[..marker].iter().map(|&i| (l, i)).collect());
             t.breaks.push(true);
+            t.partner.push(None);
             for &i in &text[marker..] {
                 let key = if toks[i].trim().is_empty() {
                     " "
                 } else {
                     toks[i]
                 };
+                let k = t.keys.len();
                 t.keys.push(key.to_string());
                 t.pos.push(vec![(l, i)]);
                 t.breaks.push(false);
+                t.partner.push(None);
+                if quoted[i] {
+                    continue;
+                }
+                match key {
+                    "{" | "(" | "[" => open.push(k),
+                    "}" | ")" | "]" => {
+                        let opener = match key {
+                            "}" => "{",
+                            ")" => "(",
+                            _ => "[",
+                        };
+                        // A stray closing bracket closes nothing.
+                        if let Some(&o) = open.last().filter(|&&o| t.keys[o] == opener) {
+                            open.pop();
+                            t.partner[o] = Some(k);
+                            t.partner[k] = Some(o);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         t
@@ -803,6 +944,34 @@ impl Text {
         }
         out
     }
+}
+
+/// Which tokens of a line of highlighted code are in a string, a comment
+/// or an attribute, where brackets don't pair, and where `skip_removed`,
+/// in the removed text that an inline diff shows on the new side (see
+/// [`mark_spans`]).
+pub(super) fn quoted_tokens(toks: &[&str], skip_removed: bool) -> Vec<bool> {
+    // For each open tag, whether it quotes.
+    let mut tags: Vec<bool> = Vec::new();
+    toks.iter()
+        .map(|t| {
+            if is_tag(t) {
+                if t.starts_with("</") {
+                    tags.pop();
+                } else if !t.ends_with("/>") {
+                    let class = t
+                        .split_once(r#"class=""#)
+                        .and_then(|(_, c)| c.split_once('"'))
+                        .map_or("", |(c, _)| c);
+                    let quotes = class
+                        .split(' ')
+                        .any(|c| matches!(c, "str" | "cm" | "attr") || (skip_removed && c == "td"));
+                    tags.push(quotes);
+                }
+            }
+            tags.iter().any(|&q| q)
+        })
+        .collect()
 }
 
 /// How many of a line's text tokens are its indentation and comment

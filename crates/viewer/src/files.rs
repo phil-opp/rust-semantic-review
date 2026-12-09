@@ -196,6 +196,7 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
         }
         i += (dels + adds).max(1);
     }
+    link_brackets(lines, &mut codes);
     // The `@` hunk the lines are in, and whether it is in a box.
     let mut at: Option<usize> = None;
     let mut boxed = false;
@@ -291,6 +292,50 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
             esc(&u)
         ),
         None => pre,
+    }
+}
+
+/// Wraps the brackets of a diff's code whose partners are on changed lines
+/// and puts rails beside the blocks that changed whole (see
+/// [`crate::code::brackets`]), each hunk on its own.
+fn link_brackets(lines: &[SourceLine], codes: &mut [String]) {
+    use crate::code::brackets::{Line, Pairs, line_ids, pair, rails_html, wrap};
+    let mut start = 0;
+    for (h, hunk) in lines.split(|l| l.0 == '@').enumerate() {
+        let range = start..start + hunk.len();
+        start = range.end + 1;
+        // A side's lines, as indices into the hunk, and their pairs.
+        let side = |sign: char| -> (Vec<usize>, Pairs) {
+            let idx: Vec<usize> = (0..hunk.len()).filter(|&k| hunk[k].0 != sign).collect();
+            let side: Vec<Line> = idx
+                .iter()
+                .map(|&k| Line {
+                    html: &codes[range.start + k],
+                    changed: hunk[k].0 != ' ',
+                })
+                .collect();
+            let prefix = format!("{}{h}-", if sign == '+' { 'o' } else { 'n' });
+            (idx, pair(&side, &prefix, false))
+        };
+        let (old_idx, old) = side('+');
+        let (new_idx, new) = side('-');
+        let mut per_line: Vec<Vec<&[Option<String>]>> = vec![Vec::new(); hunk.len()];
+        let mut rails = Vec::new();
+        for (idx, p, removed) in [(&old_idx, &old, true), (&new_idx, &new, false)] {
+            for (&k, line) in idx.iter().zip(&p.ids) {
+                per_line[k].push(line);
+            }
+            rails.extend(p.rails.iter().map(|&r| {
+                let mut r = r;
+                (r.first, r.last) = (idx[r.first], idx[r.last]);
+                (r, removed)
+            }));
+        }
+        let rails = rails_html(hunk.len(), &rails);
+        for (k, sides) in per_line.iter().enumerate() {
+            let i = range.start + k;
+            codes[i] = rails[k].clone() + &wrap(&codes[i], &line_ids(sides), false);
+        }
     }
 }
 
@@ -2582,6 +2627,52 @@ mod tests {
         let mut added = f.clone();
         added.status = Status::Added;
         assert!(review_hunks(&added).is_empty());
+    }
+
+    #[test]
+    fn brackets_of_changed_blocks_link_to_their_partners_per_side_and_hunk() {
+        let lines: Vec<SourceLine> = [
+            ('@', "1 1"),
+            (' ', "fn f() {"),
+            ('-', "    if a {"),
+            ('-', "        g();"),
+            ('-', "    }"),
+            ('+', "    g();"),
+            (' ', "}"),
+            ('@', "9 7"),
+            ('+', "fn h() {"),
+            ('+', "}"),
+        ]
+        .into_iter()
+        .map(|(c, l)| SourceLine(c, l.into()))
+        .collect();
+        let mut codes: Vec<String> = lines.iter().map(|l| l.1.clone()).collect();
+        link_brackets(&lines, &mut codes);
+        let rail = |class: &str, at: usize| {
+            format!(r#"<span class="rail {class}" style="--rail-at: {at}ch"></span>"#)
+        };
+        // The removed `if` block's braces, with a rail beside its lines;
+        // `f`'s are unchanged on both sides, and `g()` is on one line.
+        assert_eq!(codes[1], "fn f() {");
+        assert_eq!(
+            codes[2],
+            rail("del first", 4) + r#"    if a <b class="br" data-br="o1-0">{</b>"#
+        );
+        assert_eq!(codes[3], rail("del", 4) + "        g();");
+        assert_eq!(
+            codes[4],
+            rail("del last", 4) + r#"    <b class="br" data-br="o1-0">}</b>"#
+        );
+        assert_eq!(codes[5], "    g();");
+        // The next hunk has ids of its own.
+        assert_eq!(
+            codes[8],
+            rail("add first", 0) + r#"fn h() <b class="br" data-br="n2-0">{</b>"#
+        );
+        assert_eq!(
+            codes[9],
+            rail("add last", 0) + r#"<b class="br" data-br="n2-0">}</b>"#
+        );
     }
 
     #[test]
