@@ -518,10 +518,7 @@ fn graph_head(d: &Data, i: usize, gs: &Graphs, g: &Graph) -> String {
         }
         _ => String::new(),
     };
-    let more = match g.roots.len() {
-        n if n > 3 => format!(r#" <span class="dim">+{} more</span>"#, n - 3),
-        _ => String::new(),
-    };
+    let more = crate::graphs::more_roots_html(d, g);
     let canvas = if crate::narrow() {
         String::new()
     } else {
