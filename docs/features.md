@@ -170,7 +170,7 @@ The pages compare exactly what git stores: both sides are the blobs that `git ad
 
 ## Commit filter
 
-For a pull request or a `git` range, the **Commits** menu in the header shows only what one commit changed, like GitHub's view of a single commit. Every page then lists only the items and files that commit touched, and a note at the top names the commit, with **Show all commits** to go back. A change of a single commit gets no menu.
+For a pull request or a `git` range, the **Commits** menu in the header shows only what one commit changed, like GitHub's view of a single commit. Every page then lists only the items and files that commit touched, and a note at the top names the commit, with **Show all commits** to go back. A change of a single commit gets no menu. Once a commit is selected, the **‹** and **›** buttons beside the menu step to the commit before or after it, through every entry of the menu, and the note says where it is ("2 of 4"). The `[` and `]` keys do the same in any mode, and from all commits they jump to the first or last one.
 
 - Which items a commit touched is worked out with `git blame` when the page is built. An item's added lines are blamed in the PR's version (the commit that last wrote each line), and its removed lines in the base with `git blame --reverse` (the commit after the last one that still had the line). A commit counts an item if it wrote one of its added lines that is still there, or removed one of its base lines. A line that a later commit rewrote counts only for that later commit.
 - A file counts for every commit that modified it, whether or not that change survives.
