@@ -8,6 +8,7 @@ use model::Item;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use web_sys::Element;
 
+mod border;
 mod card;
 mod detour;
 mod edges;
@@ -639,6 +640,9 @@ pub fn apply_pan(c: &Canvas) {
         b.set_text_content(Some(&format!("{}%", (c.pan.k * 100.0).round())));
     }
     minimap::view(c);
+    // After the minimap, whose size can change with the view: the tags
+    // leave it free.
+    border::draw(c.pan);
 }
 
 /// Highlights names that refer to items already on the canvas.

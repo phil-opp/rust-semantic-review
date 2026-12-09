@@ -5,7 +5,7 @@ use super::{
     edges::draw_edges,
     layout::{arrange_by_calls, arrange_by_module, fit_view},
     minimap,
-    open::{Related, close_tab, expand, follow, members_as_tabs},
+    open::{Related, close_tab, expand, follow, go_to_end, members_as_tabs},
     place, render, set_privacy_view, visible, zoom,
 };
 use crate::data::within;
@@ -49,6 +49,35 @@ pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
             super::open(app, &via, from.as_deref(), false);
             Some(via)
         });
+        return true;
+    }
+    // The tag of a connector that leaves the view: goes to the card at its
+    // other end.
+    let tag = dom::closest(el, "[data-tag-gid]");
+    for t in dom::query_all("#edge-tags .open") {
+        if Some(&t) != tag.as_ref() {
+            dom::toggle_class(&t, "open", false);
+        }
+    }
+    if let Some(tag) = tag {
+        // A tag shrunk to its arrow shows its name first, on a screen
+        // without hover.
+        if tag.class_list().contains("compact")
+            && !tag.class_list().contains("open")
+            && super::border::no_hover()
+        {
+            dom::toggle_class(&tag, "open", true);
+            return true;
+        }
+        let gid = dom::data(&tag, "tag-gid").and_then(|g| g.parse::<u32>().ok());
+        let end: Vec<f64> = dom::data(&tag, "tag-end")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        if let (Some(gid), &[x, y]) = (gid, end.as_slice()) {
+            crate::nav::jump(app, |app| go_to_end(app, gid, (x, y)));
+        }
         return true;
     }
     // A connector: jumps to its other end.
