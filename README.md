@@ -2,8 +2,19 @@
 
 > [!WARNING]
 > This is a vibe-coded toy project, written mostly by an AI coding assistant. Expect bugs and rough edges, and use it with care. In particular, don't rely on its output as the only basis for a review.
+>
+> If you run into a bug, or the page shows something confusing or wrong, please [open an issue](https://github.com/phil-opp/rust-semantic-review/issues). Reports of confusing output help as much as crash reports.
 
-Review a Rust pull request as **changed items** (types, traits, functions, impls, modules) instead of changed lines. The tool compares the base and head versions and writes one self-contained HTML page with an overview of the public API changes and their SemVer impact, module pages, a canvas to follow calls, and a review mode that posts to GitHub.
+Review a Rust pull request as **changed items** (types, traits, functions, impls, modules) instead of changed lines. The tool compares the base and head versions and writes one self-contained HTML page with:
+
+- an overview that sums up the PR as the call graphs it adds or changes, each with a sketch of its layout, followed by every changed item's diff, in call order;
+- the public API changes, each labeled breaking, non-breaking or "check by hand" by Cargo's SemVer rules, with the version bump each crate needs;
+- source diffs that leave out reformatting, mark code moved between items, fade wholly removed lines, keep braces paired with a rail beside changed blocks, and list where new struct fields are used;
+- a canvas of cards to follow calls, with a connector per call, Back to return from a jump, and an isolate mode that shows one card with its neighbours;
+- `Cargo.toml` changes as entries, and the lock file's updated, new and removed packages, with links to their diffs on diff.rs and their RustSec advisories;
+- a review mode that posts to GitHub and can show one commit at a time.
+
+The `stage` command uses the same page to choose what to stage in a local repository, like `git add -p`.
 
 ![The overview of the demo PR](docs/screenshot.png)
 
