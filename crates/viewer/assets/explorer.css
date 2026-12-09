@@ -1312,6 +1312,14 @@ body.reviewing .hunk.fhunk > .irow.member, .hunk.fhunk:has(> .hunk-rv .rvc.done,
 /* Showing what one commit changed. */
 .commit-pick { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .commit-pick select { font: 13px var(--sans); max-width: 360px; padding: 3px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); }
+#commit-menu { display: flex; align-items: center; gap: 6px; }
+/* Previous and next commit: one joined pair of buttons. */
+.commit-steps { display: flex; flex: none; }
+.commit-steps:empty { display: none; }
+.commit-step { padding: 0 9px; font-size: 16px; line-height: 23px; }
+.commit-step:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.commit-step + .commit-step { margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.commit-step:disabled { color: var(--muted); opacity: .5; cursor: default; background: var(--bg); }
 .commit-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 10px 0; padding: 8px 12px; border: 1px solid var(--link); border-left-width: 4px; border-radius: 6px; background: var(--panel); font-size: 14px; }
 .commit-banner > div:first-child { flex-basis: 100%; }
 .commit-banner > .dim { flex: 1; }
@@ -1439,6 +1447,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
   /* A long commit subject shortens the commit picker instead of pushing
      it past the right edge. */
   #commit-menu { flex: 0 1 auto; min-width: 0; }
+  .commit-pick { min-width: 0; }
   .commit-pick select { min-width: 0; flex: 0 1 auto; }
   #views { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   #views::-webkit-scrollbar { display: none; }

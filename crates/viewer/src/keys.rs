@@ -2,7 +2,7 @@
 //! and the previous item, `n` and `p` for the hunks of the current item,
 //! `a`, `r` and `c` for the verdicts, `Enter` to follow its next call of a
 //! new or changed item that isn't reviewed yet, and `?` for the list of
-//! shortcuts.
+//! shortcuts. `[` and `]` step through the PR's commits in any mode.
 //!
 //! The keys act on the current unit: the one Next ▸, a verdict or a key
 //! last went to, if the open view shows it, else the first unreviewed one
@@ -31,6 +31,18 @@ pub fn on_key(app: &mut App, k: &KeyboardEvent) -> bool {
         && !modal_open()
     {
         crate::canvas::undo(app);
+        return true;
+    }
+    // `[` and `]` step through the PR's commits, in any mode. On some
+    // layouts (German) they are typed with AltGr, which Windows reports as
+    // Ctrl+Alt.
+    if matches!(k.key().as_str(), "[" | "]")
+        && !k.meta_key()
+        && (k.get_modifier_state("AltGraph") || !(k.ctrl_key() || k.alt_key()))
+        && !typing(k)
+        && !modal_open()
+    {
+        crate::step_commit(app, k.key() == "]");
         return true;
     }
     if k.ctrl_key() || k.meta_key() || k.alt_key() || typing(k) {
@@ -316,6 +328,10 @@ pub fn cheat_sheet_html() -> String {
                     "Next unreviewed item (in call order) / previous item",
                 ),
                 ("n / p", "Next / previous change (hunk) of the item"),
+                (
+                    "] / [",
+                    "Next / previous commit, with the Commits menu in the header",
+                ),
                 (
                     "Enter",
                     "Follow the item's next call of a new or changed item that isn't reviewed yet",
