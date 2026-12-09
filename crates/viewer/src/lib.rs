@@ -529,7 +529,8 @@ fn install_listeners() {
             return;
         };
         with_app(|app| {
-            if dom::closest(&el, "#viewport").is_some() {
+            // Over the minimap too, so that the wheel keeps moving the view.
+            if dom::closest(&el, "#viewport, #minimap").is_some() {
                 canvas::on_wheel(app, &el, &wev);
             }
         });
