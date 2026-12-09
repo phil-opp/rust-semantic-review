@@ -38,8 +38,10 @@ use web_sys::Element;
 
 /// Rows of a graph shown before the rest is folded.
 const SHOWN_ROWS: usize = 12;
-/// Roots named in a graph's heading.
-const SHOWN_ROOTS: usize = 3;
+/// Roots named in a graph's heading. The others are counted, "+2 more",
+/// and named in that count's tooltip: the graph's call tree lists them
+/// all right below. Three names made headings wrap over several lines.
+const SHOWN_ROOTS: usize = 1;
 /// Entry points named on a graph's "Reached from" line.
 const SHOWN_ENTRIES: usize = 4;
 /// Deeper calls are indented like this depth, so that a long chain
@@ -1028,8 +1030,8 @@ fn root_module<'a>(d: &'a Data, g: &Graph) -> Option<&'a str> {
         .map(|it| it.info.module.as_str())
 }
 
-/// The first roots of graph `g`, each written by `name` and followed by
-/// its `tags`: "`a` · `b` · `c`". Their modules are left to the graph's
+/// The first roots of graph `g` (see [`SHOWN_ROOTS`]), each written by
+/// `name` and followed by its `tags`: "`a` · `b`". Their modules are left to the graph's
 /// call tree, which names each root's (see [`graph_html`]): written out
 /// here, a path for each root made the heading wrap over several lines.
 /// The module is in each name's tooltip. Each name keeps its separator,
@@ -1061,6 +1063,21 @@ pub fn roots_html(
             )
         })
         .collect()
+}
+
+/// "+2 more" after the roots of graph `g` that [`roots_html`] names,
+/// with the others' names in its tooltip. Empty if it names them all.
+pub fn more_roots_html(d: &Data, g: &Graph) -> String {
+    let rest = g.roots.get(SHOWN_ROOTS..).unwrap_or_default();
+    if rest.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = rest.iter().map(|r| d.display_name_of(r)).collect();
+    format!(
+        r#" <span class="dim more-roots" title="Also its roots: {}">+{} more</span>"#,
+        esc(&names.join(", ")),
+        rest.len()
+    )
 }
 
 /// A link to an item that is context, not a change.
@@ -1261,10 +1278,7 @@ pub fn graph_html(
             |r| public(r).to_string(),
         ),
     };
-    let more_roots = match g.roots.len() {
-        n if n > SHOWN_ROOTS => format!(r#" <span class="dim">+{} more</span>"#, n - SHOWN_ROOTS),
-        _ => String::new(),
-    };
+    let more_roots = more_roots_html(d, g);
     // Each row's module is named where it isn't that of its caller, the
     // row above it one level less deep, as in a file tree; a root's where
     // it isn't that of the root before it. The first root's always, since

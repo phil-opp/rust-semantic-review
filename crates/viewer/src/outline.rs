@@ -117,17 +117,20 @@ fn name_html(app: &App, id: &str) -> String {
     }
 }
 
-/// A graph's name: its roots, at most three.
+/// A graph's name: its first root, and how many others it has, "+2",
+/// named in that count's tooltip. The graph's tree lists them all below.
 fn graph_name(app: &App, g: &Graph) -> String {
-    let mut name = g
-        .roots
-        .iter()
-        .take(3)
-        .map(|r| name_html(app, r))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    if g.roots.len() > 3 {
-        name.push_str(&format!(" +{}", g.roots.len() - 3));
+    let Some((first, rest)) = g.roots.split_first() else {
+        return String::new();
+    };
+    let mut name = name_html(app, first);
+    if !rest.is_empty() {
+        let names: Vec<String> = rest.iter().map(|r| app.d.display_name_of(r)).collect();
+        name.push_str(&format!(
+            r#" <span class="dim more-roots" title="Also its roots: {}">+{}</span>"#,
+            esc(&names.join(", ")),
+            rest.len()
+        ));
     }
     name
 }
