@@ -10,9 +10,11 @@
 //!
 //! A block (`{…}` on two or more lines) that was removed or added, with
 //! both braces on changed lines and at least one of them marked (or on a
-//! line that changed as a whole), also gets a rail: a bracket at the left of
-//! its lines, at the indentation of its first line, so that it can be seen
-//! which lines it held without looking for its `}`.
+//! line that changed as a whole, or after a marked keyword that says what
+//! kind of block it is, as an `if` that became a `let … else`), also gets
+//! a rail: a bracket at the left of its lines, at the indentation of its
+//! first line, so that it can be seen which lines it held without looking
+//! for its `}`.
 
 use super::docs_diff::{html_tokens, is_tag, is_text, quoted_tokens};
 
@@ -115,13 +117,18 @@ fn indent(html: &str) -> usize {
 
 /// The brackets of a line of highlighted code, outside strings, comments
 /// and attributes, and inline removed text where `skip_removed`, each with
-/// whether it is marked as changed.
+/// whether it is marked as changed. A `{` after a marked keyword that
+/// starts a block (see [`BLOCK_KEYWORDS`]) counts as marked: its block is
+/// of another kind, as when an `if` became a `let … else`, even where the
+/// word diff kept the brace itself.
 fn brackets(html: &str, skip_removed: bool) -> Vec<(char, bool)> {
     let toks = html_tokens(html);
     let quoted = quoted_tokens(&toks, skip_removed);
-    // For each open tag, whether it marks a change.
-    let mut tags: Vec<bool> = Vec::new();
+    // For each open tag, whether it marks a change and whether it is a
+    // keyword.
+    let mut tags: Vec<(bool, bool)> = Vec::new();
     let mut out = Vec::new();
+    let mut kind_changed = false;
     for (t, q) in toks.iter().zip(quoted) {
         if is_tag(t) {
             if t.starts_with("</") {
@@ -132,16 +139,36 @@ fn brackets(html: &str, skip_removed: bool) -> Vec<(char, bool)> {
                     .and_then(|(_, c)| c.split_once('"'))
                     .map_or("", |(c, _)| c);
                 let words = || class.split(' ');
-                tags.push(words().any(|c| c == "wc") && !words().any(|c| c == "tq"));
+                tags.push((
+                    words().any(|c| c == "wc") && !words().any(|c| c == "tq"),
+                    words().any(|c| c == "kw"),
+                ));
             }
             continue;
         }
-        if !q && is_text(t) && matches!(*t, "{" | "}" | "(" | ")" | "[" | "]") {
-            out.extend(t.chars().next().map(|c| (c, tags.iter().any(|&m| m))));
+        if q || !is_text(t) {
+            continue;
+        }
+        let marked = tags.iter().any(|&(m, _)| m);
+        if marked && tags.iter().any(|&(_, kw)| kw) && BLOCK_KEYWORDS.contains(t) {
+            kind_changed = true;
+        }
+        if matches!(*t, "{" | "}" | "(" | ")" | "[" | "]") {
+            out.extend(
+                t.chars()
+                    .next()
+                    .map(|c| (c, marked || (c == '{' && kind_changed))),
+            );
         }
     }
     out
 }
+
+/// Keywords that say what kind of block follows them.
+const BLOCK_KEYWORDS: &[&str] = &[
+    "if", "else", "match", "loop", "while", "for", "let", "fn", "impl", "struct", "enum", "trait",
+    "mod", "unsafe",
+];
 
 /// The rails of the lines of a diff as shown: for each line, the HTML that
 /// goes before its code. `rails` are the rails of the two sides, with each
@@ -305,6 +332,42 @@ mod tests {
         ];
         assert_eq!(
             pair(&lines(&kept, &[true, false, true]), "o", false).rails,
+            []
+        );
+        // Kept braces, but the block is of another kind: an `if` that
+        // became a `let … else`, each changed apart from its `}`, so that
+        // the closing lines have only an added `;` marked or nothing.
+        let old = [
+            r#"<span class="kw"><span class="wc">if</span></span> x {"#,
+            "    f();",
+            "}",
+        ];
+        let new = [
+            r#"<span class="kw"><span class="wc">let</span></span> <span class="wc">Some(</span>x<span class="wc">) = y</span> <span class="kw"><span class="wc">else</span></span> {"#,
+            "    f();",
+            r#"}<span class="wc">;</span>"#,
+        ];
+        let rail = [Rail {
+            first: 0,
+            last: 2,
+            indent: 0,
+        }];
+        assert_eq!(
+            pair(&lines(&old, &[true, false, true]), "o", false).rails,
+            rail
+        );
+        assert_eq!(
+            pair(&lines(&new, &[true, false, true]), "n", false).rails,
+            rail
+        );
+        // A keyword that doesn't start a block, such as `mut`, keeps it.
+        let mutable = [
+            r#"<span class="kw">fn</span> f(&amp;<span class="kw"><span class="wc">mut</span></span> self) {"#,
+            "    g();",
+            r#"} <span class="wc">// x</span>"#,
+        ];
+        assert_eq!(
+            pair(&lines(&mutable, &[true, false, true]), "o", false).rails,
             []
         );
         // A marked `{` whose `}` is on a changed line: removed with it.
