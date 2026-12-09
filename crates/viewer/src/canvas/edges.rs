@@ -1,7 +1,7 @@
 //! Connectors between cards, and frames around the cards of a module.
 
 use super::detour::{self, HEAD_CLEAR, Seg};
-use super::{Canvas, Group, card_el, visible};
+use super::{Canvas, Group, card_el, minimap, visible};
 use crate::code::esc;
 use crate::data::{Data, within};
 use crate::indirect;
@@ -1228,6 +1228,23 @@ pub fn draw_edges(app: &App) {
     );
     draw_frames(app, &rects);
     HOVERED.with(|h| show_hovered(&h.borrow()));
+    let boxes: Vec<minimap::MapCard> = vis
+        .iter()
+        .filter_map(|g| {
+            Some(minimap::MapCard {
+                r: *rects.get(&g.gid)?,
+                id: &g.active,
+                status: super::status_class(d, &g.active),
+                name: d.display_name_of(&g.active),
+            })
+        })
+        .collect();
+    let lines: Vec<&str> = paths
+        .iter()
+        .flat_map(|p| [p.main.as_str(), p.branches.as_str()])
+        .collect();
+    minimap::draw(&boxes, &lines);
+    minimap::view(c);
     let lines = conns
         .iter()
         .zip(paths)

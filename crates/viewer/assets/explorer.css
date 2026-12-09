@@ -464,6 +464,8 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
   background-size: 22px 22px; }
 #viewport.panning { cursor: grabbing; }
+/* A drag that started on text moves the view, so it selects nothing more. */
+#viewport.panning, #viewport.panning * { user-select: none; }
 /* A card's content: a press on its text selects, a press next to it
    (next to a paragraph, after the end of a line of code, on the line
    numbers) moves the view. The viewer marks what is under the pointer
@@ -487,6 +489,40 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 @media (prefers-reduced-motion: reduce) { #world.zooming { transition: none; } }
 #edges, #frames { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 #canvas-empty { position: absolute; inset: 40px; display: flex; align-items: center; justify-content: center; color: var(--muted); text-align: center; pointer-events: none; }
+/* The minimap (see canvas/minimap.rs): every card at its place and size,
+   and a frame around the part in view. Pressing or dragging on it moves
+   the view. Cards are colored as in the overview's sketches. */
+#minimap { position: absolute; right: 12px; bottom: 12px; z-index: 20; line-height: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); box-shadow: var(--shadow); touch-action: none; user-select: none; }
+#minimap.empty { display: none; }
+#mm-map { display: block; cursor: pointer; border-radius: 8px; }
+#mm-view { cursor: grab; }
+#minimap.dragging, #minimap.dragging * { cursor: grabbing; }
+#mm-edges path { fill: none; stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; opacity: .6; }
+#mm-cards rect { fill: var(--bg); stroke: var(--border); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+/* Strong fills, so that cards still to review stand out from reviewed
+   ones, which fade (below). */
+#mm-cards .mm-added { fill: color-mix(in srgb, var(--added) 45%, var(--bg)); stroke: var(--added); }
+#mm-cards .mm-changed { fill: color-mix(in srgb, var(--changed) 45%, var(--bg)); stroke: var(--changed); }
+#mm-cards .mm-removed { fill: color-mix(in srgb, var(--removed) 40%, var(--bg)); stroke: var(--removed); }
+/* Reviewed cards fade, outlined in the color that marks them on the
+   canvas, so that what is left to review stands out. */
+#mm-cards rect.mm-done { fill: color-mix(in srgb, var(--reviewed) 12%, var(--bg)); stroke: var(--reviewed); stroke-opacity: .7; }
+#mm-view { fill: color-mix(in srgb, var(--link) 10%, transparent); stroke: var(--link); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+#minimap button { position: absolute; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; line-height: 1; }
+#mm-hide { top: 2px; right: 4px; font-size: 15px; opacity: 0; transition: opacity .15s; }
+#minimap:hover #mm-hide, #mm-hide:focus-visible { opacity: 1; }
+#mm-hide:hover { color: var(--text); }
+#mm-show { display: none; }
+/* Hidden: only a button to show it again. */
+#minimap.off { border-radius: 6px; }
+#minimap.off #mm-map, #minimap.off #mm-hide { display: none; }
+#minimap.off #mm-show { display: block; position: static; padding: 6px 8px; }
+#minimap.off #mm-show:hover { color: var(--text); }
+/* A phone's screen is too small to spare for it, and a finger moves the
+   view well enough. */
+@media (max-width: 760px) {
+  #minimap { display: none; }
+}
 .frame rect { fill: none; stroke: var(--mod); stroke-width: calc(1.5px * var(--line)); }
 .frame rect.frame-bg { fill: var(--bg); fill-opacity: .55; stroke: none; }
 .frame rect.priv { stroke: var(--private); stroke-dasharray: calc(6px * var(--line)) calc(4px * var(--line)); stroke-width: calc(1px * var(--line)); }

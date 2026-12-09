@@ -7,7 +7,6 @@ use super::layout::{call_flow, longest_paths};
 use super::{MAX_W, MIN_W};
 use crate::code::esc;
 use crate::data::Data;
-use model::Status;
 use std::collections::{HashMap, HashSet};
 
 /// The largest size of the sketch, in pixels.
@@ -108,12 +107,7 @@ pub fn html(d: &Data, i: usize, ids: &[String], via: &[(&str, &str)]) -> String 
         .iter()
         .enumerate()
         .map(|(n, id)| {
-            let st = match d.item(id).map(|it| it.status) {
-                Some(Status::Added) => "added",
-                Some(Status::Removed) => "removed",
-                Some(Status::Changed) => "changed",
-                _ => "unchanged",
-            };
+            let st = super::status_class(d, id);
             let ((x, y), (cw, ch)) = (at[n], sizes[n]);
             format!(
                 r#"<g class="sk-card sk-{st}" data-id="{}"><title>{}</title><rect x="{x:.0}" y="{y:.0}" width="{cw:.0}" height="{ch:.0}" rx="24"/><rect class="sk-head" x="{x:.0}" y="{y:.0}" width="{cw:.0}" height="70" rx="24"/></g>"#,

@@ -360,7 +360,7 @@ pub fn cheat_sheet_html() -> String {
                 ),
                 (
                     "Double-click",
-                    "On a card's header: zoom to the card at reading size, again for closer",
+                    "On a card (not on its text): zoom to the card at reading size, again for closer",
                 ),
                 (
                     "Drag",

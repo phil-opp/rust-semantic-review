@@ -16,6 +16,7 @@ mod events;
 mod hints;
 mod isolate;
 mod layout;
+mod minimap;
 mod open;
 mod preview;
 mod reflow;
@@ -31,6 +32,7 @@ pub use events::{
 pub use hints::html as hints_html;
 pub use isolate::Isolate;
 pub use layout::{show_impact, show_items, show_module_graph};
+pub use minimap::show_marks as show_marks_on_minimap;
 pub use open::{open, open_for_review, reveal_item};
 pub use preview::html as preview_html;
 pub use undo::{Saved, after_change, before_change, restore, save, undo};
@@ -112,6 +114,12 @@ pub enum Drag {
         mx: f64,
         my: f64,
         pan: Pan,
+    },
+    /// The view, dragged on the minimap by the point `ox`, `oy` of it (in
+    /// canvas pixels from its top left corner).
+    Map {
+        ox: f64,
+        oy: f64,
     },
 }
 
@@ -336,6 +344,17 @@ impl Canvas {
 /// isolating another card doesn't hide it.
 fn visible(d: &Data, c: &Canvas, g: &Group) -> bool {
     c.shows(d, &g.active) && !c.isolate.as_ref().is_some_and(|i| i.hides(g.gid))
+}
+
+/// The change of item `id` as a class name: added, removed, changed or
+/// unchanged, for the sketches of cards (see [`preview`] and [`minimap`]).
+fn status_class(d: &Data, id: &str) -> &'static str {
+    match d.item(id).map(|it| it.status) {
+        Some(model::Status::Added) => "added",
+        Some(model::Status::Removed) => "removed",
+        Some(model::Status::Changed) => "changed",
+        _ => "unchanged",
+    }
 }
 
 fn card_el(gid: u32) -> Option<Element> {
@@ -616,11 +635,14 @@ pub fn apply_pan(c: &Canvas) {
         dom::set_style(&world, "--k", &c.pan.k.to_string());
         dom::toggle_class(&world, "far", zoom::far(c.pan.k));
     }
-    border::draw(c.pan);
     // The toolbar shows the zoom, whatever changed it.
     if let Some(b) = dom::by_id("cv-zoom-reset") {
         b.set_text_content(Some(&format!("{}%", (c.pan.k * 100.0).round())));
     }
+    minimap::view(c);
+    // After the minimap, whose size can change with the view: the tags
+    // leave it free.
+    border::draw(c.pan);
 }
 
 /// Highlights names that refer to items already on the canvas.
