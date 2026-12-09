@@ -525,6 +525,23 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .via-tag rect { fill: var(--bg); stroke: var(--callc); stroke-width: 1.2; }
 .via-tag text { fill: var(--callc-text); font: 11px var(--mono); text-anchor: middle; }
 .via-tag:hover rect { fill: color-mix(in srgb, var(--callc) 14%, var(--bg)); }
+/* Tags at the border of the view for connectors that leave it, naming
+   the card at the other end (see canvas/border.rs). Placed in screen
+   coordinates, over the canvas. */
+#edge-tags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 5; }
+.edge-tag { --tagc: var(--muted); position: absolute; display: inline-flex; align-items: center; gap: 3px; box-sizing: border-box;
+  margin: 0; padding: 0 7px; border: 1px solid var(--tagc); border-radius: 10px; background: var(--bg);
+  color: var(--text); font: 11px var(--mono); white-space: nowrap; pointer-events: auto; cursor: pointer;
+  box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
+.edge-tag[data-callc] { --tagc: var(--callc); color: var(--callc-text); }
+.edge-tag.use { --tagc: var(--type); }
+.edge-tag:hover { background: color-mix(in srgb, var(--tagc) 14%, var(--bg)); }
+.edge-tag .et-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.edge-tag .et-arrow { color: var(--tagc); flex: none; }
+.edge-tag .et-n { flex: none; font-size: 10px; padding: 0 4px; border-radius: 6px; background: color-mix(in srgb, var(--tagc) 18%, var(--bg)); }
+.edge-tag.more { cursor: default; justify-content: center; color: var(--muted); border-style: dashed; }
+#viewport.panning .edge-tag { cursor: grabbing; }
+@media (pointer: coarse) { .edge-tag { font-size: 12px; border-radius: 14px; padding: 0 9px; } }
 .edge.use { stroke: var(--type); stroke-dasharray: calc(2px * var(--line)) calc(4px * var(--line)); }
 /* Gray, but with 3:1 contrast to the canvas, as for any graphic. */
 .edge.member { --w: 1.2px; stroke: light-dark(#818b98, #6e7781); }

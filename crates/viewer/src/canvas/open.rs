@@ -343,7 +343,6 @@ fn flash(gid: u32) {
 /// connector's hit area (see [`draw_edges`]).
 /// Returns the item of the card that it moved to.
 pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) -> Option<String> {
-    const MARGIN: f64 = 24.0;
     let conn = dom::closest(hit, ".conn")?;
     let gid = |k: &str| dom::data(&conn, k).and_then(|g| g.parse::<u32>().ok());
     let ends: Vec<f64> = dom::data(hit, "ends")
@@ -355,8 +354,7 @@ pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) -> Option<Str
         return None;
     };
     let r = dom::by_id("viewport")?.get_bounding_client_rect();
-    let d = app.d.clone();
-    let c = &mut app.s.canvas;
+    let c = &app.s.canvas;
     let p = (
         (at.0 - r.left() - c.pan.x) / c.pan.k,
         (at.1 - r.top() - c.pan.y) / c.pan.k,
@@ -367,6 +365,18 @@ pub(super) fn follow(app: &mut App, hit: &Element, at: (f64, f64)) -> Option<Str
     } else {
         (b, x2, y2)
     };
+    go_to_end(app, gid, (x, y))
+}
+
+/// Moves the view to the card `gid`, with a connector's end there at
+/// `(x, y)` in view: after a click on a connector (see [`follow`]) or on
+/// its tag at the border of the view (see `border`). Returns the item of
+/// the card.
+pub(super) fn go_to_end(app: &mut App, gid: u32, (x, y): (f64, f64)) -> Option<String> {
+    const MARGIN: f64 = 24.0;
+    let r = dom::by_id("viewport")?.get_bounding_client_rect();
+    let d = app.d.clone();
+    let c = &mut app.s.canvas;
     let gi = c.by_gid(gid)?;
     let g = &c.groups[gi];
     let id = g.active.clone();

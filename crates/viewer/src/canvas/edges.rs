@@ -47,6 +47,20 @@ fn cubic_mid(c: Cubic) -> (f64, f64) {
     )
 }
 
+/// Points along a curve, to tell where it leaves the view.
+fn cubic_points([p0, p1, p2, p3]: Cubic) -> Vec<(f64, f64)> {
+    (0..=16)
+        .map(|i| {
+            let t = f64::from(i) / 16.0;
+            let u = 1.0 - t;
+            let f = |a: f64, b: f64, c: f64, d: f64| {
+                u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+            };
+            (f(p0.0, p1.0, p2.0, p3.0), f(p0.1, p1.1, p2.1, p3.1))
+        })
+        .collect()
+}
+
 fn edge_curve(a: Rect, b: Rect) -> Cubic {
     let (acx, acy) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
     let (bcx, bcy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
@@ -614,6 +628,8 @@ struct Paths {
     /// Where `main` starts (at the first call site) and ends (at the card
     /// of `b`): the places a click on the connector jumps between.
     ends: [(f64, f64); 2],
+    /// `main` as points: its corners, or points along its curve.
+    points: Vec<(f64, f64)>,
 }
 
 /// Where a connector through a gap meets the cards on either side, along
@@ -732,6 +748,7 @@ fn conn_path(c: &Conn, ends: Ends, lane: f64, detour: Option<&[(f64, f64)]>) -> 
             if let (Some(&s), Some(&e)) = (points.first(), points.last()) {
                 out.ends = [s, e];
             }
+            out.points.clone_from(&points);
             out.lines.push(points);
             // Further call sites run into the main connector's lane and
             // join it where its run along the lane is straight (its bends
@@ -759,6 +776,7 @@ fn conn_path(c: &Conn, ends: Ends, lane: f64, detour: Option<&[(f64, f64)]>) -> 
             out.main = cubic_d(curve);
             out.label = cubic_mid(curve);
             out.ends = [curve[0], curve[3]];
+            out.points = cubic_points(curve);
             for &y in &c.more_sites {
                 out.branches.push_str(&cubic_d(site_curve(c.a.1, y, c.b.1)));
                 out.branches.push(' ');
@@ -769,6 +787,7 @@ fn conn_path(c: &Conn, ends: Ends, lane: f64, detour: Option<&[(f64, f64)]>) -> 
             out.main = cubic_d(curve);
             out.label = cubic_mid(curve);
             out.ends = [curve[0], curve[3]];
+            out.points = cubic_points(curve);
         }
     }
     out
@@ -1209,6 +1228,29 @@ pub fn draw_edges(app: &App) {
     );
     draw_frames(app, &rects);
     HOVERED.with(|h| show_hovered(&h.borrow()));
+    let lines = conns
+        .iter()
+        .zip(paths)
+        .zip(colors)
+        .map(|((c, p), color)| super::border::Line {
+            gids: [c.a.0, c.b.0],
+            rects: [c.a.1, c.b.1],
+            names: [
+                d.display_name_of(ids[&c.a.0]),
+                d.display_name_of(ids[&c.b.0]),
+            ],
+            points: p.points,
+            kind: match c.class.split(' ').next() {
+                Some("call") => "call",
+                Some("use") => "use",
+                Some("member") => "member",
+                _ => "link",
+            },
+            color,
+            title: c.title.clone(),
+        })
+        .collect();
+    super::border::set_lines(lines, c.pan);
 }
 
 /// Opens a connector's group: the cards it connects in `data-a` and

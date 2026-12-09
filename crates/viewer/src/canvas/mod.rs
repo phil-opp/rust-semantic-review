@@ -8,6 +8,7 @@ use model::Item;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use web_sys::Element;
 
+mod border;
 mod card;
 mod detour;
 mod edges;
@@ -615,6 +616,7 @@ pub fn apply_pan(c: &Canvas) {
         dom::set_style(&world, "--k", &c.pan.k.to_string());
         dom::toggle_class(&world, "far", zoom::far(c.pan.k));
     }
+    border::draw(c.pan);
     // The toolbar shows the zoom, whatever changed it.
     if let Some(b) = dom::by_id("cv-zoom-reset") {
         b.set_text_content(Some(&format!("{}%", (c.pan.k * 100.0).round())));
