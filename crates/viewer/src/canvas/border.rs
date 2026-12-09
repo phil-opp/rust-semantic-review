@@ -35,14 +35,19 @@ pub(super) struct Line {
 
 thread_local! {
     static LINES: RefCell<Vec<Line>> = const { RefCell::new(Vec::new()) };
+    /// The boxes of the cards shown, in canvas coordinates, which tags
+    /// don't cover.
+    static CARDS: RefCell<Vec<super::edges::Rect>> = const { RefCell::new(Vec::new()) };
     /// The tags last shown, to leave the page alone while panning doesn't
     /// change them.
     static SHOWN: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// Keeps the connectors just drawn and tags those that leave the view.
-pub(super) fn set_lines(lines: Vec<Line>, pan: Pan) {
+/// Keeps the connectors just drawn, and the cards, and tags the connectors
+/// that leave the view.
+pub(super) fn set_lines(lines: Vec<Line>, cards: Vec<super::edges::Rect>, pan: Pan) {
     LINES.with(|l| *l.borrow_mut() = lines);
+    CARDS.with(|c| *c.borrow_mut() = cards);
     draw(pan);
 }
 
@@ -109,7 +114,16 @@ pub(super) fn draw(pan: Pan) {
     let tags = LINES.with(|l| tags(&l.borrow(), pan, w, h));
     let html = if w > 0.0 && h > 0.0 {
         let avoid = minimap_box(&vp);
-        layout(tags, w, h, th, max_w, avoid)
+        let cards: Vec<(f64, f64, f64, f64)> = CARDS.with(|c| {
+            c.borrow()
+                .iter()
+                .map(|r| {
+                    let (x, y) = (r.x * pan.k + pan.x, r.y * pan.k + pan.y);
+                    (x, y, x + r.w * pan.k, y + r.h * pan.k)
+                })
+                .collect()
+        });
+        layout(tags, w, h, th, max_w, avoid, &cards)
     } else {
         String::new()
     };
@@ -124,6 +138,16 @@ pub(super) fn draw(pan: Pan) {
     if changed {
         dom::set_html("edge-tags", &html);
     }
+}
+
+/// Whether the screen has no hover, as a touch screen: a tag shrunk to its
+/// arrow then shows its name on a first tap.
+pub(super) fn no_hover() -> bool {
+    dom::window()
+        .match_media("(hover: none)")
+        .ok()
+        .flatten()
+        .is_some_and(|m| m.matches())
 }
 
 /// The box of the minimap in the view's coordinates, if one is shown:
@@ -276,15 +300,25 @@ fn exit(p: (f64, f64), q: (f64, f64), w: f64, h: f64) -> Option<(Side, f64)> {
 struct Placed<'a> {
     tags: Vec<&'a Tag>,
     at: f64,
+    /// Its length along the side, and its width across it.
     size: f64,
+    across: f64,
+    /// Shrunk to an arrow, since the whole tag would cover a card.
+    compact: bool,
 }
 
+/// How far a shrunk tag reaches into the view: less than the margin the
+/// view keeps beside a card it shows from its edge (see `zoom::MARGIN`).
+const COMPACT: f64 = 16.0;
+
 /// The tags' HTML, placed along the sides of a view `w` by `h`: one tag
-/// for connectors to one card that leave close together on one side, tags pushed
-/// apart where they would overlap, and where a side has no room for all,
-/// the ones going farthest put together into one "+N" tag. `th` is a
-/// tag's height, `max_w` its greatest width. Tags leave the box `avoid`
-/// free.
+/// for connectors to one card that leave close together on one side,
+/// tags pushed apart where they would overlap, and where a side has no
+/// room for all, the ones going farthest put together into one "+N" tag.
+/// A tag that would cover one of the `cards` (boxes in the view's
+/// coordinates: left, top, right, bottom) is shrunk to an arrow at the
+/// border, which shows the name on hover or a first tap. `th` is a tag's
+/// height, `max_w` its greatest width. Tags leave the box `avoid` free.
 fn layout(
     tags: Vec<Tag>,
     w: f64,
@@ -292,6 +326,7 @@ fn layout(
     th: f64,
     max_w: f64,
     avoid: Option<(f64, f64, f64, f64)>,
+    cards: &[(f64, f64, f64, f64)],
 ) -> String {
     // Touch screens' larger tags have a larger font (see the style sheet).
     let ch = if th > 20.0 { CHAR * 12.0 / 11.0 } else { CHAR };
@@ -317,7 +352,7 @@ fn layout(
         if hi - lo < th {
             continue;
         }
-        let mut groups: Vec<Placed> = Vec::new();
+        let mut all: Vec<Placed> = Vec::new();
         let mut on_side: Vec<&Tag> = tags.iter().filter(|t| t.side == side).collect();
         on_side.sort_by(|a, b| a.at.total_cmp(&b.at));
         for t in on_side {
@@ -325,51 +360,81 @@ fn layout(
             let near = |g: &&mut Placed| {
                 g.tags[0].gid == t.gid && t.at - g.tags[g.tags.len() - 1].at < NEAR
             };
-            match groups.iter_mut().find(near) {
+            match all.iter_mut().find(near) {
                 Some(g) => g.tags.push(t),
-                None => groups.push(Placed {
+                None => all.push(Placed {
                     at: t.at,
                     size: th,
+                    across: th,
                     tags: vec![t],
+                    compact: false,
                 }),
             }
         }
-        if !vertical {
-            for g in &mut groups {
+        // By distance of the closest card, for where a side has no room
+        // for all: the tags of the closest cards stay, and one more tag
+        // counts the others.
+        all.sort_by(|a, b| {
+            let away = |g: &Placed| g.tags.iter().map(|t| t.away).fold(f64::MAX, f64::min);
+            away(a).total_cmp(&away(b))
+        });
+        let more_size = if vertical { th } else { width("+99") };
+        // Placed again with the tags that would cover a card shrunk, until
+        // none does (shrinking moves the others less, so this ends soon).
+        let (rest, mut starts);
+        loop {
+            for g in &mut all {
                 // With room for the count of connectors.
                 let n = if g.tags.len() > 1 { 22.0 } else { 0.0 };
-                g.size = (width(&g.tags[0].name) + n).min(max_w);
+                let full = (width(&g.tags[0].name) + n).min(max_w);
+                (g.size, g.across) = match (g.compact, vertical) {
+                    (true, _) => (th, COMPACT),
+                    (false, true) => (th, full),
+                    (false, false) => (full, th),
+                };
+            }
+            let mut n = all.len();
+            let used = |gs: &[Placed]| gs.iter().map(|g| g.size + GAP).sum::<f64>();
+            if used(&all) > hi - lo {
+                while n > 0 && used(&all[..n]) + more_size + GAP > hi - lo {
+                    n -= 1;
+                }
+            }
+            let mut shown: Vec<&Placed> = all[..n].iter().collect();
+            shown.sort_by(|a, b| a.at.total_cmp(&b.at));
+            let mut boxes: Vec<(f64, f64)> = shown.iter().map(|g| (g.at, g.size)).collect();
+            if n < all.len() {
+                // At the end of the side, past the others.
+                boxes.push((hi, more_size));
+            }
+            starts = spread(&boxes, lo, hi);
+            let covering: Vec<f64> = shown
+                .iter()
+                .zip(&starts)
+                .filter(|(g, start)| {
+                    let b = tag_box(side, **start, g.size, g.across, w, h);
+                    !g.compact && cards.iter().any(|c| overlap(b, *c))
+                })
+                .map(|(g, _)| g.at)
+                .collect();
+            if covering.is_empty() {
+                rest = all.len() - n;
+                break;
+            }
+            for g in &mut all {
+                g.compact |= covering.contains(&g.at);
             }
         }
-        // Where a side has no room for all, the tags of the closest cards
-        // stay, and one more tag counts the others.
-        let more_size = if vertical { th } else { width("+99") };
-        let fits = |gs: &[Placed]| gs.iter().map(|g| g.size + GAP).sum::<f64>() <= hi - lo;
-        let mut rest: Vec<Placed> = Vec::new();
-        if !fits(&groups) {
-            groups.sort_by(|a, b| {
-                let away = |g: &Placed| g.tags.iter().map(|t| t.away).fold(f64::MAX, f64::min);
-                away(a).total_cmp(&away(b))
-            });
-            while !groups.is_empty() && {
-                let used: f64 = groups.iter().map(|g| g.size + GAP).sum();
-                used + more_size + GAP > hi - lo
-            } {
-                rest.extend(groups.pop());
-            }
-            groups.sort_by(|a, b| a.at.total_cmp(&b.at));
-        }
-        let mut boxes: Vec<(f64, f64)> = groups.iter().map(|g| (g.at, g.size)).collect();
-        if !rest.is_empty() {
-            // At the end of the side, past the others.
-            boxes.push((hi, more_size));
-        }
-        let starts = spread(&boxes, lo, hi);
-        for (g, &start) in groups.iter().zip(&starts) {
+        let mut shown: Vec<&Placed> = all[..all.len() - rest].iter().collect();
+        shown.sort_by(|a, b| a.at.total_cmp(&b.at));
+        for (g, &start) in shown.iter().zip(&starts) {
             out.push_str(&tag_html(side, start, g, th, max_w));
         }
-        if !rest.is_empty() {
-            let names: Vec<&str> = rest.iter().map(|g| g.tags[0].name.as_str()).collect();
+        if rest > 0 {
+            let names: Vec<&str> = all[all.len() - rest..]
+                .iter()
+                .map(|g| g.tags[0].name.as_str())
+                .collect();
             out.push_str(&more_html(
                 side,
                 starts[starts.len() - 1],
@@ -380,6 +445,21 @@ fn layout(
         }
     }
     out
+}
+
+/// The box of a tag on `side` of a view `w` by `h`, starting at `start`
+/// along the side, `size` long and `across` wide: left, top, right, bottom.
+fn tag_box(side: Side, start: f64, size: f64, across: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    match side {
+        Side::Left => (GAP, start, GAP + across, start + size),
+        Side::Right => (w - GAP - across, start, w - GAP, start + size),
+        Side::Top => (start, GAP, start + size, GAP + across),
+        Side::Bottom => (start, h - GAP - across, start + size, h - GAP),
+    }
+}
+
+fn overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
 }
 
 /// Where boxes along a line start: each centered on its place (`at`,
@@ -454,19 +534,23 @@ fn tag_html(side: Side, start: f64, g: &Placed, th: f64, max_w: f64) -> String {
     };
     let name = format!(r#"<span class="et-name">{}</span>{count}"#, esc(&t.name));
     let a = format!(r#"<span class="et-arrow">{}</span>"#, arrow(side));
-    // Along the top and bottom, as wide as `layout` made room for.
-    let size = match side {
-        Side::Top | Side::Bottom => format!("width:{:.0}px", g.size),
-        Side::Left | Side::Right => format!("max-width:{max_w:.0}px"),
+    // Along the top and bottom, as wide as `layout` made room for. A
+    // shrunk tag gets its size from the style sheet, which shows it whole
+    // on hover or after a first tap (class `open`, see `events`).
+    let size = match (g.compact, side) {
+        (true, _) => format!("--th:{th}px;--max-w:{max_w:.0}px"),
+        (false, Side::Top | Side::Bottom) => format!("height:{th}px;width:{:.0}px", g.size),
+        (false, Side::Left | Side::Right) => format!("height:{th}px;max-width:{max_w:.0}px"),
     };
     let inner = match side {
         Side::Left | Side::Top => format!("{a}{name}"),
         Side::Right | Side::Bottom => format!("{name}{a}"),
     };
     format!(
-        r#"<button class="edge-tag {} {}"{callc} data-tag-gid="{}" data-tag-end="{:.1},{:.1}" style="{};height:{th}px;{size}" title="{}">{inner}</button>"#,
+        r#"<button class="edge-tag {} {}{}"{callc} data-tag-gid="{}" data-tag-end="{:.1},{:.1}" style="{};{size}" title="{}">{inner}</button>"#,
         side_class(side),
         t.kind,
+        if g.compact { " compact" } else { "" },
         t.gid,
         t.end.0,
         t.end.1,
@@ -558,6 +642,7 @@ mod tests {
             20.0,
             240.0,
             None,
+            &[],
         );
         assert_eq!(html.matches("edge-tag ").count(), 2);
         assert!(html.contains(r#"<span class="et-n">2</span>"#), "{html}");
@@ -570,7 +655,7 @@ mod tests {
         let tags = (0..8)
             .map(|i| tag(Side::Left, 40.0 + f64::from(i), i, f64::from(i)))
             .collect();
-        let html = layout(tags, 800.0, 100.0 + 2.0 * CORNER, 20.0, 240.0, None);
+        let html = layout(tags, 800.0, 100.0 + 2.0 * CORNER, 20.0, 240.0, None, &[]);
         assert_eq!(html.matches("data-tag-gid").count(), 3);
         assert!(html.contains(">+5</span>"));
         for i in 0..3 {
@@ -589,6 +674,7 @@ mod tests {
             20.0,
             240.0,
             Some((550.0, 400.0, 790.0, 590.0)),
+            &[],
         );
         let top: f64 = html
             .split("top:")
@@ -597,6 +683,28 @@ mod tests {
             .and_then(|v| v.parse().ok())
             .unwrap();
         assert!(top + 20.0 <= 400.0, "{html}");
+    }
+
+    #[test]
+    fn layout_shrinks_a_tag_over_a_card() {
+        // A card from 24 pixels right of the left border: the tag would
+        // cover it, its arrow alone doesn't.
+        let tags = vec![
+            tag(Side::Left, 300.0, 1, 0.0),
+            tag(Side::Left, 500.0, 2, 0.0),
+        ];
+        let card = (24.0, 100.0, 700.0, 400.0);
+        let html = layout(tags, 800.0, 600.0, 20.0, 240.0, None, &[card]);
+        let compact: Vec<&str> = html
+            .split("<button")
+            .filter(|b| b.contains("compact"))
+            .collect();
+        assert_eq!(compact.len(), 1, "{html}");
+        assert!(compact[0].contains(r#"data-tag-gid="1""#));
+        assert!(!overlap(
+            tag_box(Side::Left, 290.0, 20.0, COMPACT, 800.0, 600.0),
+            card
+        ));
     }
 
     #[test]

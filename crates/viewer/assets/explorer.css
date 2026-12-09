@@ -540,6 +540,13 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .edge-tag .et-arrow { color: var(--tagc); flex: none; }
 .edge-tag .et-n { flex: none; font-size: 10px; padding: 0 4px; border-radius: 6px; background: color-mix(in srgb, var(--tagc) 18%, var(--bg)); }
 .edge-tag.more { cursor: default; justify-content: center; color: var(--muted); border-style: dashed; }
+/* A tag that would cover a card is shrunk to its arrow at the border, and
+   shown whole on hover or after a first tap (`.open`). */
+.edge-tag.compact { padding: 0; justify-content: center; z-index: 1; }
+.edge-tag.compact.left, .edge-tag.compact.right { width: 16px; height: var(--th); }
+.edge-tag.compact.top, .edge-tag.compact.bottom { height: 16px; width: var(--th); }
+.edge-tag.compact:not(:hover, .open) .et-name, .edge-tag.compact:not(:hover, .open) .et-n { display: none; }
+.edge-tag.compact:is(:hover, .open) { width: auto; height: var(--th); max-width: var(--max-w); padding: 0 7px; z-index: 2; }
 #viewport.panning .edge-tag { cursor: grabbing; }
 @media (pointer: coarse) { .edge-tag { font-size: 12px; border-radius: 14px; padding: 0 9px; } }
 .edge.use { stroke: var(--type); stroke-dasharray: calc(2px * var(--line)) calc(4px * var(--line)); }

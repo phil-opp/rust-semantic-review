@@ -1250,7 +1250,7 @@ pub fn draw_edges(app: &App) {
             title: c.title.clone(),
         })
         .collect();
-    super::border::set_lines(lines, c.pan);
+    super::border::set_lines(lines, rects.values().copied().collect(), c.pan);
 }
 
 /// Opens a connector's group: the cards it connects in `data-a` and

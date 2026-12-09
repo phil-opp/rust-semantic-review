@@ -52,7 +52,22 @@ pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
     }
     // The tag of a connector that leaves the view: goes to the card at its
     // other end.
-    if let Some(tag) = dom::closest(el, "[data-tag-gid]") {
+    let tag = dom::closest(el, "[data-tag-gid]");
+    for t in dom::query_all("#edge-tags .open") {
+        if Some(&t) != tag.as_ref() {
+            dom::toggle_class(&t, "open", false);
+        }
+    }
+    if let Some(tag) = tag {
+        // A tag shrunk to its arrow shows its name first, on a screen
+        // without hover.
+        if tag.class_list().contains("compact")
+            && !tag.class_list().contains("open")
+            && super::border::no_hover()
+        {
+            dom::toggle_class(&tag, "open", true);
+            return true;
+        }
         let gid = dom::data(&tag, "tag-gid").and_then(|g| g.parse::<u32>().ok());
         let end: Vec<f64> = dom::data(&tag, "tag-end")
             .unwrap_or_default()
