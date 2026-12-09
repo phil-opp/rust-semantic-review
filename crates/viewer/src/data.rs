@@ -1253,8 +1253,8 @@ impl Data {
     /// source, after their first `od` and `nd` lines (its doc comment):
     /// past the line that opens its body. `None` where the signature box
     /// doesn't stand in for those lines: for other items, a body on the
-    /// signature's line or none, and a changed attribute that the box
-    /// leaves out (such as `#[inline]`).
+    /// signature's line or none, a comment in the signature, and a
+    /// changed attribute that the box leaves out (such as `#[inline]`).
     fn signature_ends(
         &self,
         it: &Item,
@@ -1273,6 +1273,11 @@ impl Data {
             signature_end(&lines[from..]).map(|n| from + n)
         };
         let (oh, nh) = (end(old, od)?, end(new, nd)?);
+        // Comments, such as on a parameter, which the box leaves out.
+        let comment = |l: &&str| l.contains("//") || l.contains("/*");
+        if old[od..oh].iter().chain(&new[nd..nh]).any(comment) {
+            return None;
+        }
         // An attribute that changed, and is shown in neither signature.
         let shown = |l: &str| {
             let l = l.trim();
@@ -1378,12 +1383,18 @@ impl Data {
         // the code and from each other, so that they never pair with
         // other lines, and folded (see below).
         let (od, nd) = (leading_doc_lines(&old), leading_doc_lines(&new));
-        let (oh, nh) = self
-            .signature_ends(it, &old, &new, od, nd)
-            .unwrap_or((od, nd));
+        let sig = self.signature_ends(it, &old, &new, od, nd);
+        let (oh, nh) = sig.unwrap_or((od, nd));
+        // With the signature, the brace that closes the body goes too.
+        let brace = |lines: &[&str], h: usize| {
+            usize::from(
+                sig.is_some() && lines.len() > h && lines.last().is_some_and(|l| l.trim() == "}"),
+            )
+        };
+        let (ob, nb) = (old.len() - brace(&old, oh), new.len() - brace(&new, nh));
         // The parts, each diffed on its own, with the groups of
         // reformatted lines that lie within one.
-        let ends = [(od, nd), (oh, nh), (old.len(), new.len())];
+        let ends = [(od, nd), (oh, nh), (ob, nb), (old.len(), new.len())];
         let (mut po, mut pn) = (0, 0);
         for (eo, en) in ends {
             if opts.reformat && matches!(it.status, Status::Changed | Status::Unchanged) {
@@ -1965,9 +1976,31 @@ impl Data {
                         .iter()
                         .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
             });
+        // The closing brace of a function whose signature is folded is
+        // left out, unless a review thread or line comment is on it.
+        let brace_rows = if doc_fold && oh + nh > od + nd {
+            rows.iter()
+                .rev()
+                .take_while(|&&(o, n)| o.is_none_or(|a| a >= ob) && n.is_none_or(|b| b >= nb))
+                .count()
+        } else {
+            0
+        };
+        let end = rows.len() - brace_rows;
+        let end = if (end..rows.len()).all(|r| {
+            threads_at(r).is_empty()
+                && row_lines(r)
+                    .iter()
+                    .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
+        }) {
+            end
+        } else {
+            rows.len()
+        };
         // The rows that the folds of unchanged lines are made of: past the
-        // folded doc comment, whose changes need no context in the code.
-        let code_rows = if doc_fold { doc_rows } else { 0 }..rows.len();
+        // folded doc comment, whose changes need no context in the code,
+        // and up to the closing brace.
+        let code_rows = if doc_fold { doc_rows } else { 0 }..end;
         // Unchanged lines more than `CONTEXT` rows away from a change are
         // folded: a button in their place shows them. Runs of fewer than
         // `MIN_FOLD` lines are shown, since the button takes a line too.
@@ -1988,8 +2021,7 @@ impl Data {
             };
             let near = |i: usize| {
                 in_changed_group(rows[i])
-                    || (i.saturating_sub(CONTEXT).max(code_rows.start)
-                        ..(i + CONTEXT + 1).min(rows.len()))
+                    || (i.saturating_sub(CONTEXT).max(code_rows.start)..(i + CONTEXT + 1).min(end))
                         .any(|r| {
                             changed_row(&rows[r])
                                 || !threads_at(r).is_empty()
@@ -1997,9 +2029,9 @@ impl Data {
                         })
             };
             let mut i = code_rows.start;
-            while i < rows.len() {
+            while i < end {
                 let start = i;
-                while i < rows.len() && !near(i) {
+                while i < end && !near(i) {
                     i += 1;
                 }
                 if i - start >= MIN_FOLD {
@@ -2106,7 +2138,7 @@ impl Data {
                 folded += 1;
                 let arrow = if g.start == 0 {
                     "↑"
-                } else if g.end == rows.len() {
+                } else if g.end == end {
                     "↓"
                 } else {
                     "↕"
@@ -2121,7 +2153,7 @@ impl Data {
             r = g.end;
         }
         let from = if docs_row.is_empty() { r } else { 0 };
-        body += &part_html(from..rows.len(), docs_row + &rows_html(r..rows.len()));
+        body += &part_html(from..end, docs_row + &rows_html(r..end));
         body += &lnotes.stale_html(self);
         let code = format!(
             r#"<div class="src-code" data-item="{}">{}{}</div>"#,

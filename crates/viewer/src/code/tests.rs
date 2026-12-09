@@ -1599,13 +1599,14 @@ fn inline_diffs_number_old_and_new_lines() {
         ..Default::default()
     };
     it.changes.body = true;
-    it.info.kind = model::Kind::Fn;
+    // Not a function, whose signature and closing brace are folded.
+    it.info.kind = model::Kind::Struct;
     it.old_line = Some(4);
     it.info.line = 10;
     it.source = vec![
-        SourceLine(' ', "fn f() {".into()),
-        SourceLine('-', "    a();".into()),
-        SourceLine('+', "    b();".into()),
+        SourceLine(' ', "struct S {".into()),
+        SourceLine('-', "    a: u8,".into()),
+        SourceLine('+', "    b: u8,".into()),
         SourceLine(' ', "}".into()),
     ];
     let html = d.source_html(&it, Some(true), false);
@@ -2444,4 +2445,46 @@ fn changed_docs_and_signature_are_diffed_apart_from_the_code() {
     );
     // Docs and code that changed together are one change to review.
     assert_eq!(crate::review::changes(&it).len(), 1);
+}
+
+#[test]
+fn the_closing_brace_goes_with_the_signature() {
+    let d = empty();
+    let mut it = doc_item(&[
+        (' ', "fn f() {"),
+        ('-', "    a();"),
+        ('+', "    b();"),
+        (' ', "}"),
+    ]);
+    it.info.sig = "fn f()".into();
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(visible.contains("↑ 1 line of signature"), "{visible}");
+    assert!(!visible.contains(">}<"), "{visible}");
+    assert!(visible.contains(r#"data-no="2""#), "{visible}");
+    assert!(!visible.contains(r#"data-no="3""#), "{visible}");
+    // Without a folded signature, it stays.
+    it.source[0] = model::SourceLine(' ', "fn f() { // x".into());
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(visible.contains(r#"data-no="3""#), "{visible}");
+}
+
+#[test]
+fn a_signature_with_comments_stays_shown() {
+    let d = empty();
+    let mut it = doc_item(&[
+        (' ', "/// Does things."),
+        (' ', "fn f("),
+        ('-', "    x: u8, // the old meaning"),
+        ('+', "    x: u8, // the new meaning"),
+        (' ', ") {"),
+        (' ', "    a();"),
+        (' ', "}"),
+    ]);
+    it.info.sig = "fn f(x: u8)".into();
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(
+        visible.contains("↑ 1 line of docs, shown above"),
+        "{visible}"
+    );
+    assert!(visible.contains("meaning"), "{visible}");
 }
