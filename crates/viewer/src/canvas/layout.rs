@@ -207,7 +207,7 @@ const FLOW_DROP: f64 = 60.0;
 /// connected to sit in the columns next to it, a few times over, which
 /// takes out most of the crossings. Then each card goes as high as its
 /// callers, but never over the card above it.
-fn call_flow(
+pub(super) fn call_flow(
     sizes: &[(f64, f64)],
     depth: &[usize],
     calls: &HashSet<(usize, usize)>,
@@ -309,15 +309,29 @@ fn call_flow(
 /// leads to it from the other cards of `list`: 0 for a card none of them
 /// calls. In a cycle, depths stop growing after `list.len()` rounds.
 fn call_depths(d: &Data, c: &Canvas, list: &[usize]) -> HashMap<usize, usize> {
-    let mut depth: HashMap<usize, usize> = list.iter().map(|&i| (i, 0)).collect();
-    let edges = call_edges(d, c, list);
-    // Longest paths; at most `list.len()` rounds, which also ends cycles.
-    for _ in 0..list.len() {
+    let local: HashMap<usize, usize> = list.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+    let edges: Vec<(usize, usize)> = call_edges(d, c, list)
+        .into_iter()
+        .map(|(a, b)| (local[&a], local[&b]))
+        .collect();
+    list.iter()
+        .copied()
+        .zip(longest_paths(list.len(), &edges))
+        .collect()
+}
+
+/// For each of `n` nodes, the length of the longest chain of `edges`
+/// (from, to) that leads to it: 0 for a node no edge leads to. In a
+/// cycle, lengths stop growing after `n` rounds.
+pub(super) fn longest_paths(n: usize, edges: &[(usize, usize)]) -> Vec<usize> {
+    let mut depth = vec![0; n];
+    // Longest paths; at most `n` rounds, which also ends cycles.
+    for _ in 0..n {
         let mut moved = false;
-        for &(a, b) in &edges {
-            let da = depth[&a];
-            if depth[&b] < da + 1 && da + 1 < list.len() {
-                depth.insert(b, da + 1);
+        for &(a, b) in edges {
+            let da = depth[a];
+            if depth[b] < da + 1 && da + 1 < n {
+                depth[b] = da + 1;
                 moved = true;
             }
         }
@@ -570,6 +584,14 @@ mod tests {
         assert_eq!(at[1], (0.0, 0.0));
         assert!(at[0].1 > at[1].1);
         assert!(at[3].1 < at[2].1);
+    }
+
+    #[test]
+    fn depths_are_the_longest_chains_and_stop_in_cycles() {
+        // 0 calls 1 and 2, 1 calls 2; 3 and 4 call each other.
+        let depth = longest_paths(5, &[(0, 1), (0, 2), (1, 2), (3, 4), (4, 3)]);
+        assert_eq!(&depth[..3], &[0, 1, 2]);
+        assert!(depth[3] < 5 && depth[4] < 5);
     }
 
     #[test]

@@ -1668,8 +1668,30 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgraph .cg-roots .badge, .cgraph .cg-roots .vis { margin-left: 4px; }
 .cg-fold { margin-top: 2px; }
 .cg-fold > summary { cursor: pointer; color: var(--link); width: fit-content; }
+/* A sketch of the graph on the canvas, right of its facts (see
+   `canvas/preview.rs`). Its boxes and the Calls list mark each other on
+   hover. */
+.cgraph:has(> .cg-sketch) > .cg-facts { grid-column: 1; }
+.cgraph:has(> .cg-sketch) > .iacts { justify-self: end; }
+.cg-sketch { grid-column: 2; align-self: start; justify-self: end; margin-top: 8px; padding: 8px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--page); cursor: pointer; line-height: 0; }
+.cg-sketch:hover { border-color: var(--control); }
+.cg-sketch svg { display: block; overflow: visible; }
+.cg-sketch .sk-call { fill: none; stroke: var(--muted); stroke-width: 1.25px; vector-effect: non-scaling-stroke; }
+.cg-sketch .sk-via { stroke-dasharray: 2 2; }
+.cg-sketch .sk-card rect { fill: var(--bg); stroke: var(--border); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.cg-sketch .sk-card .sk-head { fill: var(--bg-alt); stroke: none; }
+.cg-sketch .sk-added rect { fill: var(--added-bg); stroke: var(--added); }
+.cg-sketch .sk-added .sk-head { fill: color-mix(in srgb, var(--added) 35%, var(--added-bg)); }
+.cg-sketch .sk-changed rect { stroke: var(--changed); }
+.cg-sketch .sk-changed .sk-head { fill: color-mix(in srgb, var(--changed) 30%, var(--bg)); }
+.cg-sketch .sk-removed rect { fill: var(--removed-bg); stroke: var(--removed); stroke-dasharray: 3 2; }
+.cg-sketch .sk-removed .sk-head { fill: color-mix(in srgb, var(--removed) 30%, var(--removed-bg)); }
+.cg-sketch .sk-card.sk-hot rect:not(.sk-head) { stroke: var(--link); stroke-width: 2.5px; }
+.cg-tree a.ref.sk-hot code { background: var(--highlight); border-radius: 3px; }
+.cgraph.cgf-shut > .cg-sketch, .reviewing .cgraph.cgf-done:not(.cgf-open) > .cg-sketch { display: none; }
 @media (max-width: 760px) {
   .cg-facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .cg-sketch { display: none; }
   .cg-label { margin-top: 6px; }
 }
 /* Comments on chosen lines (see `line_notes.rs`): in review mode a line's
