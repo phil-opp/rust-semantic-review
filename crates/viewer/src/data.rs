@@ -1249,6 +1249,50 @@ impl Data {
         vec![Seg::new(bar, html)]
     }
 
+    /// Where a function's signature ends in both versions of its
+    /// source, after their first `od` and `nd` lines (its doc comment):
+    /// past the line that opens its body. `None` where the signature box
+    /// doesn't stand in for those lines: for other items, a body on the
+    /// signature's line or none, a comment in the signature, and a
+    /// changed attribute that the box leaves out (such as `#[inline]`).
+    fn signature_ends(
+        &self,
+        it: &Item,
+        old: &[&str],
+        new: &[&str],
+        od: usize,
+        nd: usize,
+    ) -> Option<(usize, usize)> {
+        if !it.info.kind.is_callable() {
+            return None;
+        }
+        let end = |lines: &[&str], from: usize| -> Option<usize> {
+            if lines.len() <= from {
+                return Some(from);
+            }
+            signature_end(&lines[from..]).map(|n| from + n)
+        };
+        let (oh, nh) = (end(old, od)?, end(new, nd)?);
+        // Comments, such as on a parameter, which the box leaves out.
+        let comment = |l: &&str| l.contains("//") || l.contains("/*");
+        if old[od..oh].iter().chain(&new[nd..nh]).any(comment) {
+            return None;
+        }
+        // An attribute that changed, and is shown in neither signature.
+        let shown = |l: &str| {
+            let l = l.trim();
+            it.info.sig.contains(l) || it.old_sig.as_deref().is_some_and(|s| s.contains(l))
+        };
+        let new_set: std::collections::HashSet<&str> = new[nd..nh].iter().copied().collect();
+        let old_set: std::collections::HashSet<&str> = old[od..oh].iter().copied().collect();
+        let hidden_change = old[od..oh]
+            .iter()
+            .filter(|l| !new_set.contains(*l))
+            .chain(new[nd..nh].iter().filter(|l| !old_set.contains(*l)))
+            .any(|l| l.trim_start().starts_with("#[") && !shown(l));
+        (!hidden_change).then_some((oh, nh))
+    }
+
     pub fn docs_block_html(&self, it: &Item, full: bool) -> String {
         marked_html(self.docs_segs(it, full))
     }
@@ -1334,22 +1378,42 @@ impl Data {
         let mut rf_old: HashMap<usize, &model::Reformatted> = HashMap::new();
         let mut rf_new: HashMap<usize, &model::Reformatted> = HashMap::new();
         let mut segments: Vec<(Range<usize>, Range<usize>, bool)> = Vec::new();
+        // The item's own doc comment and a function's signature, which
+        // are shown above the source: their lines are diffed apart from
+        // the code and from each other, so that they never pair with
+        // other lines, and folded (see below).
+        let (od, nd) = (leading_doc_lines(&old), leading_doc_lines(&new));
+        let sig = self.signature_ends(it, &old, &new, od, nd);
+        let (oh, nh) = sig.unwrap_or((od, nd));
+        // With the signature, the brace that closes the body goes too.
+        let brace = |lines: &[&str], h: usize| {
+            usize::from(
+                sig.is_some() && lines.len() > h && lines.last().is_some_and(|l| l.trim() == "}"),
+            )
+        };
+        let (ob, nb) = (old.len() - brace(&old, oh), new.len() - brace(&new, nh));
+        // The parts, each diffed on its own, with the groups of
+        // reformatted lines that lie within one.
+        let ends = [(od, nd), (oh, nh), (ob, nb), (old.len(), new.len())];
         let (mut po, mut pn) = (0, 0);
-        if opts.reformat && matches!(it.status, Status::Changed | Status::Unchanged) {
-            for g in &it.reformatted {
-                let o = g.old as usize..(g.old + g.old_len) as usize;
-                let n = g.new as usize..(g.new + g.new_len) as usize;
-                if o.start < po || n.start < pn || o.end > old.len() || n.end > new.len() {
-                    continue;
+        for (eo, en) in ends {
+            if opts.reformat && matches!(it.status, Status::Changed | Status::Unchanged) {
+                for g in &it.reformatted {
+                    let o = g.old as usize..(g.old + g.old_len) as usize;
+                    let n = g.new as usize..(g.new + g.new_len) as usize;
+                    if o.start < po || n.start < pn || o.end > eo || n.end > en {
+                        continue;
+                    }
+                    segments.push((po..o.start, pn..n.start, false));
+                    (po, pn) = (o.end, n.end);
+                    rf_old.extend(o.clone().map(|a| (a, g)));
+                    rf_new.extend(n.clone().map(|b| (b, g)));
+                    segments.push((o, n, true));
                 }
-                segments.push((po..o.start, pn..n.start, false));
-                (po, pn) = (o.end, n.end);
-                rf_old.extend(o.clone().map(|a| (a, g)));
-                rf_new.extend(n.clone().map(|b| (b, g)));
-                segments.push((o, n, true));
             }
+            segments.push((po..eo, pn..en, false));
+            (po, pn) = (eo, en);
         }
-        segments.push((po..old.len(), pn..new.len(), false));
         for (so, sn, reformatted) in segments {
             if reformatted {
                 // Inline, only the new version; side by side, both.
@@ -1897,13 +1961,56 @@ impl Data {
                 + &crate::threads::row_html(self, &list, split)
                 + &lnotes.boxes_at(self, &row_lines(r))
         };
+        // The rows of the item's doc comment and signature, which come
+        // first. Both are shown above the source, with their changes
+        // marked, so their lines are folded into one row, changed or not,
+        // unless a review thread or line comment is on them.
+        let doc_rows = rows
+            .iter()
+            .take_while(|&&(o, n)| o.is_none_or(|a| a < oh) && n.is_none_or(|b| b < nh))
+            .count();
+        let doc_fold = doc_rows > 0
+            && (0..doc_rows).all(|r| {
+                threads_at(r).is_empty()
+                    && row_lines(r)
+                        .iter()
+                        .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
+            });
+        // The closing brace of a function whose signature is folded is
+        // left out, unless a review thread or line comment is on it.
+        let brace_rows = if doc_fold && oh + nh > od + nd {
+            rows.iter()
+                .rev()
+                .take_while(|&&(o, n)| o.is_none_or(|a| a >= ob) && n.is_none_or(|b| b >= nb))
+                .count()
+        } else {
+            0
+        };
+        let end = rows.len() - brace_rows;
+        let end = if (end..rows.len()).all(|r| {
+            threads_at(r).is_empty()
+                && row_lines(r)
+                    .iter()
+                    .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
+        }) {
+            end
+        } else {
+            rows.len()
+        };
+        // The rows that the folds of unchanged lines are made of: past the
+        // folded doc comment, whose changes need no context in the code,
+        // and up to the closing brace.
+        let code_rows = if doc_fold { doc_rows } else { 0 }..end;
         // Unchanged lines more than `CONTEXT` rows away from a change are
         // folded: a button in their place shows them. Runs of fewer than
         // `MIN_FOLD` lines are shown, since the button takes a line too.
         const CONTEXT: usize = 3;
         const MIN_FOLD: usize = 2;
         let mut gaps: Vec<std::ops::Range<usize>> = Vec::new();
-        if rows.iter().any(changed_row) {
+        if doc_fold {
+            gaps.push(0..doc_rows);
+        }
+        if rows[code_rows.clone()].iter().any(changed_row) {
             // Lines with a review thread stay shown, like changed ones, and
             // so do all reformatted lines of a group with changed tokens:
             // the rest of the call or literal that changed.
@@ -1914,16 +2021,17 @@ impl Data {
             };
             let near = |i: usize| {
                 in_changed_group(rows[i])
-                    || (i.saturating_sub(CONTEXT)..(i + CONTEXT + 1).min(rows.len())).any(|r| {
-                        changed_row(&rows[r])
-                            || !threads_at(r).is_empty()
-                            || row_lines(r).iter().any(|&(o, l)| lnotes.ends_at(o, l))
-                    })
+                    || (i.saturating_sub(CONTEXT).max(code_rows.start)..(i + CONTEXT + 1).min(end))
+                        .any(|r| {
+                            changed_row(&rows[r])
+                                || !threads_at(r).is_empty()
+                                || row_lines(r).iter().any(|&(o, l)| lnotes.ends_at(o, l))
+                        })
             };
-            let mut i = 0;
-            while i < rows.len() {
+            let mut i = code_rows.start;
+            while i < end {
                 let start = i;
-                while i < rows.len() && !near(i) {
+                while i < end && !near(i) {
                     i += 1;
                 }
                 if i - start >= MIN_FOLD {
@@ -1935,8 +2043,10 @@ impl Data {
         // In review mode, each part between folds starts with the review
         // controls of the hunks that start in it (see `review::hunks`), and
         // a part with controls is boxed together with them (`.hunk`), so
-        // that the controls clearly belong to the lines below them.
-        let part_html = |part: std::ops::Range<usize>| -> String {
+        // that the controls clearly belong to the lines below them. `lines`:
+        // what shows the part's rows (the folded doc comment's row, then
+        // the lines after it).
+        let part_html = |part: std::ops::Range<usize>, lines: String| -> String {
             let (mut olds, mut news) = (Vec::new(), Vec::new());
             for &(o, n) in rows[part.clone()].iter().filter(|r| changed_row(r)) {
                 olds.extend(o.map(|a| old_start + a));
@@ -1962,7 +2072,6 @@ impl Data {
                 "GitHub ↗",
                 "this change",
             );
-            let lines: String = part.map(|r| row_html(r, true)).collect();
             match crate::review::hunk_controls(&it.info.id, &olds, &news) {
                 // Outside review mode, a change has no link of its own: the
                 // item's link (in a card's header or an item's row) leads to
@@ -1973,20 +2082,63 @@ impl Data {
                 ),
             }
         };
+        let rows_html =
+            |part: std::ops::Range<usize>| -> String { part.map(|r| row_html(r, true)).collect() };
         let mut folded = 0;
         let mut body = String::new();
         let mut r = 0;
+        // The doc comment's row, which goes in the part after it: a change
+        // can go on from the docs into the code.
+        let mut docs_row = String::new();
         for g in &gaps {
-            body += &part_html(r..g.start);
+            if !(doc_fold && g.start == 0) {
+                let from = if docs_row.is_empty() { r } else { 0 };
+                body += &part_html(
+                    from..g.start,
+                    std::mem::take(&mut docs_row) + &rows_html(r..g.start),
+                );
+            }
             let shown = unfolded.contains(&g.start);
             let inner: String = g.clone().map(|r| row_html(r, shown)).collect();
+            if doc_fold && g.start == 0 {
+                docs_row = if shown {
+                    inner
+                } else {
+                    let (mut plus, mut minus) = (0, 0);
+                    for r in g.clone().filter(|&r| changed_row(&rows[r])) {
+                        plus += usize::from(rows[r].1.is_some());
+                        minus += usize::from(rows[r].0.is_some());
+                    }
+                    let what = match (od + nd > 0, oh + nh > od + nd) {
+                        (true, true) => "docs and signature",
+                        (false, true) => "signature",
+                        _ => "docs",
+                    };
+                    let what = format!(
+                        "{} {} of {what}",
+                        g.len(),
+                        if g.len() == 1 { "line" } else { "lines" }
+                    );
+                    let what = if plus + minus == 0 {
+                        what
+                    } else {
+                        format!("{what}, changed +{plus} −{minus}")
+                    };
+                    format!(
+                        r#"<span class="{}unfold docs-fold" data-unfold="0" title="Show these lines">↑ {what}, shown above</span><span class="fold" hidden>{inner}</span>"#,
+                        if split { "skip " } else { "ln skip " },
+                    )
+                };
+                r = g.end;
+                continue;
+            }
             if shown {
                 body += &inner;
             } else {
                 folded += 1;
                 let arrow = if g.start == 0 {
                     "↑"
-                } else if g.end == rows.len() {
+                } else if g.end == end {
                     "↓"
                 } else {
                     "↕"
@@ -2000,7 +2152,8 @@ impl Data {
             }
             r = g.end;
         }
-        body += &part_html(r..rows.len());
+        let from = if docs_row.is_empty() { r } else { 0 };
+        body += &part_html(from..end, docs_row + &rows_html(r..end));
         body += &lnotes.stale_html(self);
         let code = format!(
             r#"<div class="src-code" data-item="{}">{}{}</div>"#,
@@ -2299,6 +2452,65 @@ pub fn impl_parts(header: &str) -> (Option<String>, Option<String>) {
 }
 
 /// Sort order of items in listings: by kind (as rustdoc does), then name.
+/// How many of an item's first lines are its doc comment: `///` and
+/// `//!` lines, `/** */` blocks and `#[doc = ...]` attributes.
+pub fn leading_doc_lines(lines: &[&str]) -> usize {
+    let mut n = 0;
+    while let Some(l) = lines.get(n).map(|l| l.trim_start()) {
+        let line_doc = (l.starts_with("///") && !l.starts_with("////")) || l.starts_with("//!");
+        let attr = l
+            .strip_prefix("#[doc")
+            .is_some_and(|a| a.trim_start().starts_with('='));
+        if line_doc || (attr && l.trim_end().ends_with(']')) {
+            n += 1;
+        } else if (l.starts_with("/**") && !l.starts_with("/***") && !l.starts_with("/**/"))
+            || l.starts_with("/*!")
+        {
+            // A block, up to the line that closes it.
+            let Some(end) = (n..lines.len()).find(|&k| {
+                let from = if k == n { 3 } else { 0 };
+                lines[k]
+                    .trim_start()
+                    .get(from..)
+                    .is_some_and(|t| t.contains("*/"))
+            }) else {
+                break;
+            };
+            n = end + 1;
+        } else {
+            break;
+        }
+    }
+    n
+}
+
+/// How many of a function's first lines (after its doc comment) are its
+/// attributes and signature, up to the line that opens its body: `None`
+/// if there is no such line, as with a body on the signature's line or
+/// a declaration without one.
+pub fn signature_end(lines: &[&str]) -> Option<usize> {
+    let (mut parens, mut braces) = (0i32, 0i32);
+    for (i, l) in lines.iter().enumerate() {
+        let code = l.split("//").next().unwrap_or("").trim_end();
+        for c in code.chars() {
+            match c {
+                '(' | '[' => parens += 1,
+                ')' | ']' => parens -= 1,
+                '{' => braces += 1,
+                '}' => braces -= 1,
+                _ => {}
+            }
+        }
+        if parens == 0 && braces == 1 && code.ends_with('{') {
+            return Some(i + 1);
+        }
+        if braces != 0 || (parens == 0 && code.ends_with(';')) {
+            return None;
+        }
+    }
+    None
+}
+
 pub fn kind_order(a: &Item, b: &Item) -> std::cmp::Ordering {
     let rank = |k: Kind| {
         [

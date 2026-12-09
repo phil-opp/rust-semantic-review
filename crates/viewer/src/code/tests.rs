@@ -1599,13 +1599,14 @@ fn inline_diffs_number_old_and_new_lines() {
         ..Default::default()
     };
     it.changes.body = true;
-    it.info.kind = model::Kind::Fn;
+    // Not a function, whose signature and closing brace are folded.
+    it.info.kind = model::Kind::Struct;
     it.old_line = Some(4);
     it.info.line = 10;
     it.source = vec![
-        SourceLine(' ', "fn f() {".into()),
-        SourceLine('-', "    a();".into()),
-        SourceLine('+', "    b();".into()),
+        SourceLine(' ', "struct S {".into()),
+        SourceLine('-', "    a: u8,".into()),
+        SourceLine('+', "    b: u8,".into()),
         SourceLine(' ', "}".into()),
     ];
     let html = d.source_html(&it, Some(true), false);
@@ -2225,4 +2226,265 @@ fn brackets_are_kept_or_marked_with_their_partners() {
     );
     assert_eq!(a[0], "        ___________ _____ {");
     assert_eq!(a[2], "        }");
+}
+
+/// The html outside the hidden folds of a source view.
+fn outside_folds(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some((before, after)) = rest.split_once(r#"<span class="fold" hidden>"#) {
+        out += before;
+        let mut depth = 1;
+        let mut end = after.len();
+        for (i, _) in after.match_indices('<') {
+            if after[i..].starts_with("<span") {
+                depth += 1;
+            } else if after[i..].starts_with("</span>") {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + "</span>".len();
+                    break;
+                }
+            }
+        }
+        rest = &after[end..];
+    }
+    out + rest
+}
+
+#[test]
+fn doc_comment_lines_are_found_at_the_start() {
+    use crate::data::leading_doc_lines;
+    assert_eq!(
+        leading_doc_lines(&["/// a", "///", "/// b", "fn f() {}"]),
+        3
+    );
+    assert_eq!(
+        leading_doc_lines(&["    //! m", "    /// x", "    fn f()"]),
+        2
+    );
+    // Four slashes are a plain comment, and so is `/**/`.
+    assert_eq!(leading_doc_lines(&["//// no", "fn f()"]), 0);
+    assert_eq!(leading_doc_lines(&["/**/", "fn f()"]), 0);
+    assert_eq!(leading_doc_lines(&["/** a", " * b", " */", "fn f()"]), 3);
+    assert_eq!(leading_doc_lines(&["/** a */", "fn f()"]), 1);
+    assert_eq!(
+        leading_doc_lines(&["#[doc = \"a\"]", "#[doc(hidden)]", "fn f()"]),
+        1
+    );
+    // Docs after other attributes are not looked for.
+    assert_eq!(leading_doc_lines(&["#[inline]", "/// a", "fn f()"]), 0);
+    assert_eq!(leading_doc_lines(&[]), 0);
+}
+
+fn doc_item(source: &[(char, &str)]) -> model::Item {
+    let mut it = model::Item {
+        status: model::Status::Changed,
+        ..Default::default()
+    };
+    it.changes.body = true;
+    it.info.id = "c::f".into();
+    it.info.kind = model::Kind::Fn;
+    it.info.line = 1;
+    it.old_line = Some(1);
+    it.source = source
+        .iter()
+        .map(|&(t, l)| model::SourceLine(t, l.into()))
+        .collect();
+    it
+}
+
+#[test]
+fn signature_ends_at_the_line_that_opens_the_body() {
+    use crate::data::signature_end;
+    assert_eq!(signature_end(&["fn f() {", "    a();", "}"]), Some(1));
+    assert_eq!(
+        signature_end(&[
+            "#[inline]",
+            "pub fn f<const N: usize>(",
+            "    x: [u8; N], // (",
+            ") -> u8",
+            "where",
+            "    u8: Copy,",
+            "{",
+            "    x[0]",
+            "}",
+        ]),
+        Some(7)
+    );
+    // A body on the signature's line, or none.
+    assert_eq!(signature_end(&["fn f() { a() }"]), None);
+    assert_eq!(signature_end(&["fn f() { a();", "}"]), None);
+    assert_eq!(signature_end(&["fn f(&self);"]), None);
+}
+
+#[test]
+fn unchanged_docs_and_signature_are_folded_in_the_source() {
+    let d = empty();
+    let mut it = doc_item(&[
+        (' ', "/// Does things."),
+        (' ', "///"),
+        (' ', "/// More about them."),
+        (' ', "fn f() {"),
+        ('-', "    a();"),
+        ('+', "    b();"),
+        (' ', "}"),
+    ]);
+    it.info.sig = "fn f()".into();
+    let html = d.source_html(&it, Some(true), true);
+    let visible = outside_folds(&html);
+    // Shown once, above: in the source, folded into one row that shows
+    // them with a click.
+    assert!(!visible.contains("Does things"), "{visible}");
+    assert!(!visible.contains("f() {"), "{visible}");
+    assert!(
+        visible.contains(r#"data-unfold="0" title="Show these lines">↑ 4 lines of docs and signature, shown above</span>"#),
+        "{visible}"
+    );
+    assert!(
+        html.contains("Does things") && html.contains("f() {"),
+        "{html}"
+    );
+    assert!(visible.contains(r#"data-no="5""#), "{visible}");
+    // Expanded, they are shown in place.
+    let html = marked_html(d.source_seg(&it, Some(true), true, &[0].into()));
+    let visible = outside_folds(&html);
+    assert!(visible.contains("Does things"), "{visible}");
+    assert!(!visible.contains("shown above"), "{visible}");
+    // An item without changes (a callee shown for context) folds them too.
+    let mut same = it.clone();
+    same.status = model::Status::Unchanged;
+    same.changes.body = false;
+    same.source.retain(|l| l.0 != '-');
+    for l in &mut same.source {
+        l.0 = ' ';
+    }
+    let visible = outside_folds(&d.source_html(&same, Some(true), true));
+    assert!(
+        visible.contains("↑ 4 lines of docs and signature"),
+        "{visible}"
+    );
+    assert!(visible.contains(r#"data-no="5""#), "{visible}");
+    // Without docs, the signature alone; other items keep theirs.
+    it.source.drain(..3);
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(
+        visible.contains("↑ 1 line of signature, shown above"),
+        "{visible}"
+    );
+    it.info.kind = model::Kind::Struct;
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(!visible.contains("shown above"), "{visible}");
+}
+
+#[test]
+fn a_changed_attribute_left_out_of_the_signature_stays_shown() {
+    let d = empty();
+    let mut it = doc_item(&[
+        (' ', "/// Does things."),
+        ('+', "#[inline]"),
+        (' ', "#[must_use]"),
+        (' ', "fn f() -> u8 {"),
+        ('-', "    1"),
+        ('+', "    2"),
+        (' ', "}"),
+    ]);
+    it.info.sig = "#[must_use]\nfn f() -> u8".into();
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(
+        visible.contains("↑ 1 line of docs, shown above"),
+        "{visible}"
+    );
+    assert!(visible.contains("inline"), "{visible}");
+    // One that the signature shows is folded with it.
+    it.source[1] = model::SourceLine(' ', "#[inline]".into());
+    it.source[2] = model::SourceLine('+', "#[must_use]".into());
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(
+        visible.contains("↑ 4 lines of docs and signature, changed +1 −0, shown above"),
+        "{visible}"
+    );
+}
+
+#[test]
+fn changed_docs_and_signature_are_diffed_apart_from_the_code() {
+    let d = empty();
+    // As in the demo's `evaluate`: the docs and the signature both changed.
+    let mut it = doc_item(&[
+        ('-', "/// Evaluates."),
+        ('-', "fn f(x: u8) {"),
+        ('-', "    a();"),
+        ('+', "/// Evaluates `x`."),
+        ('+', "///"),
+        ('+', "/// Fails on zero."),
+        ('+', "fn f(x: u8, y: u8) {"),
+        ('+', "    b();"),
+        (' ', "}"),
+    ]);
+    it.changes.signature = true;
+    let html = d.source_html(&it, Some(true), true);
+    let visible = outside_folds(&html);
+    assert!(
+        visible.contains("↑ 6 lines of docs and signature, changed +4 −2, shown above"),
+        "{visible}"
+    );
+    assert!(
+        !visible.contains("Evaluates") && !visible.contains("y: u8"),
+        "{visible}"
+    );
+    // The body's lines are compared with each other only.
+    assert!(
+        visible.contains(r#"<span class="wc">a</span>"#)
+            && visible.contains(r#"<span class="wc">b</span>"#),
+        "{visible}"
+    );
+    // The whole item still counts all of its changed lines.
+    assert!(
+        html.contains(">+5</span> <span class=\"d-del\">−3<"),
+        "{html}"
+    );
+    // Docs and code that changed together are one change to review.
+    assert_eq!(crate::review::changes(&it).len(), 1);
+}
+
+#[test]
+fn the_closing_brace_goes_with_the_signature() {
+    let d = empty();
+    let mut it = doc_item(&[
+        (' ', "fn f() {"),
+        ('-', "    a();"),
+        ('+', "    b();"),
+        (' ', "}"),
+    ]);
+    it.info.sig = "fn f()".into();
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(visible.contains("↑ 1 line of signature"), "{visible}");
+    assert!(!visible.contains(">}<"), "{visible}");
+    assert!(visible.contains(r#"data-no="2""#), "{visible}");
+    assert!(!visible.contains(r#"data-no="3""#), "{visible}");
+    // Without a folded signature, it stays.
+    it.source[0] = model::SourceLine(' ', "fn f() { // x".into());
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(visible.contains(r#"data-no="3""#), "{visible}");
+}
+
+#[test]
+fn a_signature_with_comments_stays_shown() {
+    let d = empty();
+    let mut it = doc_item(&[
+        (' ', "/// Does things."),
+        (' ', "fn f("),
+        ('-', "    x: u8, // the old meaning"),
+        ('+', "    x: u8, // the new meaning"),
+        (' ', ") {"),
+        (' ', "    a();"),
+        (' ', "}"),
+    ]);
+    it.info.sig = "fn f(x: u8)".into();
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(
+        visible.contains("↑ 1 line of docs, shown above"),
+        "{visible}"
+    );
+    assert!(visible.contains("meaning"), "{visible}");
 }
