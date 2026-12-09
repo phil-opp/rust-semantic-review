@@ -1342,8 +1342,8 @@ impl Data {
             }
         };
         // A line whose names now refer to other items (see
-        // `Item::retargeted`) differs from its old version, with the same
-        // text.
+        // `Item::retargeted`) is shown once, as a changed line: its key
+        // pairs it only with the other side's retargeted lines.
         let retargeted_at = |old_side: bool, i: usize| {
             it.retargeted
                 .iter()
@@ -1356,7 +1356,7 @@ impl Data {
                 .map(|(i, l)| {
                     let k = key(l);
                     if retargeted_at(old_side, i) {
-                        format!("{k}\u{0}{}", if old_side { '-' } else { '+' })
+                        format!("{k}\u{0}")
                     } else {
                         k
                     }
@@ -1464,6 +1464,14 @@ impl Data {
         // (on the old side; inline, they are shown on the new side).
         let rf_added = |b: usize| rf_new[&b].added.iter().any(|t| t.line as usize == b);
         let rf_removed = |a: usize| rf_old[&a].removed.iter().any(|t| t.old.line as usize == a);
+        // A row of a line whose names refer to other items, the same
+        // text on both sides.
+        let rt_row = |&(o, n): &(Option<usize>, Option<usize>)| match (o, n) {
+            (Some(a), Some(b)) => {
+                ok[a] == nk[b] && retargeted_at(true, a) && retargeted_at(false, b)
+            }
+            _ => false,
+        };
         let changed_row = |r: &(Option<usize>, Option<usize>)| match *r {
             (o, n) if rf_row(r) => {
                 n.is_some_and(|b| {
@@ -1474,19 +1482,31 @@ impl Data {
                     }
                 }) || o.is_some_and(rf_removed)
             }
-            (Some(a), Some(b)) => ok[a] != nk[b],
+            (Some(a), Some(b)) => ok[a] != nk[b] || rt_row(r),
             _ => true,
         };
         // Reformatted lines count as added or removed where they have
         // added or removed tokens, inline and side by side alike.
         let added = rows
             .iter()
-            .filter(|r| r.1.is_some() && (r.0.is_none() || split) && changed_row(r) && !rf_row(r))
+            .filter(|r| {
+                r.1.is_some()
+                    && (r.0.is_none() || split)
+                    && changed_row(r)
+                    && !rf_row(r)
+                    && !rt_row(r)
+            })
             .count()
             + rf_new.keys().filter(|&&b| rf_added(b)).count();
         let removed = rows
             .iter()
-            .filter(|r| r.0.is_some() && (r.1.is_none() || split) && changed_row(r) && !rf_row(r))
+            .filter(|r| {
+                r.0.is_some()
+                    && (r.1.is_none() || split)
+                    && changed_row(r)
+                    && !rf_row(r)
+                    && !rt_row(r)
+            })
             .count()
             + rf_old.keys().filter(|&&a| rf_removed(a)).count();
         // Line numbers in the files the two versions come from.
@@ -1675,19 +1695,63 @@ impl Data {
             }
             crate::code::mark_removed_spans(&html, &removed, &unqualified)
         };
+        // The names on a line that refer to other items, marked.
+        let rt_mark = |html: String, old_side: bool, i: usize| -> String {
+            let spans: Vec<(usize, usize)> = it
+                .retargeted
+                .iter()
+                .filter(|r| (if old_side { r.old_line } else { r.line }) as usize == i)
+                .map(|r| {
+                    let col = r.col as usize;
+                    (col, col + r.name.chars().count())
+                })
+                .collect();
+            if spans.is_empty() {
+                html
+            } else {
+                crate::code::mark_retargeted(&html, &spans)
+            }
+        };
+        // What the names of a retargeted line refer to: inline, before
+        // and now; side by side, each side's.
+        let rt_note = |old_side: bool, i: usize| -> String {
+            let target = |t: &Option<model::Ref>| match t {
+                Some(t) => self.ref_link(t),
+                None => "nothing resolved".to_string(),
+            };
+            let notes: Vec<String> = it
+                .retargeted
+                .iter()
+                .filter(|r| (if old_side { r.old_line } else { r.line }) as usize == i)
+                .map(|r| match (split, old_side) {
+                    (false, _) => format!("{} → {}", target(&r.old), target(&r.new)),
+                    (true, true) => format!("was {}", target(&r.old)),
+                    (true, false) => format!("now {}", target(&r.new)),
+                })
+                .collect();
+            format!(
+                r#"<span class="rt-note"><span class="mv-t">{}</span></span>"#,
+                notes.join("; ")
+            )
+        };
         // The brackets whose partners are on changed lines, wrapped so
         // that hovering one shows the other (see `code::brackets`). Inline,
         // an unchanged line is on both sides and has the ids of both.
         use crate::code::brackets::{Line, line_ids, pair, wrap};
         let (old_html, new_html, old_pairs, new_pairs, same_old) = {
-            let old_html: Vec<String> = (0..old.len()).map(old_code).collect();
-            let new_html: Vec<String> = (0..new.len()).map(new_code).collect();
+            let old_html: Vec<String> = (0..old.len())
+                .map(|a| rt_mark(old_code(a), true, a))
+                .collect();
+            let new_html: Vec<String> = (0..new.len())
+                .map(|b| rt_mark(new_code(b), false, b))
+                .collect();
             let mut old_changed = vec![false; old.len()];
             let mut new_changed = vec![false; new.len()];
             // For each new line on an unchanged row, its old line.
             let mut same_old: Vec<Option<usize>> = vec![None; new.len()];
             for r in &rows {
-                let changed = changed_row(r);
+                // A retargeted line's brackets are where they were.
+                let changed = changed_row(r) && !rt_row(r);
                 if let Some(a) = r.0 {
                     old_changed[a] |= changed;
                 }
@@ -1853,6 +1917,7 @@ impl Data {
             if split {
                 let same = !changed_row(&(o, n));
                 let rf = rf_row(&(o, n));
+                let rt = rt_row(&(o, n));
                 let cell = |idx: Option<usize>,
                             start: usize,
                             class: &str,
@@ -1876,24 +1941,30 @@ impl Data {
                                 "del rfa"
                             } else if rf {
                                 "rf"
+                            } else if rt {
+                                "rt"
                             } else if same {
                                 ""
                             } else {
                                 class
                             },
                             if mv { " mv" } else { "" },
-                            if !same && !rf && class == "del" {
+                            if !same && !rf && !rt && class == "del" {
                                 gone(i)
                             } else {
                                 ""
                             },
                             if same || rf && !changed_row(&(o, n)) {
                                 String::new()
+                            } else if rt {
+                                "~".to_string()
                             } else {
                                 tag.to_string()
                             },
                             if mv {
                                 moved_note(tag, i)
+                            } else if rt {
+                                rt_note(side == "o", i)
                             } else {
                                 String::new()
                             },
@@ -1912,6 +1983,11 @@ impl Data {
                     + &cell(n, new_start, "add", "n", &new_code)
             } else {
                 let (class, tag, idx, no, code) = match (o, n) {
+                    // A line whose names refer to other items, with the
+                    // same text.
+                    (Some(_), Some(b)) if rt_row(&(o, n)) => {
+                        ("rt", '~', b, new_start + b, new_code(b))
+                    }
                     (_, Some(b)) if o.is_some() => ("", ' ', b, new_start + b, new_code(b)),
                     // A reformatted line: wholly added, with some tokens
                     // added or removed (`~`), or only reformatted.
@@ -1946,6 +2022,8 @@ impl Data {
                     crate::code::gutter(o.map(|a| old_start + a), n.map(|b| new_start + b), tag),
                     if mv {
                         moved_note(tag, idx)
+                    } else if tag == '~' && class == "rt" {
+                        rt_note(false, idx)
                     } else {
                         String::new()
                     },
@@ -2210,8 +2288,14 @@ impl Data {
         };
         // Names that refer to other items with the same text.
         let retargeted = it.retargeted.len();
+        // Retargeted lines alone change no text: no `+0 −0`.
+        let counts = if added + removed == 0 && retargeted > 0 {
+            String::new()
+        } else {
+            format!(r#"<span class="d-add">+{added}</span> <span class="d-del">−{removed}</span>"#)
+        };
         let stats = format!(
-            r#"<span class="d-add">+{added}</span> <span class="d-del">−{removed}</span>{}{}{}"#,
+            r#"{counts}{}{}{}"#,
             if moved_count > 0 {
                 format!(r#" <span class="d-mv">({moved_count} {moved_word})</span>"#)
             } else {
@@ -2264,31 +2348,14 @@ impl Data {
                 "",
                 format!("<b>Source</b> {stats} (formatting, comments or imports only) · {where_}"),
             ),
-            _ if added + removed > 0 => ("", format!("<b>Source</b> {stats} · {where_}")),
+            _ if added + removed + retargeted > 0 => {
+                ("", format!("<b>Source</b> {stats} · {where_}"))
+            }
             _ => (
                 "",
                 format!("<b>Source</b> · {where_} · {} lines", it.source.len()),
             ),
         };
-        // What each retargeted name referred to and does now, above the
-        // code: the lines alone look unchanged.
-        let retarget_notes: String = it
-            .retargeted
-            .iter()
-            .map(|r| {
-                let target = |t: &Option<model::Ref>| match t {
-                    Some(t) => self.ref_link(t),
-                    None => "nothing that was resolved".to_string(),
-                };
-                format!(
-                    r#"<div class="rt-note">Line {}: <code>{}</code> now refers to {}, before to {}.</div>"#,
-                    new_start + r.line as usize,
-                    esc(&r.name),
-                    target(&r.new),
-                    target(&r.old)
-                )
-            })
-            .collect();
         // On a `stage` page, the imports it brings along, in the same fold.
         let (imports, imports_html) = self.imports_html(it);
         let summary = match imports {
@@ -2297,7 +2364,7 @@ impl Data {
             n => format!("{summary} · {n} import changes"),
         };
         let html = format!(
-            r#"<details class="src {}" {} {}><summary>{summary}</summary>{retarget_notes}{code}{imports_html}</details>"#,
+            r#"<details class="src {}" {} {}><summary>{summary}</summary>{code}{imports_html}</details>"#,
             // The marker is drawn around it; this only colors the summary.
             class.replace("m-", "src-"),
             if card {

@@ -1172,21 +1172,33 @@ fn a_line_whose_call_resolves_elsewhere_says_so() {
             ..Default::default()
         });
         let html = d.source_html(&it, Some(true), false);
-        // Counted as one changed line, not `+0 −0`.
-        assert!(html.contains(r#"<span class="d-add">+1</span>"#), "{html}");
-        assert!(html.contains(r#"<span class="d-del">−1</span>"#), "{html}");
+        // No text changed: no `+0 −0`, only what changed.
+        assert!(!html.contains(r#"class="d-add""#), "{html}");
         assert!(html.contains("(a name refers to another item)"), "{html}");
-        // A note says what the name refers to now and before.
-        assert!(
-            html.contains(
-                r#"Line 21: <code>f</code> now refers to <a class="ref" data-id="c::tests::f""#
-            ),
+        // The line is shown once, as changed, with the name marked.
+        assert_eq!(
+            html.matches(r#"class="ln rt"#).count(),
+            1 + usize::from(split),
             "{html}"
         );
-        assert!(
-            html.contains(r#"before to <a class="ref" data-id="c::f""#),
-            "{html}"
-        );
+        assert!(!html.contains(r#"class="ln del"#), "{html}");
+        assert!(!html.contains(r#"class="ln add"#), "{html}");
+        assert!(html.contains(r#"class="wc rtn""#), "{html}");
+        // A note beside it says what the name refers to now and before:
+        // inline both, side by side each side's.
+        let old = r#"<a class="ref" data-id="c::f""#;
+        let new = r#"<a class="ref" data-id="c::tests::f""#;
+        if split {
+            assert!(html.contains(&format!("was {old}")), "{html}");
+            assert!(html.contains(&format!("now {new}")), "{html}");
+        } else {
+            let note = html.split(r#"class="rt-note""#).nth(1).unwrap();
+            let (o, n) = (note.find(old).unwrap(), note.find(new).unwrap());
+            assert!(
+                o < note.find('→').unwrap() && note.find('→').unwrap() < n,
+                "{html}"
+            );
+        }
     }
     crate::settings::set(Default::default());
 }

@@ -842,8 +842,16 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .mv-t { font: 12px var(--sans); }
 .mv-cont::before { content: "\200b"; }
 .d-mv { color: var(--moved); }
-.rt-note { margin: 4px 0 6px; font-size: 13px; color: var(--moved); overflow-wrap: anywhere; }
-.rt-note code { font-size: 12px; }
+/* A line whose text is the same but whose names refer to other items
+   (e.g. after an import changed) is shown once, with a "~", a light tint
+   and the names marked; a note on its right, like a moved line's, says
+   what they referred to before and now. */
+.ln.rt { background: color-mix(in srgb, var(--moved) 9%, transparent); }
+.ln.rt::before, .ln.rt .sg { color: var(--moved); }
+.ln .wc.rtn { text-decoration: underline 2px var(--moved); text-underline-offset: 3px;
+  background: color-mix(in srgb, var(--moved) 18%, transparent); border-radius: 2px; }
+.rt-note { float: right; position: sticky; right: 0; margin-left: 16px; padding-right: 6px; color: var(--moved); }
+.rt-note code { font-size: 11.5px; }
 /* Removed lines are marked by their background and "-" alone. A changed
    line paired with its new version also has its changed words marked.
    A removed line of which nothing lives on is faded, so that it reads as

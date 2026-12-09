@@ -1059,11 +1059,23 @@ pub fn mark_removed_spans(
     mark_columns(html, &spans.collect::<Vec<_>>(), Vec::new())
 }
 
+/// A line's highlighted HTML with the names at `spans` (ranges of its
+/// text, in chars) marked as names that refer to another item than before
+/// (see `Item::retargeted`).
+pub fn mark_retargeted(html: &str, spans: &[(usize, usize)]) -> String {
+    mark_columns(
+        html,
+        &with_class(spans, RETARGETED).collect::<Vec<_>>(),
+        Vec::new(),
+    )
+}
+
 /// The attributes of marked tokens: added, removed, and path segments
 /// added to or removed from a path that names the same item.
 const ADDED: &str = r#"class="wc ti""#;
 const REMOVED: &str = r#"class="wc td""#;
 const REQUALIFIED: &str = r#"class="wc tq" title="The path names the same item as before""#;
+const RETARGETED: &str = r#"class="wc rtn" title="Refers to another item than before""#;
 const UNQUALIFIED: &str = r#"class="wc tq td" title="The path names the same item as before""#;
 
 fn with_class<'a>(
