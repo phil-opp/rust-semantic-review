@@ -1,6 +1,7 @@
 //! Showing only what one commit of the PR changed, like GitHub's view of a
 //! single commit: a menu in the header picks the commit, and every page
-//! then lists only the items and files it touched.
+//! then lists only the items and files it touched. Buttons beside the
+//! menu, and the `[` and `]` keys, step to the previous and next entry.
 //!
 //! Which items a commit touched comes from the analysis (see
 //! `Commit::items`). The items are still shown with their whole change,
@@ -108,6 +109,80 @@ pub fn set(d: &Data, index: Option<usize>) {
     });
 }
 
+/// The number of entries in the menu besides "All": the commits, and the
+/// untraced changes if there are any. 0 if the menu isn't shown.
+fn entries(d: &Data) -> usize {
+    let commits = d.out.meta.commits.len();
+    let untraced = !untraced(d).is_empty();
+    if commits == 0 || (commits == 1 && !untraced) {
+        0
+    } else {
+        commits + usize::from(untraced)
+    }
+}
+
+/// The entry one step from the selected one, if there is one there. From
+/// "All", the next entry is the first and the previous one the last.
+fn neighbor(selected: Option<usize>, entries: usize, forward: bool) -> Option<usize> {
+    match (selected, forward) {
+        _ if entries == 0 => None,
+        (None, true) => Some(0),
+        (None, false) => Some(entries - 1),
+        (Some(i), true) => Some(i + 1).filter(|&n| n < entries),
+        (Some(i), false) => i.checked_sub(1),
+    }
+}
+
+/// The entry one step from the selected one: see [`neighbor`].
+pub fn step(d: &Data, forward: bool) -> Option<usize> {
+    neighbor(selected(), entries(d), forward)
+}
+
+/// Shows only what menu entry `index` stands for (see [`set`]), and
+/// updates the menu and its buttons to match.
+pub fn select(d: &Data, index: Option<usize>) {
+    set(d, index);
+    if let Some(s) = crate::dom::by_id("commit-filter")
+        .and_then(|e| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlSelectElement>(e).ok())
+    {
+        s.set_value(&index.map(|i| i.to_string()).unwrap_or_default());
+    }
+    crate::dom::set_html("commit-steps", &steps_html(d));
+}
+
+/// The previous and next buttons beside the menu, while an entry is
+/// selected. At either end, the button that leads nowhere is disabled.
+fn steps_html(d: &Data) -> String {
+    let Some(i) = selected() else {
+        return String::new();
+    };
+    let n = entries(d);
+    let button = |forward: bool, label: &str, arrow: &str| {
+        let title = match (forward, neighbor(Some(i), n, forward)) {
+            (_, None) => format!(
+                "This is the {} entry",
+                if forward { "last" } else { "first" }
+            ),
+            (true, Some(_)) => "Next commit (])".to_string(),
+            (false, Some(_)) => "Previous commit ([)".to_string(),
+        };
+        format!(
+            r#"<button class="commit-step" data-commit-step="{}" title="{title}" aria-label="{label}"{}>{arrow}</button>"#,
+            if forward { "next" } else { "prev" },
+            if neighbor(Some(i), n, forward).is_none() {
+                " disabled"
+            } else {
+                ""
+            },
+        )
+    };
+    format!(
+        "{}{}",
+        button(false, "Previous commit", "‹"),
+        button(true, "Next commit", "›")
+    )
+}
+
 fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
@@ -159,12 +234,13 @@ pub fn menu_html(d: &Data) -> String {
         )
     };
     format!(
-        r#"<label class="commit-pick" title="Show only what one commit changed"><span class="dim">Commits</span> <select id="commit-filter"><option value="">{}</option>{options}</select></label>"#,
+        r#"<label class="commit-pick" title="Show only what one commit changed"><span class="dim">Commits</span> <select id="commit-filter"><option value="">{}</option>{options}</select></label><span id="commit-steps" class="commit-steps">{}</span>"#,
         if list.len() == 1 {
             "All changes".to_string()
         } else {
             format!("All {} commits", list.len())
-        }
+        },
+        steps_html(d)
     )
 }
 
@@ -189,9 +265,11 @@ pub fn banner_html(d: &Data) -> String {
         )
     };
     format!(
-        r#"<div class="commit-banner"><div><b>Commit <code>{}</code></b> {} <span class="dim">· {} · {}</span></div><div class="dim">{what}</div><button class="mini" data-commit-clear>Show all commits</button></div>"#,
+        r#"<div class="commit-banner"><div><b>Commit <code>{}</code></b> {} <span class="dim">· {} of {} · {} · {}</span></div><div class="dim">{what}</div><button class="mini" data-commit-clear>Show all commits</button></div>"#,
         short(&c.sha),
         esc(&c.title),
+        selected().unwrap_or_default() + 1,
+        d.out.meta.commits.len(),
         esc(&c.author),
         esc(c.date.get(..10).unwrap_or(&c.date)),
     )
@@ -252,17 +330,38 @@ mod tests {
         assert!(d.touched(get("c::T")) && !d.touched(get("c::f")));
         assert!(file_in("src/lib.rs") && !file_in("README.md"));
         assert!(banner_html(&d).contains("1 item, 1 file"));
+        assert!(banner_html(&d).contains("· 1 of 1 ·"));
         assert!(menu_html(&d).contains("0123456 Change m"));
         // `c::f` is in no commit.
         assert!(menu_html(&d).contains("Changes no commit was found for (1 item)"));
+        // The first entry: no previous one.
+        assert_eq!((step(&d, false), step(&d, true)), (None, Some(1)));
+        assert!(menu_html(&d).contains(r#"data-commit-step="prev" title="This is the first entry" aria-label="Previous commit" disabled"#));
         set(&d, Some(1));
         assert!(crate::data::changed(get("c::f")) && !crate::data::changed(get("c::T::m")));
+        assert_eq!((step(&d, false), step(&d, true)), (Some(0), None));
+        assert!(steps_html(&d).contains(r#"title="Previous commit ([)""#));
         set(&d, None);
         assert!(crate::data::changed(get("c::f")) && file_in("README.md"));
         assert!(banner_html(&d).is_empty());
+        assert!(steps_html(&d).is_empty());
+        assert_eq!((step(&d, false), step(&d, true)), (Some(1), Some(0)));
         // One commit that holds every change: nothing to pick.
         let mut out = d.out.clone();
         out.meta.commits[0].items.push("c::f".to_string());
-        assert_eq!(menu_html(&Data::new(out)), "");
+        let d = Data::new(out);
+        assert_eq!(menu_html(&d), "");
+        assert_eq!(step(&d, true), None);
+    }
+
+    #[test]
+    fn neighbors() {
+        assert_eq!(neighbor(None, 0, true), None);
+        assert_eq!(neighbor(None, 3, true), Some(0));
+        assert_eq!(neighbor(None, 3, false), Some(2));
+        assert_eq!(neighbor(Some(0), 3, false), None);
+        assert_eq!(neighbor(Some(1), 3, false), Some(0));
+        assert_eq!(neighbor(Some(1), 3, true), Some(2));
+        assert_eq!(neighbor(Some(2), 3, true), None);
     }
 }

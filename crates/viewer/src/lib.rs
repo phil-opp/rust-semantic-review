@@ -209,6 +209,14 @@ pub fn start() {
     with_app(nav::start);
 }
 
+/// Selects the next or previous entry of the commit menu, if there is one.
+pub fn step_commit(app: &mut App, forward: bool) {
+    if let Some(i) = commit_filter::step(&app.d, forward) {
+        commit_filter::select(&app.d, Some(i));
+        set_view(app, app.s.view);
+    }
+}
+
 /// Shows a view, and adds a history entry for it if it differs from the
 /// current one. Showing the page that is shown again keeps its anchor.
 pub fn set_view(app: &mut App, view: View) {
@@ -572,7 +580,7 @@ fn install_listeners() {
                     .dyn_ref::<web_sys::HtmlSelectElement>()
                     .map(|s| s.value())
                     .unwrap_or_default();
-                commit_filter::set(&app.d, value.parse().ok());
+                commit_filter::select(&app.d, value.parse().ok());
                 set_view(app, app.s.view);
             } else if el.id() == "show-unchanged" {
                 app.s.show_unchanged = el
@@ -833,13 +841,12 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         return;
     }
     if dom::closest(el, "[data-commit-clear]").is_some() {
-        commit_filter::set(&app.d, None);
-        if let Some(s) = dom::by_id("commit-filter")
-            .and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok())
-        {
-            s.set_value("");
-        }
+        commit_filter::select(&app.d, None);
         set_view(app, app.s.view);
+        return;
+    }
+    if let Some(b) = dom::closest(el, "[data-commit-step]") {
+        step_commit(app, dom::data(&b, "commit-step").as_deref() == Some("next"));
         return;
     }
     if let Some(b) = dom::closest(el, "[data-open-canvas]") {
