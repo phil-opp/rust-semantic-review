@@ -47,6 +47,7 @@ web-sys = { version = "0.3", features = [
   "ScrollBehavior",
   "ScrollIntoViewOptions",
   "ScrollLogicalPosition",
+  "Selection",
   "Storage",
   "StorageEvent",
   "WheelEvent",
