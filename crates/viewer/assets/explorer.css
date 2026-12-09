@@ -499,9 +499,11 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #minimap.dragging, #minimap.dragging * { cursor: grabbing; }
 #mm-edges path { fill: none; stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; opacity: .6; }
 #mm-cards rect { fill: var(--bg); stroke: var(--border); stroke-width: 1px; vector-effect: non-scaling-stroke; }
-#mm-cards .mm-added { fill: var(--added-bg); stroke: var(--added); }
-#mm-cards .mm-changed { fill: color-mix(in srgb, var(--changed) 18%, var(--bg)); stroke: var(--changed); }
-#mm-cards .mm-removed { fill: var(--removed-bg); stroke: var(--removed); }
+/* Strong fills, so that cards still to review stand out from reviewed
+   ones, which fade (below). */
+#mm-cards .mm-added { fill: color-mix(in srgb, var(--added) 45%, var(--bg)); stroke: var(--added); }
+#mm-cards .mm-changed { fill: color-mix(in srgb, var(--changed) 45%, var(--bg)); stroke: var(--changed); }
+#mm-cards .mm-removed { fill: color-mix(in srgb, var(--removed) 40%, var(--bg)); stroke: var(--removed); }
 /* Reviewed cards fade, outlined in the color that marks them on the
    canvas, so that what is left to review stands out. */
 #mm-cards rect.mm-done { fill: color-mix(in srgb, var(--reviewed) 12%, var(--bg)); stroke: var(--reviewed); stroke-opacity: .7; }
