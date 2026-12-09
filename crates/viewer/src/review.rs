@@ -2196,6 +2196,7 @@ fn load_offer() -> String {
 /// the shortcut help and "Exit review" sit apart, in `.rv-aside`.
 pub fn update_progress() {
     update_groups();
+    crate::canvas::show_marks_on_minimap();
     let (done, total) = progress();
     let html = match (done * 100).checked_div(total) {
         None => format!(

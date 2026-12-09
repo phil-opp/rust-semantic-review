@@ -4,6 +4,7 @@ use super::{
     Canvas, Drag, RESIZE_MAX, RESIZE_MIN, apply_pan, card_el,
     edges::draw_edges,
     layout::{arrange_by_calls, arrange_by_module, fit_view},
+    minimap,
     open::{Related, close_tab, expand, follow, members_as_tabs},
     place, render, set_privacy_view, visible, zoom,
 };
@@ -139,6 +140,8 @@ pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
             render(app);
         }
         Some("cv-fit") => fit_view(),
+        Some("mm-hide") => minimap::set_hidden(app, true),
+        Some("mm-show") => minimap::set_hidden(app, false),
         Some("cv-zoom-in") => super::zoom::zoom_by(app, super::zoom::BUTTON_STEP),
         Some("cv-zoom-out") => super::zoom::zoom_by(app, 1.0 / super::zoom::BUTTON_STEP),
         Some("cv-zoom-reset") => {
@@ -170,6 +173,9 @@ pub fn swallow_click(app: &mut App) -> bool {
 
 /// Starts dragging a card (by its header or tabs) or panning the canvas.
 pub fn on_pointer_down(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
+    if minimap::press(app, el, ev) {
+        return true;
+    }
     if dom::closest(el, "#viewport").is_none() {
         return false;
     }
@@ -750,6 +756,7 @@ pub fn on_pointer_move(app: &mut App, ev: &PointerEvent) {
             c.pan.y = py + y - sy;
             apply_pan(c);
         }
+        Some(Drag::Map { ox, oy }) => minimap::move_to(c, x, y, ox, oy),
         Some(Drag::Pinch { d0, mx, my, pan }) => {
             let Some((d, nx, ny)) = pinch_geometry(&c.touches) else {
                 return;
@@ -810,6 +817,10 @@ pub fn on_pointer_up(app: &mut App, ev: &PointerEvent) {
     let Some(drag) = app.s.canvas.drag.take() else {
         return;
     };
+    if let Drag::Map { .. } = drag {
+        minimap::release(&app.s.canvas);
+        return;
+    }
     if let Some(vp) = dom::by_id("viewport") {
         dom::toggle_class(&vp, "panning", false);
         dom::toggle_class(&vp, "lifting", false);
