@@ -1249,6 +1249,45 @@ impl Data {
         vec![Seg::new(bar, html)]
     }
 
+    /// Where a function's signature ends in both versions of its
+    /// source, after their first `od` and `nd` lines (its doc comment):
+    /// past the line that opens its body. `None` where the signature box
+    /// doesn't stand in for those lines: for other items, a body on the
+    /// signature's line or none, and a changed attribute that the box
+    /// leaves out (such as `#[inline]`).
+    fn signature_ends(
+        &self,
+        it: &Item,
+        old: &[&str],
+        new: &[&str],
+        od: usize,
+        nd: usize,
+    ) -> Option<(usize, usize)> {
+        if !it.info.kind.is_callable() {
+            return None;
+        }
+        let end = |lines: &[&str], from: usize| -> Option<usize> {
+            if lines.len() <= from {
+                return Some(from);
+            }
+            signature_end(&lines[from..]).map(|n| from + n)
+        };
+        let (oh, nh) = (end(old, od)?, end(new, nd)?);
+        // An attribute that changed, and is shown in neither signature.
+        let shown = |l: &str| {
+            let l = l.trim();
+            it.info.sig.contains(l) || it.old_sig.as_deref().is_some_and(|s| s.contains(l))
+        };
+        let new_set: std::collections::HashSet<&str> = new[nd..nh].iter().copied().collect();
+        let old_set: std::collections::HashSet<&str> = old[od..oh].iter().copied().collect();
+        let hidden_change = old[od..oh]
+            .iter()
+            .filter(|l| !new_set.contains(*l))
+            .chain(new[nd..nh].iter().filter(|l| !old_set.contains(*l)))
+            .any(|l| l.trim_start().starts_with("#[") && !shown(l));
+        (!hidden_change).then_some((oh, nh))
+    }
+
     pub fn docs_block_html(&self, it: &Item, full: bool) -> String {
         marked_html(self.docs_segs(it, full))
     }
@@ -1334,29 +1373,36 @@ impl Data {
         let mut rf_old: HashMap<usize, &model::Reformatted> = HashMap::new();
         let mut rf_new: HashMap<usize, &model::Reformatted> = HashMap::new();
         let mut segments: Vec<(Range<usize>, Range<usize>, bool)> = Vec::new();
-        // The item's own doc comment, which is rendered above the source:
-        // its lines are diffed apart from the code, so that they never
-        // pair with the signature's lines, and folded (see below).
+        // The item's own doc comment and a function's signature, which
+        // are shown above the source: their lines are diffed apart from
+        // the code and from each other, so that they never pair with
+        // other lines, and folded (see below).
         let (od, nd) = (leading_doc_lines(&old), leading_doc_lines(&new));
-        let (mut po, mut pn) = (od, nd);
-        if od + nd > 0 {
-            segments.push((0..od, 0..nd, false));
-        }
-        if opts.reformat && matches!(it.status, Status::Changed | Status::Unchanged) {
-            for g in &it.reformatted {
-                let o = g.old as usize..(g.old + g.old_len) as usize;
-                let n = g.new as usize..(g.new + g.new_len) as usize;
-                if o.start < po || n.start < pn || o.end > old.len() || n.end > new.len() {
-                    continue;
+        let (oh, nh) = self
+            .signature_ends(it, &old, &new, od, nd)
+            .unwrap_or((od, nd));
+        // The parts, each diffed on its own, with the groups of
+        // reformatted lines that lie within one.
+        let ends = [(od, nd), (oh, nh), (old.len(), new.len())];
+        let (mut po, mut pn) = (0, 0);
+        for (eo, en) in ends {
+            if opts.reformat && matches!(it.status, Status::Changed | Status::Unchanged) {
+                for g in &it.reformatted {
+                    let o = g.old as usize..(g.old + g.old_len) as usize;
+                    let n = g.new as usize..(g.new + g.new_len) as usize;
+                    if o.start < po || n.start < pn || o.end > eo || n.end > en {
+                        continue;
+                    }
+                    segments.push((po..o.start, pn..n.start, false));
+                    (po, pn) = (o.end, n.end);
+                    rf_old.extend(o.clone().map(|a| (a, g)));
+                    rf_new.extend(n.clone().map(|b| (b, g)));
+                    segments.push((o, n, true));
                 }
-                segments.push((po..o.start, pn..n.start, false));
-                (po, pn) = (o.end, n.end);
-                rf_old.extend(o.clone().map(|a| (a, g)));
-                rf_new.extend(n.clone().map(|b| (b, g)));
-                segments.push((o, n, true));
             }
+            segments.push((po..eo, pn..en, false));
+            (po, pn) = (eo, en);
         }
-        segments.push((po..old.len(), pn..new.len(), false));
         for (so, sn, reformatted) in segments {
             if reformatted {
                 // Inline, only the new version; side by side, both.
@@ -1904,13 +1950,13 @@ impl Data {
                 + &crate::threads::row_html(self, &list, split)
                 + &lnotes.boxes_at(self, &row_lines(r))
         };
-        // The rows of the item's doc comment, which come first. Its
-        // rendered docs are shown above the source, with their changes
-        // marked, so its lines are folded into one row, changed or not,
+        // The rows of the item's doc comment and signature, which come
+        // first. Both are shown above the source, with their changes
+        // marked, so their lines are folded into one row, changed or not,
         // unless a review thread or line comment is on them.
         let doc_rows = rows
             .iter()
-            .take_while(|&&(o, n)| o.is_none_or(|a| a < od) && n.is_none_or(|b| b < nd))
+            .take_while(|&&(o, n)| o.is_none_or(|a| a < oh) && n.is_none_or(|b| b < nh))
             .count();
         let doc_fold = doc_rows > 0
             && (0..doc_rows).all(|r| {
@@ -2031,18 +2077,23 @@ impl Data {
                         plus += usize::from(rows[r].1.is_some());
                         minus += usize::from(rows[r].0.is_some());
                     }
-                    let lines = |n: usize| if n == 1 { "line" } else { "lines" };
+                    let what = match (od + nd > 0, oh + nh > od + nd) {
+                        (true, true) => "docs and signature",
+                        (false, true) => "signature",
+                        _ => "docs",
+                    };
+                    let what = format!(
+                        "{} {} of {what}",
+                        g.len(),
+                        if g.len() == 1 { "line" } else { "lines" }
+                    );
                     let what = if plus + minus == 0 {
-                        format!("{} {} of docs", g.len(), lines(g.len()))
+                        what
                     } else {
-                        format!(
-                            "{} {} of docs, changed +{plus} −{minus}",
-                            g.len(),
-                            lines(g.len())
-                        )
+                        format!("{what}, changed +{plus} −{minus}")
                     };
                     format!(
-                        r#"<span class="{}unfold docs-fold" data-unfold="0" title="Show the doc comment's lines">↑ {what}, rendered above</span><span class="fold" hidden>{inner}</span>"#,
+                        r#"<span class="{}unfold docs-fold" data-unfold="0" title="Show these lines">↑ {what}, shown above</span><span class="fold" hidden>{inner}</span>"#,
                         if split { "skip " } else { "ln skip " },
                     )
                 };
@@ -2399,6 +2450,33 @@ pub fn leading_doc_lines(lines: &[&str]) -> usize {
         }
     }
     n
+}
+
+/// How many of a function's first lines (after its doc comment) are its
+/// attributes and signature, up to the line that opens its body: `None`
+/// if there is no such line, as with a body on the signature's line or
+/// a declaration without one.
+pub fn signature_end(lines: &[&str]) -> Option<usize> {
+    let (mut parens, mut braces) = (0i32, 0i32);
+    for (i, l) in lines.iter().enumerate() {
+        let code = l.split("//").next().unwrap_or("").trim_end();
+        for c in code.chars() {
+            match c {
+                '(' | '[' => parens += 1,
+                ')' | ']' => parens -= 1,
+                '{' => braces += 1,
+                '}' => braces -= 1,
+                _ => {}
+            }
+        }
+        if parens == 0 && braces == 1 && code.ends_with('{') {
+            return Some(i + 1);
+        }
+        if braces != 0 || (parens == 0 && code.ends_with(';')) {
+            return None;
+        }
+    }
+    None
 }
 
 pub fn kind_order(a: &Item, b: &Item) -> std::cmp::Ordering {

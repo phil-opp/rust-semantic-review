@@ -2294,9 +2294,33 @@ fn doc_item(source: &[(char, &str)]) -> model::Item {
 }
 
 #[test]
-fn unchanged_docs_are_folded_in_the_source() {
+fn signature_ends_at_the_line_that_opens_the_body() {
+    use crate::data::signature_end;
+    assert_eq!(signature_end(&["fn f() {", "    a();", "}"]), Some(1));
+    assert_eq!(
+        signature_end(&[
+            "#[inline]",
+            "pub fn f<const N: usize>(",
+            "    x: [u8; N], // (",
+            ") -> u8",
+            "where",
+            "    u8: Copy,",
+            "{",
+            "    x[0]",
+            "}",
+        ]),
+        Some(7)
+    );
+    // A body on the signature's line, or none.
+    assert_eq!(signature_end(&["fn f() { a() }"]), None);
+    assert_eq!(signature_end(&["fn f() { a();", "}"]), None);
+    assert_eq!(signature_end(&["fn f(&self);"]), None);
+}
+
+#[test]
+fn unchanged_docs_and_signature_are_folded_in_the_source() {
     let d = empty();
-    let it = doc_item(&[
+    let mut it = doc_item(&[
         (' ', "/// Does things."),
         (' ', "///"),
         (' ', "/// More about them."),
@@ -2305,22 +2329,27 @@ fn unchanged_docs_are_folded_in_the_source() {
         ('+', "    b();"),
         (' ', "}"),
     ]);
+    it.info.sig = "fn f()".into();
     let html = d.source_html(&it, Some(true), true);
     let visible = outside_folds(&html);
-    // Shown once, rendered above: in the source, folded into one row
-    // that shows them with a click.
+    // Shown once, above: in the source, folded into one row that shows
+    // them with a click.
     assert!(!visible.contains("Does things"), "{visible}");
+    assert!(!visible.contains("f() {"), "{visible}");
     assert!(
-        visible.contains(r#"data-unfold="0" title="Show the doc comment's lines">↑ 3 lines of docs, rendered above</span>"#),
+        visible.contains(r#"data-unfold="0" title="Show these lines">↑ 4 lines of docs and signature, shown above</span>"#),
         "{visible}"
     );
-    assert!(html.contains("Does things"), "{html}");
-    assert!(visible.contains("f() {"), "{visible}");
+    assert!(
+        html.contains("Does things") && html.contains("f() {"),
+        "{html}"
+    );
+    assert!(visible.contains(r#"data-no="5""#), "{visible}");
     // Expanded, they are shown in place.
     let html = marked_html(d.source_seg(&it, Some(true), true, &[0].into()));
     let visible = outside_folds(&html);
     assert!(visible.contains("Does things"), "{visible}");
-    assert!(!visible.contains("lines of docs"), "{visible}");
+    assert!(!visible.contains("shown above"), "{visible}");
     // An item without changes (a callee shown for context) folds them too.
     let mut same = it.clone();
     same.status = model::Status::Unchanged;
@@ -2330,36 +2359,87 @@ fn unchanged_docs_are_folded_in_the_source() {
         l.0 = ' ';
     }
     let visible = outside_folds(&d.source_html(&same, Some(true), true));
-    assert!(visible.contains("↑ 3 lines of docs"), "{visible}");
-    assert!(visible.contains("b();"), "{visible}");
+    assert!(
+        visible.contains("↑ 4 lines of docs and signature"),
+        "{visible}"
+    );
+    assert!(visible.contains(r#"data-no="5""#), "{visible}");
+    // Without docs, the signature alone; other items keep theirs.
+    it.source.drain(..3);
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(
+        visible.contains("↑ 1 line of signature, shown above"),
+        "{visible}"
+    );
+    it.info.kind = model::Kind::Struct;
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(!visible.contains("shown above"), "{visible}");
 }
 
 #[test]
-fn changed_docs_are_diffed_apart_from_the_code() {
+fn a_changed_attribute_left_out_of_the_signature_stays_shown() {
+    let d = empty();
+    let mut it = doc_item(&[
+        (' ', "/// Does things."),
+        ('+', "#[inline]"),
+        (' ', "#[must_use]"),
+        (' ', "fn f() -> u8 {"),
+        ('-', "    1"),
+        ('+', "    2"),
+        (' ', "}"),
+    ]);
+    it.info.sig = "#[must_use]\nfn f() -> u8".into();
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(
+        visible.contains("↑ 1 line of docs, shown above"),
+        "{visible}"
+    );
+    assert!(visible.contains("inline"), "{visible}");
+    // One that the signature shows is folded with it.
+    it.source[1] = model::SourceLine(' ', "#[inline]".into());
+    it.source[2] = model::SourceLine('+', "#[must_use]".into());
+    let visible = outside_folds(&d.source_html(&it, Some(true), true));
+    assert!(
+        visible.contains("↑ 4 lines of docs and signature, changed +1 −0, shown above"),
+        "{visible}"
+    );
+}
+
+#[test]
+fn changed_docs_and_signature_are_diffed_apart_from_the_code() {
     let d = empty();
     // As in the demo's `evaluate`: the docs and the signature both changed.
-    let it = doc_item(&[
+    let mut it = doc_item(&[
         ('-', "/// Evaluates."),
         ('-', "fn f(x: u8) {"),
+        ('-', "    a();"),
         ('+', "/// Evaluates `x`."),
         ('+', "///"),
         ('+', "/// Fails on zero."),
         ('+', "fn f(x: u8, y: u8) {"),
-        (' ', "    a();"),
+        ('+', "    b();"),
         (' ', "}"),
     ]);
+    it.changes.signature = true;
     let html = d.source_html(&it, Some(true), true);
     let visible = outside_folds(&html);
     assert!(
-        visible.contains("↑ 4 lines of docs, changed +3 −1, rendered above"),
+        visible.contains("↑ 6 lines of docs and signature, changed +4 −2, shown above"),
         "{visible}"
     );
-    assert!(!visible.contains("Evaluates"), "{visible}");
-    // The signature's lines are compared with each other, not with docs.
-    assert!(visible.contains(r#"<span class="wc">"#), "{visible}");
+    assert!(
+        !visible.contains("Evaluates") && !visible.contains("y: u8"),
+        "{visible}"
+    );
+    // The body's lines are compared with each other only.
+    assert!(
+        visible.contains(r#"<span class="wc">a</span>"#)
+            && visible.contains(r#"<span class="wc">b</span>"#),
+        "{visible}"
+    );
     // The whole item still counts all of its changed lines.
     assert!(
-        html.contains(">+4</span> <span class=\"d-del\">−2<"),
+        html.contains(">+5</span> <span class=\"d-del\">−3<"),
         "{html}"
     );
     // Docs and code that changed together are one change to review.
