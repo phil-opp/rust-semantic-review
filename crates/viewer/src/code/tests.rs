@@ -2226,3 +2226,142 @@ fn brackets_are_kept_or_marked_with_their_partners() {
     assert_eq!(a[0], "        ___________ _____ {");
     assert_eq!(a[2], "        }");
 }
+
+/// The html outside the hidden folds of a source view.
+fn outside_folds(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some((before, after)) = rest.split_once(r#"<span class="fold" hidden>"#) {
+        out += before;
+        let mut depth = 1;
+        let mut end = after.len();
+        for (i, _) in after.match_indices('<') {
+            if after[i..].starts_with("<span") {
+                depth += 1;
+            } else if after[i..].starts_with("</span>") {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + "</span>".len();
+                    break;
+                }
+            }
+        }
+        rest = &after[end..];
+    }
+    out + rest
+}
+
+#[test]
+fn doc_comment_lines_are_found_at_the_start() {
+    use crate::data::leading_doc_lines;
+    assert_eq!(
+        leading_doc_lines(&["/// a", "///", "/// b", "fn f() {}"]),
+        3
+    );
+    assert_eq!(
+        leading_doc_lines(&["    //! m", "    /// x", "    fn f()"]),
+        2
+    );
+    // Four slashes are a plain comment, and so is `/**/`.
+    assert_eq!(leading_doc_lines(&["//// no", "fn f()"]), 0);
+    assert_eq!(leading_doc_lines(&["/**/", "fn f()"]), 0);
+    assert_eq!(leading_doc_lines(&["/** a", " * b", " */", "fn f()"]), 3);
+    assert_eq!(leading_doc_lines(&["/** a */", "fn f()"]), 1);
+    assert_eq!(
+        leading_doc_lines(&["#[doc = \"a\"]", "#[doc(hidden)]", "fn f()"]),
+        1
+    );
+    // Docs after other attributes are not looked for.
+    assert_eq!(leading_doc_lines(&["#[inline]", "/// a", "fn f()"]), 0);
+    assert_eq!(leading_doc_lines(&[]), 0);
+}
+
+fn doc_item(source: &[(char, &str)]) -> model::Item {
+    let mut it = model::Item {
+        status: model::Status::Changed,
+        ..Default::default()
+    };
+    it.changes.body = true;
+    it.info.id = "c::f".into();
+    it.info.kind = model::Kind::Fn;
+    it.info.line = 1;
+    it.old_line = Some(1);
+    it.source = source
+        .iter()
+        .map(|&(t, l)| model::SourceLine(t, l.into()))
+        .collect();
+    it
+}
+
+#[test]
+fn unchanged_docs_are_folded_in_the_source() {
+    let d = empty();
+    let it = doc_item(&[
+        (' ', "/// Does things."),
+        (' ', "///"),
+        (' ', "/// More about them."),
+        (' ', "fn f() {"),
+        ('-', "    a();"),
+        ('+', "    b();"),
+        (' ', "}"),
+    ]);
+    let html = d.source_html(&it, Some(true), true);
+    let visible = outside_folds(&html);
+    // Shown once, rendered above: in the source, folded into one row
+    // that shows them with a click.
+    assert!(!visible.contains("Does things"), "{visible}");
+    assert!(
+        visible.contains(r#"data-unfold="0" title="Show the doc comment's lines">↑ 3 lines of docs, rendered above</span>"#),
+        "{visible}"
+    );
+    assert!(html.contains("Does things"), "{html}");
+    assert!(visible.contains("f() {"), "{visible}");
+    // Expanded, they are shown in place.
+    let html = marked_html(d.source_seg(&it, Some(true), true, &[0].into()));
+    let visible = outside_folds(&html);
+    assert!(visible.contains("Does things"), "{visible}");
+    assert!(!visible.contains("lines of docs"), "{visible}");
+    // An item without changes (a callee shown for context) folds them too.
+    let mut same = it.clone();
+    same.status = model::Status::Unchanged;
+    same.changes.body = false;
+    same.source.retain(|l| l.0 != '-');
+    for l in &mut same.source {
+        l.0 = ' ';
+    }
+    let visible = outside_folds(&d.source_html(&same, Some(true), true));
+    assert!(visible.contains("↑ 3 lines of docs"), "{visible}");
+    assert!(visible.contains("b();"), "{visible}");
+}
+
+#[test]
+fn changed_docs_are_diffed_apart_from_the_code() {
+    let d = empty();
+    // As in the demo's `evaluate`: the docs and the signature both changed.
+    let it = doc_item(&[
+        ('-', "/// Evaluates."),
+        ('-', "fn f(x: u8) {"),
+        ('+', "/// Evaluates `x`."),
+        ('+', "///"),
+        ('+', "/// Fails on zero."),
+        ('+', "fn f(x: u8, y: u8) {"),
+        (' ', "    a();"),
+        (' ', "}"),
+    ]);
+    let html = d.source_html(&it, Some(true), true);
+    let visible = outside_folds(&html);
+    assert!(
+        visible.contains(r#"↑ 4 lines of docs, changed <span class="d-add">+3</span> <span class="d-del">−1</span>, rendered above"#),
+        "{visible}"
+    );
+    assert!(!visible.contains("Evaluates"), "{visible}");
+    // The signature's lines are compared with each other, not with docs.
+    assert!(visible.contains(r#"<span class="wc">"#), "{visible}");
+    // The whole item still counts all of its changed lines.
+    assert!(
+        html.contains(">+4</span> <span class=\"d-del\">−2<"),
+        "{html}"
+    );
+    // Docs and code that changed together are one change to review.
+    assert_eq!(crate::review::changes(&it).len(), 1);
+}

@@ -1334,7 +1334,14 @@ impl Data {
         let mut rf_old: HashMap<usize, &model::Reformatted> = HashMap::new();
         let mut rf_new: HashMap<usize, &model::Reformatted> = HashMap::new();
         let mut segments: Vec<(Range<usize>, Range<usize>, bool)> = Vec::new();
-        let (mut po, mut pn) = (0, 0);
+        // The item's own doc comment, which is rendered above the source:
+        // its lines are diffed apart from the code, so that they never
+        // pair with the signature's lines, and folded (see below).
+        let (od, nd) = (leading_doc_lines(&old), leading_doc_lines(&new));
+        let (mut po, mut pn) = (od, nd);
+        if od + nd > 0 {
+            segments.push((0..od, 0..nd, false));
+        }
         if opts.reformat && matches!(it.status, Status::Changed | Status::Unchanged) {
             for g in &it.reformatted {
                 let o = g.old as usize..(g.old + g.old_len) as usize;
@@ -1897,13 +1904,34 @@ impl Data {
                 + &crate::threads::row_html(self, &list, split)
                 + &lnotes.boxes_at(self, &row_lines(r))
         };
+        // The rows of the item's doc comment, which come first. Its
+        // rendered docs are shown above the source, with their changes
+        // marked, so its lines are folded into one row, changed or not,
+        // unless a review thread or line comment is on them.
+        let doc_rows = rows
+            .iter()
+            .take_while(|&&(o, n)| o.is_none_or(|a| a < od) && n.is_none_or(|b| b < nd))
+            .count();
+        let doc_fold = doc_rows > 0
+            && (0..doc_rows).all(|r| {
+                threads_at(r).is_empty()
+                    && row_lines(r)
+                        .iter()
+                        .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
+            });
+        // The rows that the folds of unchanged lines are made of: past the
+        // folded doc comment, whose changes need no context in the code.
+        let code_rows = if doc_fold { doc_rows } else { 0 }..rows.len();
         // Unchanged lines more than `CONTEXT` rows away from a change are
         // folded: a button in their place shows them. Runs of fewer than
         // `MIN_FOLD` lines are shown, since the button takes a line too.
         const CONTEXT: usize = 3;
         const MIN_FOLD: usize = 2;
         let mut gaps: Vec<std::ops::Range<usize>> = Vec::new();
-        if rows.iter().any(changed_row) {
+        if doc_fold {
+            gaps.push(0..doc_rows);
+        }
+        if rows[code_rows.clone()].iter().any(changed_row) {
             // Lines with a review thread stay shown, like changed ones, and
             // so do all reformatted lines of a group with changed tokens:
             // the rest of the call or literal that changed.
@@ -1914,13 +1942,15 @@ impl Data {
             };
             let near = |i: usize| {
                 in_changed_group(rows[i])
-                    || (i.saturating_sub(CONTEXT)..(i + CONTEXT + 1).min(rows.len())).any(|r| {
-                        changed_row(&rows[r])
-                            || !threads_at(r).is_empty()
-                            || row_lines(r).iter().any(|&(o, l)| lnotes.ends_at(o, l))
-                    })
+                    || (i.saturating_sub(CONTEXT).max(code_rows.start)
+                        ..(i + CONTEXT + 1).min(rows.len()))
+                        .any(|r| {
+                            changed_row(&rows[r])
+                                || !threads_at(r).is_empty()
+                                || row_lines(r).iter().any(|&(o, l)| lnotes.ends_at(o, l))
+                        })
             };
-            let mut i = 0;
+            let mut i = code_rows.start;
             while i < rows.len() {
                 let start = i;
                 while i < rows.len() && !near(i) {
@@ -1935,8 +1965,10 @@ impl Data {
         // In review mode, each part between folds starts with the review
         // controls of the hunks that start in it (see `review::hunks`), and
         // a part with controls is boxed together with them (`.hunk`), so
-        // that the controls clearly belong to the lines below them.
-        let part_html = |part: std::ops::Range<usize>| -> String {
+        // that the controls clearly belong to the lines below them. `lines`:
+        // what shows the part's rows (the folded doc comment's row, then
+        // the lines after it).
+        let part_html = |part: std::ops::Range<usize>, lines: String| -> String {
             let (mut olds, mut news) = (Vec::new(), Vec::new());
             for &(o, n) in rows[part.clone()].iter().filter(|r| changed_row(r)) {
                 olds.extend(o.map(|a| old_start + a));
@@ -1962,7 +1994,6 @@ impl Data {
                 "GitHub ↗",
                 "this change",
             );
-            let lines: String = part.map(|r| row_html(r, true)).collect();
             match crate::review::hunk_controls(&it.info.id, &olds, &news) {
                 // Outside review mode, a change has no link of its own: the
                 // item's link (in a card's header or an item's row) leads to
@@ -1973,13 +2004,51 @@ impl Data {
                 ),
             }
         };
+        let rows_html =
+            |part: std::ops::Range<usize>| -> String { part.map(|r| row_html(r, true)).collect() };
         let mut folded = 0;
         let mut body = String::new();
         let mut r = 0;
+        // The doc comment's row, which goes in the part after it: a change
+        // can go on from the docs into the code.
+        let mut docs_row = String::new();
         for g in &gaps {
-            body += &part_html(r..g.start);
+            if !(doc_fold && g.start == 0) {
+                let from = if docs_row.is_empty() { r } else { 0 };
+                body += &part_html(
+                    from..g.start,
+                    std::mem::take(&mut docs_row) + &rows_html(r..g.start),
+                );
+            }
             let shown = unfolded.contains(&g.start);
             let inner: String = g.clone().map(|r| row_html(r, shown)).collect();
+            if doc_fold && g.start == 0 {
+                docs_row = if shown {
+                    inner
+                } else {
+                    let (mut plus, mut minus) = (0, 0);
+                    for r in g.clone().filter(|&r| changed_row(&rows[r])) {
+                        plus += usize::from(rows[r].1.is_some());
+                        minus += usize::from(rows[r].0.is_some());
+                    }
+                    let lines = |n: usize| if n == 1 { "line" } else { "lines" };
+                    let what = if plus + minus == 0 {
+                        format!("{} {} of docs", g.len(), lines(g.len()))
+                    } else {
+                        format!(
+                            r#"{} {} of docs, changed <span class="d-add">+{plus}</span> <span class="d-del">−{minus}</span>"#,
+                            g.len(),
+                            lines(g.len())
+                        )
+                    };
+                    format!(
+                        r#"<span class="{}unfold docs-fold" data-unfold="0" title="Show the doc comment's lines">↑ {what}, rendered above</span><span class="fold" hidden>{inner}</span>"#,
+                        if split { "skip " } else { "ln skip " },
+                    )
+                };
+                r = g.end;
+                continue;
+            }
             if shown {
                 body += &inner;
             } else {
@@ -2000,7 +2069,8 @@ impl Data {
             }
             r = g.end;
         }
-        body += &part_html(r..rows.len());
+        let from = if docs_row.is_empty() { r } else { 0 };
+        body += &part_html(from..rows.len(), docs_row + &rows_html(r..rows.len()));
         body += &lnotes.stale_html(self);
         let code = format!(
             r#"<div class="src-code" data-item="{}">{}{}</div>"#,
@@ -2299,6 +2369,38 @@ pub fn impl_parts(header: &str) -> (Option<String>, Option<String>) {
 }
 
 /// Sort order of items in listings: by kind (as rustdoc does), then name.
+/// How many of an item's first lines are its doc comment: `///` and
+/// `//!` lines, `/** */` blocks and `#[doc = ...]` attributes.
+pub fn leading_doc_lines(lines: &[&str]) -> usize {
+    let mut n = 0;
+    while let Some(l) = lines.get(n).map(|l| l.trim_start()) {
+        let line_doc = (l.starts_with("///") && !l.starts_with("////")) || l.starts_with("//!");
+        let attr = l
+            .strip_prefix("#[doc")
+            .is_some_and(|a| a.trim_start().starts_with('='));
+        if line_doc || (attr && l.trim_end().ends_with(']')) {
+            n += 1;
+        } else if (l.starts_with("/**") && !l.starts_with("/***") && !l.starts_with("/**/"))
+            || l.starts_with("/*!")
+        {
+            // A block, up to the line that closes it.
+            let Some(end) = (n..lines.len()).find(|&k| {
+                let from = if k == n { 3 } else { 0 };
+                lines[k]
+                    .trim_start()
+                    .get(from..)
+                    .is_some_and(|t| t.contains("*/"))
+            }) else {
+                break;
+            };
+            n = end + 1;
+        } else {
+            break;
+        }
+    }
+    n
+}
+
 pub fn kind_order(a: &Item, b: &Item) -> std::cmp::Ordering {
     let rank = |k: Kind| {
         [
