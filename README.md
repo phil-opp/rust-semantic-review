@@ -12,7 +12,7 @@ Review a Rust pull request as **changed items** (types, traits, functions, impls
 - source diffs that leave out reformatting, mark code moved between items, fade wholly removed lines, keep braces paired with a rail beside changed blocks, and list where new struct fields are used;
 - a canvas of cards to follow calls, with a connector per call, Back to return from a jump, and an isolate mode that shows one card with its neighbours;
 - `Cargo.toml` changes as entries, and the lock file's updated, new and removed packages, with links to their diffs on diff.rs and their RustSec advisories;
-- a review mode that posts to GitHub and can show one commit at a time.
+- a review mode that posts to GitHub and can step through the PR one commit at a time.
 
 The `stage` command uses the same page to choose what to stage in a local repository, like `git add -p`.
 
