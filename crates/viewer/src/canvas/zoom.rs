@@ -1,11 +1,11 @@
-//! Zooming to a card by double-clicking (or double-tapping) its header:
-//! the first time to a comfortable reading size, then one step closer each
+//! Zooming to a card by double-clicking (or double-tapping) it: the first
+//! time to a comfortable reading size, then one step closer each
 //! time, and after the closest step back to the reading size.
 
 use super::{Pan, apply_pan, card_el, edges::draw_edges, events::SLOP};
 use crate::{App, dom, toast};
 use std::cell::Cell;
-use web_sys::{Element, PointerEvent};
+use web_sys::PointerEvent;
 
 /// Below this zoom a card's text is too small to read (13 pixel code is
 /// under 8 pixels), so its name is shown over it instead.
@@ -39,25 +39,20 @@ struct Press {
 }
 
 thread_local! {
-    /// The pointer pressed on a card's header and not yet lifted.
+    /// The pointer pressed on a card and not yet lifted.
     static PRESS: Cell<Option<Press>> = const { Cell::new(None) };
-    /// The last click on a card's header, which a second one makes a
+    /// The last click on a card, which a second one makes a
     /// double click.
     static CLICK: Cell<Option<Press>> = const { Cell::new(None) };
     /// The card the last double click zoomed to, and the zoom it set.
     static ZOOMED: Cell<Option<(u32, f64)>> = const { Cell::new(None) };
 }
 
-/// Remembers a press on a card's header (not on its close button or
-/// another control), which may be half of a double click.
-pub fn on_press(el: &Element, ev: &PointerEvent) {
-    let gid = (ev.is_primary() && ev.button() == 0)
-        .then(|| dom::closest(el, ".card-h"))
-        .flatten()
-        .filter(|_| dom::closest(el, "[data-close], button, a, input, textarea").is_none())
-        .and_then(|h| dom::closest(&h, ".card"))
-        .and_then(|card| dom::data(&card, "gid"))
-        .and_then(|g| g.parse::<u32>().ok());
+/// Remembers a press on the card `gid`, which may be half of a double
+/// click. Where a press doesn't count (`gid` is `None`), it forgets the
+/// last one.
+pub fn on_press(gid: Option<u32>, ev: &PointerEvent) {
+    let gid = gid.filter(|_| ev.is_primary() && ev.button() == 0);
     PRESS.set(gid.map(|gid| Press {
         gid,
         x: ev.client_x() as f64,
@@ -72,7 +67,7 @@ pub fn cancel_press() {
     CLICK.set(None);
 }
 
-/// When the pointer is lifted: the card whose header it double clicked,
+/// When the pointer is lifted: the card it double clicked,
 /// if it did.
 pub fn on_release(ev: &PointerEvent) -> Option<u32> {
     let press = PRESS.take()?;

@@ -464,6 +464,8 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
   background-size: 22px 22px; }
 #viewport.panning { cursor: grabbing; }
+/* A drag that started on text moves the view, so it selects nothing more. */
+#viewport.panning, #viewport.panning * { user-select: none; }
 /* A card's content: a press on its text selects, a press next to it
    (next to a paragraph, after the end of a line of code, on the line
    numbers) moves the view. The viewer marks what is under the pointer

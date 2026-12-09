@@ -179,8 +179,10 @@ pub fn on_pointer_down(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
     if dom::closest(el, "#viewport").is_none() {
         return false;
     }
-    zoom::on_press(el, ev);
     let (x, y) = (ev.client_x() as f64, ev.client_y() as f64);
+    let far = zoom::far(app.s.canvas.pan.k);
+    zoom::on_press(zoom_target(el, ev, x, y, far), ev);
+    TEXT_PRESS.set(None);
     let d = app.d.clone();
     let c = &mut app.s.canvas;
     if ev.pointer_type() != "touch" || c.touches.is_empty() {
@@ -254,8 +256,14 @@ pub fn on_pointer_down(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
             // of code, on the line numbers) pans the view like the
             // background.
             _ if ev.pointer_type() == "touch" => None,
-            _ if spot_at(el, x, y) == Some(Spot::Pan) => None,
-            _ => return false,
+            _ => match spot_at(el, x, y, far) {
+                Some(Spot::Pan) => None,
+                Some(Spot::Text) => {
+                    arm_text_press(ev, x, y);
+                    return false;
+                }
+                None => return false,
+            },
         }
     } else {
         None
@@ -315,10 +323,11 @@ const CONTROLS: &str =
     "[data-close], button, a, input, textarea, select, summary, label, [data-unfold], .hunk-rv";
 
 /// What a mouse press at `x`, `y` on `el` does, if `el` is a card's
-/// content and not one of its controls or a scroll bar.
-fn spot_at(el: &Element, x: f64, y: f64) -> Option<Spot> {
+/// content and not one of its controls or a scroll bar. Zoomed out too
+/// `far` to read, text moves the view too.
+fn spot_at(el: &Element, x: f64, y: f64, far: bool) -> Option<Spot> {
     if code_block(el).is_some() {
-        return Some(if beside_code(el, x, y) {
+        return Some(if far || beside_code(el, x, y) {
             Spot::Pan
         } else {
             Spot::Text
@@ -328,6 +337,9 @@ fn spot_at(el: &Element, x: f64, y: f64) -> Option<Spot> {
     if dom::closest(el, CONTROLS).is_some() || on_scrollbar(el, x, y) {
         return None;
     }
+    if far {
+        return Some(Spot::Pan);
+    }
     // The pointer is on `el` itself and not on an element in it, so only
     // `el`'s own text can be under it.
     let kids = el.child_nodes();
@@ -336,6 +348,93 @@ fn spot_at(el: &Element, x: f64, y: f64) -> Option<Spot> {
         .filter(|n| n.node_type() == web_sys::Node::TEXT_NODE)
         .any(|n| text_node_at(&n, x, y));
     Some(if own_text { Spot::Text } else { Spot::Pan })
+}
+
+/// The card a press at `x`, `y` on `el` may zoom to, as half of a double
+/// click: anywhere on a card except its controls and its right edge (where
+/// a double click resets its width), and with a mouse, where text can be
+/// read, except on text, where a double click selects a word.
+fn zoom_target(el: &Element, ev: &PointerEvent, x: f64, y: f64, far: bool) -> Option<u32> {
+    let card = dom::closest(el, "#cards .card")?;
+    if dom::closest(el, CONTROLS).is_some() || dom::closest(el, ".card-rs").is_some() {
+        return None;
+    }
+    let on_text = ev.pointer_type() == "mouse"
+        && dom::closest(el, ".card-h").is_none()
+        && spot_at(el, x, y, far) == Some(Spot::Text);
+    if on_text {
+        return None;
+    }
+    dom::data(&card, "gid").and_then(|g| g.parse().ok())
+}
+
+/// How long the mouse has to rest on text before a drag selects the text
+/// rather than moving the view, in milliseconds.
+const SELECT_MS: f64 = 300.0;
+
+/// A mouse press on a card's text: pointer id, position and time.
+#[derive(Clone, Copy)]
+struct TextPress {
+    pointer: i32,
+    x: f64,
+    y: f64,
+    t: f64,
+}
+
+thread_local! {
+    /// The press on text that a quick drag turns into moving the view.
+    static TEXT_PRESS: std::cell::Cell<Option<TextPress>> = const { std::cell::Cell::new(None) };
+    /// The last press on text, to tell the second press of a double click.
+    static LAST_TEXT_PRESS: std::cell::Cell<Option<TextPress>> = const { std::cell::Cell::new(None) };
+    static HINTED_SELECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A mouse press on text starts selecting it, as usual. But a drag that
+/// starts right away moves the view instead (see [`text_drag_pans`]), so
+/// that the view can be moved from anywhere without selecting text by
+/// accident. Not with Shift, which extends a selection, nor on the second
+/// press of a double click, whose drag selects word by word.
+fn arm_text_press(ev: &PointerEvent, x: f64, y: f64) {
+    let press = TextPress {
+        pointer: ev.pointer_id(),
+        x,
+        y,
+        t: js_sys::Date::now(),
+    };
+    let second = LAST_TEXT_PRESS.replace(Some(press)).is_some_and(|p| {
+        press.t - p.t < 500.0 && (press.x - p.x).hypot(press.y - p.y) < 2.0 * SLOP
+    });
+    if ev.button() == 0 && !ev.shift_key() && !second {
+        TEXT_PRESS.set(Some(press));
+    }
+}
+
+/// When the mouse moves with a press on text: whether it moved away within
+/// [`SELECT_MS`], which turns the press into moving the view. The text
+/// the press started to select is unselected again.
+fn text_drag_pans(c: &mut Canvas, ev: &PointerEvent, x: f64, y: f64) -> bool {
+    let Some(press) = TEXT_PRESS.get() else {
+        return false;
+    };
+    if press.pointer != ev.pointer_id() || ev.buttons() & 1 == 0 {
+        TEXT_PRESS.set(None);
+        return false;
+    }
+    if (x - press.x).hypot(y - press.y) <= SLOP {
+        return false;
+    }
+    TEXT_PRESS.set(None);
+    if js_sys::Date::now() - press.t >= SELECT_MS {
+        return false;
+    }
+    if let Ok(Some(sel)) = dom::window().get_selection() {
+        let _ = sel.remove_all_ranges();
+    }
+    start_pan(c, press.x, press.y);
+    if !HINTED_SELECT.with(|h| h.replace(true)) {
+        toast("Dragging moves the view. To select text, rest the mouse on it for a moment first");
+    }
+    true
 }
 
 /// The code block (signature, source, side-by-side diff) around `el` in a
@@ -416,7 +515,7 @@ fn text_node_at(n: &web_sys::Node, x: f64, y: f64) -> bool {
 
 /// With a mouse over a card's content: the cursor shows whether a press
 /// there selects text or moves the view.
-fn hover_spot(el: &Element, x: f64, y: f64) {
+fn hover_spot(el: &Element, x: f64, y: f64, far: bool) {
     thread_local! {
         static SPOT: std::cell::RefCell<Option<(Element, Spot)>> = const { std::cell::RefCell::new(None) };
     }
@@ -424,7 +523,7 @@ fn hover_spot(el: &Element, x: f64, y: f64) {
     // as a whole where a press moves the view. Other content is marked
     // either way, on the element under the pointer.
     let block = code_block(el);
-    let spot = spot_at(el, x, y)
+    let spot = spot_at(el, x, y, far)
         .filter(|s| block.is_none() || *s == Spot::Pan)
         .map(|s| (block.unwrap_or_else(|| el.clone()), s));
     SPOT.with(|s| {
@@ -670,11 +769,15 @@ pub fn on_pointer_move(app: &mut App, ev: &PointerEvent) {
             apply_pan(c);
         }
         None => {
+            if text_drag_pans(c, ev, x, y) {
+                on_pointer_move(app, ev);
+                return;
+            }
             if ev.pointer_type() == "mouse"
                 && ev.buttons() == 0
                 && let Some(el) = dom::target_element(ev)
             {
-                hover_spot(&el, x, y);
+                hover_spot(&el, x, y, zoom::far(c.pan.k));
                 super::edges::hover(hovered(c, &el));
             }
         }
@@ -709,6 +812,7 @@ pub fn on_pointer_up(app: &mut App, ev: &PointerEvent) {
     let (x, y) = (ev.client_x() as f64, ev.client_y() as f64);
     app.s.canvas.touches.retain(|t| t.0 != ev.pointer_id());
     app.s.canvas.hold = None;
+    TEXT_PRESS.set(None);
     let double_click = zoom::on_release(ev);
     let Some(drag) = app.s.canvas.drag.take() else {
         return;

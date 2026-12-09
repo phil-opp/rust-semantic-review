@@ -16,7 +16,7 @@ fn html_for(mac: bool, open: bool) -> String {
         &format!(r#"<span class="nw"><kbd>{ctrl}</kbd>+scroll</span> or a touchpad pinch: zoom"#),
         "Drag the background (or with the middle button anywhere): move the view",
         "Drag a card's header: move the card, onto another header: merge them into tabs",
-        "Double-click a card's header: zoom to it",
+        "Double-click a card: zoom to it",
         "Drag a card's right edge: resize it",
         &format!(
             r#"<span class="nw"><kbd>{ctrl}</kbd>+<kbd>Z</kbd></span>: undo, <kbd>?</kbd>: all keyboard shortcuts"#
@@ -26,7 +26,7 @@ fn html_for(mac: bool, open: bool) -> String {
         "Drag with one finger: move the view",
         "Pinch with two fingers: zoom",
         "Hold a card's header, then drag: move the card",
-        "Double-tap a card's header: zoom to it",
+        "Double-tap a card: zoom to it",
         "Drag a card's right edge: resize it",
     ];
     format!(
