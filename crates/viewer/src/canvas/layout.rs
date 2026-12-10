@@ -3,8 +3,8 @@
 
 use super::{
     Canvas, Pan, apply_pan,
-    edges::{Rect, card_rect, draw_edges},
-    height_of, render, visible, width_of,
+    edges::{Rect, card_rect},
+    height_of, move_cards, render, visible, width_of,
 };
 use crate::data::{Data, changed, within};
 use crate::nav::OnCanvas;
@@ -17,6 +17,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub fn arrange_by_module(app: &mut App) {
     app.s.canvas.frames = true;
     render(app);
+    place_by_module(app);
+}
+
+/// [`arrange_by_module`] for cards that are rendered with module frames on
+/// already.
+fn place_by_module(app: &mut App) {
     let d = app.d.clone();
     let c = &mut app.s.canvas;
     let sizes: HashMap<u32, (f64, f64)> = c
@@ -142,6 +148,7 @@ pub fn arrange_by_module(app: &mut App) {
             x += w + 80.0;
         }
     }
+    move_cards(c);
 }
 
 /// Lays the visible cards out by calls, the way call graphs open: callers
@@ -151,6 +158,12 @@ pub fn arrange_by_module(app: &mut App) {
 pub fn arrange_by_calls(app: &mut App) {
     app.s.canvas.frames = false;
     render(app);
+    place_by_calls(app);
+}
+
+/// [`arrange_by_calls`] for cards that are rendered with module frames off
+/// already.
+fn place_by_calls(app: &mut App) {
     let d = app.d.clone();
     let c = &mut app.s.canvas;
     let list: Vec<usize> = (0..c.groups.len())
@@ -172,6 +185,7 @@ pub fn arrange_by_calls(app: &mut App) {
         g.x = x;
         g.y = y;
     }
+    move_cards(c);
 }
 
 /// The calls between the cards of `list`, as pairs of their indices in
@@ -342,41 +356,43 @@ pub(super) fn longest_paths(n: usize, edges: &[(usize, usize)]) -> Vec<usize> {
     depth
 }
 
+/// Zooms and pans so that all cards are in view, in the next frame, when
+/// they are laid out.
 pub fn fit_view() {
-    dom::raf(|| {
-        crate::with_app(|app| {
-            let d = app.d.clone();
-            let c = &mut app.s.canvas;
-            let rects: Vec<Rect> = c
-                .groups
-                .iter()
-                .filter(|g| visible(&d, c, g))
-                .filter_map(card_rect)
-                .collect();
-            if rects.is_empty() {
-                return;
-            }
-            let x1 = rects.iter().map(|r| r.x).fold(f64::MAX, f64::min) - 60.0;
-            let y1 = rects.iter().map(|r| r.y).fold(f64::MAX, f64::min)
-                - if c.frames { 110.0 } else { 60.0 };
-            let x2 = rects.iter().map(|r| r.x + r.w).fold(f64::MIN, f64::max) + 60.0;
-            let y2 = rects.iter().map(|r| r.y + r.h).fold(f64::MIN, f64::max) + 60.0;
-            let Some(vp) = dom::by_id("viewport") else {
-                return;
-            };
-            let r = vp.get_bounding_client_rect();
-            let k = (r.width() / (x2 - x1))
-                .min(r.height() / (y2 - y1))
-                .clamp(0.25, 1.0);
-            c.pan = Pan {
-                k,
-                x: -x1 * k + ((r.width() - (x2 - x1) * k) / 2.0).max(0.0),
-                y: -y1 * k,
-            };
-            apply_pan(c);
-            draw_edges(app);
-        });
-    });
+    super::draw_soon(true);
+}
+
+/// Zooms and pans so that all cards are in view, see [`fit_view`].
+pub(super) fn fit_now(app: &mut App) {
+    let d = app.d.clone();
+    let c = &mut app.s.canvas;
+    let rects: Vec<Rect> = c
+        .groups
+        .iter()
+        .filter(|g| visible(&d, c, g))
+        .filter_map(card_rect)
+        .collect();
+    if rects.is_empty() {
+        return;
+    }
+    let x1 = rects.iter().map(|r| r.x).fold(f64::MAX, f64::min) - 60.0;
+    let y1 =
+        rects.iter().map(|r| r.y).fold(f64::MAX, f64::min) - if c.frames { 110.0 } else { 60.0 };
+    let x2 = rects.iter().map(|r| r.x + r.w).fold(f64::MIN, f64::max) + 60.0;
+    let y2 = rects.iter().map(|r| r.y + r.h).fold(f64::MIN, f64::max) + 60.0;
+    let Some(vp) = dom::by_id("viewport") else {
+        return;
+    };
+    let r = vp.get_bounding_client_rect();
+    let k = (r.width() / (x2 - x1))
+        .min(r.height() / (y2 - y1))
+        .clamp(0.25, 1.0);
+    c.pan = Pan {
+        k,
+        x: -x1 * k + ((r.width() - (x2 - x1) * k) / 2.0).max(0.0),
+        y: -y1 * k,
+    };
+    apply_pan(c);
 }
 
 /// Opens a module's changed items, and the unchanged items in it that
@@ -423,9 +439,10 @@ pub fn show_module_graph(app: &mut App, m: &str) {
     app.s.canvas_focus = Some(shows.clone());
     app.s.canvas_graph = Some(shows);
     app.s.canvas_at = None;
+    // Showing the canvas renders the cards, to be measured and moved.
+    app.s.canvas.frames = true;
     crate::set_view(app, View::Canvas);
-    arrange_by_module(app);
-    render(app);
+    place_by_module(app);
     fit_view();
 }
 
@@ -493,9 +510,10 @@ fn show_items_from(app: &mut App, ids: &[String], first: &str, shows: OnCanvas) 
     app.s.canvas_focus = Some(shows.clone());
     app.s.canvas_graph = Some(shows);
     app.s.canvas_at = None;
+    // Showing the canvas renders the cards, to be measured and moved.
+    app.s.canvas.frames = false;
     crate::set_view(app, View::Canvas);
-    arrange_by_calls(app);
-    render(app);
+    place_by_calls(app);
     fit_view();
 }
 

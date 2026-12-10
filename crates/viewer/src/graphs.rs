@@ -28,6 +28,11 @@
 //! changed trait joins the first graph that uses the trait or calls
 //! another of its methods, so that the overview can list it right after
 //! the trait.
+//!
+//! A graph of more than [`MAX_ROWS`] functions is too large to review in
+//! one go, so it is split at the functions through which alone its roots
+//! reach a part of it (see [`split`]). The graphs split from one stay
+//! together in the list, the root's first.
 
 use crate::code::{esc, esc_name};
 use crate::data::{Data, changed};
@@ -47,6 +52,10 @@ const SHOWN_ENTRIES: usize = 4;
 /// Deeper calls are indented like this depth, so that a long chain
 /// still fits on a phone.
 const MAX_INDENT: usize = 5;
+/// Functions a graph lists before it is split (see [`split`]).
+const MAX_ROWS: usize = 40;
+/// The fewest functions split off a graph as a part of their own.
+const MIN_PART: usize = 5;
 /// How far a test's calls are followed to find the graphs it tests.
 const TEST_DEPTH: usize = 4;
 
@@ -67,6 +76,8 @@ pub struct Graph {
     pub tests: Vec<String>,
     /// Changed test helpers that those tests call.
     pub helpers: Vec<String>,
+    /// The graphs split from one graph (see [`split`]) share this number.
+    pub family: usize,
 }
 
 /// A changed function of a graph.
@@ -321,12 +332,23 @@ pub fn graphs(d: &Data) -> Graphs {
     let mut graphs: Vec<Graph> = groups
         .into_iter()
         .filter(|g| !g.is_empty())
-        .map(|mut g| {
+        .enumerate()
+        .flat_map(|(family, mut g)| {
             g.sort_by_key(|r| order[r]);
-            build(d, &g, &kids)
+            let mut parts = split(d, &g, &kids);
+            for p in &mut parts {
+                p.family = family;
+            }
+            parts
         })
         .collect();
-    graphs.sort_by_key(|g| std::cmp::Reverse(g.rows.len()));
+    // Largest first, but the parts of a graph that was split together,
+    // in the order `split` gives them.
+    let mut size: HashMap<usize, usize> = HashMap::new();
+    for g in &graphs {
+        *size.entry(g.family).or_default() += g.rows.len();
+    }
+    graphs.sort_by_key(|g| (std::cmp::Reverse(size[&g.family]), g.family));
     // The graphs of a package together, and within it those of each of
     // its targets, both in the order of their largest graph, so that the
     // graph numbers count up through the groups.
@@ -374,6 +396,13 @@ pub fn graphs(d: &Data) -> Graphs {
         used.extend(g.types.iter().cloned());
     }
     join_trait_impls(d, &mut graphs);
+    // Of the graphs split from one, only the first that uses a type lists
+    // it, so that the split doesn't make it shared.
+    let mut first_user: HashSet<(usize, String)> = HashSet::new();
+    for g in &mut graphs {
+        let family = g.family;
+        g.types.retain(|t| first_user.insert((family, t.clone())));
+    }
     // A type that several graphs use is listed once, on its own, rather
     // than under each of them.
     let mut users: HashMap<String, usize> = HashMap::new();
@@ -401,14 +430,15 @@ pub fn graphs(d: &Data) -> Graphs {
         .flat_map(|(i, g)| g.rows.iter().map(move |r| (r.id.clone(), i)))
         .collect();
     for t in &tests {
-        let mut hit: BTreeSet<usize> = BTreeSet::new();
+        // The graphs the test reaches, each with how many calls away.
+        let mut hit: BTreeMap<usize, usize> = BTreeMap::new();
         // Changed test helpers the test calls, in call order.
         let mut helpers: Vec<&str> = Vec::new();
         let mut seen = HashSet::from([t.info.id.as_str()]);
         let mut queue = VecDeque::from([(t.info.id.as_str(), 0)]);
         while let Some((x, depth)) = queue.pop_front() {
             if let Some(&g) = graph_of.get(x) {
-                hit.insert(g);
+                hit.entry(g).or_insert(depth);
             }
             let Some(it) = d.item(x) else { continue };
             if depth > 0 && is_test(it) && !it.info.test && listed(d, it) {
@@ -426,6 +456,18 @@ pub fn graphs(d: &Data) -> Graphs {
                 }
             }
         }
+        // Of the graphs split from one, only those it reaches first: a
+        // test of `main` isn't listed under each part that `main` calls.
+        let mut nearest: HashMap<usize, usize> = HashMap::new();
+        for (&g, &depth) in &hit {
+            let n = nearest.entry(graphs[g].family).or_insert(depth);
+            *n = (*n).min(depth);
+        }
+        let hit = hit
+            .into_iter()
+            .filter(|&(g, depth)| nearest[&graphs[g].family] == depth)
+            .map(|(g, _)| g)
+            .collect::<Vec<_>>();
         for g in hit {
             graphs[g].tests.push(t.info.id.clone());
             shown_tests.insert(t.info.id.as_str());
@@ -545,7 +587,9 @@ fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
             .flat_map(|r| called_in(d, r))
             .collect();
         let lists_const = |g: &Graph| g.types.iter().any(|t| consts.contains(&t.as_str()));
-        let open = |j: &usize| impl_of[*j].is_none();
+        // Not into a graph that would grow too large (see [`split`]).
+        let rows = graphs[i].rows.len();
+        let open = |j: &usize| impl_of[*j].is_none() && graphs[*j].rows.len() + rows <= MAX_ROWS;
         let Some(to) = (0..graphs.len())
             .filter(open)
             .find(|&j| uses(&graphs[j]) && lists_const(&graphs[j]))
@@ -576,19 +620,288 @@ fn join_trait_impls(d: &Data, graphs: &mut Vec<Graph>) {
     });
 }
 
+/// Kids of each function: the functions it calls, directly or through
+/// one unchanged item (`Some(item)`).
+type Kids<'a> = HashMap<&'a str, BTreeMap<&'a str, Option<&'a str>>>;
+
+/// The graph of `roots`, split into parts when it lists more than
+/// [`MAX_ROWS`] functions.
+///
+/// A part is a function and the functions that only it reaches: those
+/// that the graph's roots reach only through it (its dominator subtree).
+/// In a graph too large, each part of [`MIN_PART`] or more functions is
+/// split off, and split in turn when too large itself. The rest stay
+/// with the roots, one graph for each set of them that call each other
+/// there, split the same way when still too large: without the calls
+/// from the parts split off, more of them have a single function that
+/// reaches them. The graphs come in this order: the parts of the roots,
+/// the rest that holds roots, the other parts, and last the functions
+/// that several parts reach (a helper of two parts, say).
+///
+/// A graph whose every part is smaller than [`MIN_PART`], such as one
+/// root calling 50 functions that call nothing else, stays whole.
+fn split<'a>(d: &Data, roots: &[&'a str], kids: &Kids<'a>) -> Vec<Graph> {
+    split_within(d, roots, kids, None)
+}
+
+/// [`split`], of only the functions `within`, when given.
+fn split_within<'a>(
+    d: &Data,
+    roots: &[&'a str],
+    kids: &Kids<'a>,
+    within: Option<&HashSet<&'a str>>,
+) -> Vec<Graph> {
+    let next = |n: &'a str| {
+        kids.get(n)
+            .into_iter()
+            .flat_map(|m| m.keys().copied())
+            .filter(move |k| within.is_none_or(|w| w.contains(k)))
+    };
+    let mut all: Vec<&'a str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut stack: Vec<&'a str> = roots.to_vec();
+    while let Some(n) = stack.pop() {
+        if seen.insert(n) {
+            all.push(n);
+            stack.extend(next(n));
+        }
+    }
+    if all.len() <= MAX_ROWS {
+        return vec![build(d, roots, kids, within)];
+    }
+    let idom = dominators(roots, &next);
+    // The dominator tree, children in reading order.
+    sort_reading(d, &mut all);
+    let mut children: HashMap<Option<&str>, Vec<&str>> = HashMap::new();
+    for &n in &all {
+        children.entry(idom[n]).or_default().push(n);
+    }
+    let mut sizes: HashMap<Option<&str>, usize> = HashMap::new();
+    fn size<'a>(
+        children: &HashMap<Option<&'a str>, Vec<&'a str>>,
+        n: Option<&'a str>,
+        out: &mut HashMap<Option<&'a str>, usize>,
+    ) -> usize {
+        let kids = children.get(&n).into_iter().flatten();
+        let s = 1 + kids.map(|c| size(children, Some(c), out)).sum::<usize>();
+        out.insert(n, s);
+        s
+    }
+    size(&children, None, &mut sizes);
+    let subtree = |n: &'a str| {
+        let mut out = HashSet::new();
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            out.insert(x);
+            stack.extend(children.get(&Some(x)).into_iter().flatten().copied());
+        }
+        out
+    };
+    // The parts split off, and the rest. A single root's parts are those
+    // below it; it stays with the rest.
+    let (top, mut rest) = match roots {
+        [r] => (Some(*r), HashSet::from([*r])),
+        _ => (None, HashSet::new()),
+    };
+    // Split off: the parts of the graph's roots, and the others.
+    let (mut of_roots, mut parts) = (Vec::new(), Vec::new());
+    for &c in children.get(&top).into_iter().flatten() {
+        if sizes[&Some(c)] >= MIN_PART {
+            let to = if roots.contains(&c) {
+                &mut of_roots
+            } else {
+                &mut parts
+            };
+            to.push(c);
+        } else {
+            rest.extend(subtree(c));
+        }
+    }
+    // Each set of the rest that call each other, from its functions that
+    // no other function of the set calls (and the graph's roots), in
+    // reading order.
+    let mut sets: Vec<(Vec<&str>, HashSet<&str>)> = connected(&rest, kids)
+        .into_iter()
+        .map(|set| {
+            let called: HashSet<&str> = set.iter().flat_map(|&p| next(p)).collect();
+            let mut rs: Vec<&str> = set
+                .iter()
+                .copied()
+                .filter(|n| roots.contains(n) || !called.contains(n))
+                .collect();
+            sort_reading(d, &mut rs);
+            (rs, set)
+        })
+        .collect();
+    sets.sort_by(|(a, _), (b, _)| match (a.first(), b.first()) {
+        (Some(a), Some(b)) => cmp_reading(d, a, b),
+        (a, b) => b.cmp(&a),
+    });
+    // The graph's roots first, in their order, then the other parts, then
+    // the functions that several parts reach.
+    of_roots.sort_by_key(|c| roots.iter().position(|r| r == c));
+    let part_graphs = |cs: Vec<&'a str>| {
+        cs.into_iter()
+            .flat_map(|c| split_within(d, &[c], kids, Some(&subtree(c))))
+            .collect::<Vec<_>>()
+    };
+    let (first, last): (Vec<_>, Vec<_>) = sets
+        .into_iter()
+        .partition(|(rs, _)| rs.iter().any(|r| roots.contains(r)));
+    let rest_graphs = |sets: Vec<(Vec<&'a str>, HashSet<&'a str>)>| {
+        let mut out = Vec::new();
+        for (rs, set) in sets {
+            // Split again only when that can make progress.
+            if set.len() < all.len() && !rs.is_empty() {
+                out.extend(split_within(d, &rs, kids, Some(&set)));
+            } else {
+                out.push(build(d, &rs, kids, Some(&set)));
+            }
+        }
+        out
+    };
+    let mut out = part_graphs(of_roots);
+    out.extend(rest_graphs(first));
+    out.extend(part_graphs(parts));
+    out.extend(rest_graphs(last));
+    out
+}
+
+/// Compares ids in reading order (see [`Data::reading_order`]).
+fn cmp_reading(d: &Data, a: &str, b: &str) -> std::cmp::Ordering {
+    match (d.item(a), d.item(b)) {
+        (Some(x), Some(y)) => d.reading_order(x, y),
+        _ => a.cmp(b),
+    }
+}
+
+/// Sorts ids in reading order.
+fn sort_reading(d: &Data, ids: &mut [&str]) {
+    ids.sort_by(|a, b| cmp_reading(d, a, b));
+}
+
+/// The sets of `nodes` that call each other, directly or not.
+fn connected<'a>(nodes: &HashSet<&'a str>, kids: &Kids<'a>) -> Vec<HashSet<&'a str>> {
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for &n in nodes {
+        for &k in kids.get(n).into_iter().flat_map(|m| m.keys()) {
+            if nodes.contains(k) {
+                adj.entry(n).or_default().push(k);
+                adj.entry(k).or_default().push(n);
+            }
+        }
+    }
+    let mut sorted: Vec<&str> = nodes.iter().copied().collect();
+    sorted.sort();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for n in sorted {
+        if seen.contains(n) {
+            continue;
+        }
+        let mut set = HashSet::new();
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            if seen.insert(x) {
+                set.insert(x);
+                stack.extend(adj.get(x).into_iter().flatten().copied());
+            }
+        }
+        out.push(set);
+    }
+    out
+}
+
+/// Each function's immediate dominator, as reached from `roots`: `None`
+/// for those that no single function dominates. (Cooper, Harvey and
+/// Kennedy's iterative algorithm, over a virtual root above the roots.)
+fn dominators<'a, I: Iterator<Item = &'a str>>(
+    roots: &[&'a str],
+    next: &impl Fn(&'a str) -> I,
+) -> HashMap<&'a str, Option<&'a str>> {
+    // Reverse postorder; the virtual root is 0.
+    fn dfs<'a, I: Iterator<Item = &'a str>>(
+        n: &'a str,
+        next: &impl Fn(&'a str) -> I,
+        seen: &mut HashSet<&'a str>,
+        post: &mut Vec<&'a str>,
+    ) {
+        if !seen.insert(n) {
+            return;
+        }
+        for k in next(n) {
+            dfs(k, next, seen, post);
+        }
+        post.push(n);
+    }
+    let mut order: Vec<&str> = Vec::new();
+    let mut seen = HashSet::new();
+    for r in roots.iter().rev() {
+        dfs(r, next, &mut seen, &mut order);
+    }
+    order.reverse();
+    let index: HashMap<&str, usize> = order.iter().enumerate().map(|(i, n)| (*n, i + 1)).collect();
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); order.len() + 1];
+    for r in roots {
+        preds[index[r]].push(0);
+    }
+    for &n in &order {
+        for k in next(n) {
+            preds[index[k]].push(index[n]);
+        }
+    }
+    let mut idom: Vec<Option<usize>> = vec![None; order.len() + 1];
+    idom[0] = Some(0);
+    let intersect = |idom: &[Option<usize>], mut a: usize, mut b: usize| {
+        while a != b {
+            while a > b {
+                a = idom[a].unwrap_or(0);
+            }
+            while b > a {
+                b = idom[b].unwrap_or(0);
+            }
+        }
+        a
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 1..=order.len() {
+            let new = preds[i]
+                .iter()
+                .filter(|&&p| idom[p].is_some())
+                .fold(None, |acc, &p| {
+                    Some(acc.map_or(p, |a| intersect(&idom, p, a)))
+                });
+            if new.is_some() && idom[i] != new {
+                idom[i] = new;
+                changed = true;
+            }
+        }
+    }
+    order
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| (n, idom[i + 1].filter(|&j| j != 0).map(|j| order[j - 1])))
+        .collect()
+}
+
 /// A graph's rows: depth first from each root, in call order, each
-/// function once.
-fn build(d: &Data, roots: &[&str], kids: &HashMap<&str, BTreeMap<&str, Option<&str>>>) -> Graph {
+/// function once. With `within`, only those functions; any of them that
+/// the roots don't reach within them become roots too.
+fn build(d: &Data, roots: &[&str], kids: &Kids, within: Option<&HashSet<&str>>) -> Graph {
+    #[allow(clippy::too_many_arguments)]
     fn visit(
         d: &Data,
-        kids: &HashMap<&str, BTreeMap<&str, Option<&str>>>,
+        kids: &Kids,
+        within: Option<&HashSet<&str>>,
         id: &str,
         depth: usize,
         via: Option<&str>,
         seen: &mut HashSet<String>,
         rows: &mut Vec<Row>,
     ) {
-        if !seen.insert(id.to_string()) {
+        if within.is_some_and(|w| !w.contains(id)) || !seen.insert(id.to_string()) {
             return;
         }
         rows.push(Row {
@@ -617,13 +930,24 @@ fn build(d: &Data, roots: &[&str], kids: &HashMap<&str, BTreeMap<&str, Option<&s
             )
         });
         for (k, v) in next {
-            visit(d, kids, k, depth + 1, v, seen, rows);
+            visit(d, kids, within, k, depth + 1, v, seen, rows);
         }
     }
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
-    for r in roots {
-        visit(d, kids, r, 0, None, &mut seen, &mut rows);
+    let mut roots: Vec<&str> = roots.to_vec();
+    for r in &roots {
+        visit(d, kids, within, r, 0, None, &mut seen, &mut rows);
+    }
+    if let Some(w) = within {
+        let mut rest: Vec<&str> = w.iter().copied().filter(|n| !seen.contains(*n)).collect();
+        sort_reading(d, &mut rest);
+        for n in rest {
+            if !seen.contains(n) {
+                roots.push(n);
+                visit(d, kids, within, n, 0, None, &mut seen, &mut rows);
+            }
+        }
     }
     Graph {
         roots: roots.iter().map(|r| r.to_string()).collect(),
@@ -1728,9 +2052,9 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     format!(
         r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
         crate::help::html(if gs.by_crate {
-            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. A graph of more than 40 functions is split at the functions that a part of it is reached only through. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
         } else {
-            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged."
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. A graph of more than 40 functions is split at the functions that a part of it is reached only through."
         }),
     )
 }
@@ -1965,6 +2289,92 @@ mod tests {
         assert_eq!(g.tests, vec!["c::tests::t"]);
         assert_eq!(entries(&d, g), vec![vec!["c::start", "c::on_change"]]);
         assert!(gs.tests.is_empty());
+    }
+
+    /// `c::main` calling parts `c::p0` to `c::p4`, each of which calls
+    /// eight functions of its own: 46 functions. `c::p0_0` and `c::p1_0`
+    /// both call `c::shared`, and use type `c::Ty`.
+    fn large_graph() -> Vec<(String, Item)> {
+        use Status::*;
+        let mut items = Vec::new();
+        let parts: Vec<String> = (0..5).map(|i| format!("c::p{i}")).collect();
+        let part_refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+        items.push(f("c::main", Changed, &part_refs));
+        for p in &parts {
+            let own: Vec<String> = (0..8).map(|j| format!("{p}_{j}")).collect();
+            let own_refs: Vec<&str> = own.iter().map(String::as_str).collect();
+            items.push(f(p, Added, &own_refs));
+            for o in &own {
+                let shared = o == "c::p0_0" || o == "c::p1_0";
+                let mut it = f(o, Added, if shared { &["c::shared"] } else { &[] });
+                if shared {
+                    it.1.info.uses.insert(model::Use {
+                        to: "c::Ty".into(),
+                        ctx: model::UseCtx::Body,
+                    });
+                }
+                items.push(it);
+            }
+        }
+        items.push(f("c::shared", Added, &[]));
+        items.push(item("c::Ty", Kind::Struct, false, Added, &[]));
+        items
+    }
+
+    #[test]
+    fn graphs_too_large_split_at_functions_only_one_reaches() {
+        let d = data(large_graph());
+        let gs = graphs(&d);
+        // `c::shared`, which two parts reach, is a graph of its own, after
+        // the parts.
+        assert_eq!(
+            roots(&gs),
+            vec![
+                vec!["c::main"],
+                vec!["c::p0"],
+                vec!["c::p1"],
+                vec!["c::p2"],
+                vec!["c::p3"],
+                vec!["c::p4"],
+                vec!["c::shared"],
+            ]
+        );
+        assert_eq!(gs.graphs[0].rows.len(), 1);
+        assert!(gs.graphs[1..6].iter().all(|g| g.rows.len() == 9));
+        assert!(gs.graphs.iter().all(|g| g.family == gs.graphs[0].family));
+        // Used by two parts of one graph: listed under the first, not as
+        // shared by several graphs.
+        assert_eq!(gs.graphs[1].types, vec!["c::Ty"]);
+        assert!(gs.graphs[2].types.is_empty());
+        assert!(gs.shared.is_empty());
+    }
+
+    #[test]
+    fn graphs_up_to_the_limit_stay_whole() {
+        // Without `c::p4` and its functions: 37 functions.
+        let items = large_graph()
+            .into_iter()
+            .filter(|(id, _)| !id.starts_with("c::p4"))
+            .collect();
+        let gs = graphs(&data(items));
+        assert_eq!(roots(&gs), vec![vec!["c::main"]]);
+        assert_eq!(gs.graphs[0].rows.len(), 38);
+    }
+
+    #[test]
+    fn tests_of_a_split_graph_are_listed_under_the_part_they_reach_first() {
+        use Status::*;
+        let mut items = large_graph();
+        let mut of_main = f("c::tests::of_main", Added, &["c::main"]);
+        of_main.1.info.test = true;
+        let mut of_part = f("c::tests::of_part", Added, &["c::p2_3"]);
+        of_part.1.info.test = true;
+        items.extend([of_main, of_part]);
+        let gs = graphs(&data(items));
+        let tests: Vec<&[String]> = gs.graphs.iter().map(|g| g.tests.as_slice()).collect();
+        assert_eq!(tests[0], ["c::tests::of_main"]);
+        assert_eq!(tests[3], ["c::tests::of_part"]);
+        assert_eq!(tests.iter().filter(|t| !t.is_empty()).count(), 2);
     }
 
     #[test]

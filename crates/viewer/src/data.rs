@@ -1775,45 +1775,6 @@ impl Data {
             (old_html, new_html, old_pairs, new_pairs, same_old)
         };
         let (old_ids, new_ids) = (&old_pairs.ids, &new_pairs.ids);
-        // The rails beside blocks that changed whole, by row: inline one
-        // list for both sides, side by side one for each.
-        let (old_rails, new_rails) = {
-            let mut old_row = vec![None; old.len()];
-            let mut new_row = vec![None; new.len()];
-            for (r, &(o, n)) in rows.iter().enumerate() {
-                if let Some(a) = o {
-                    old_row[a].get_or_insert(r);
-                }
-                if let Some(b) = n {
-                    new_row[b].get_or_insert(r);
-                }
-            }
-            let by_row = |p: &crate::code::brackets::Pairs, row: &[Option<usize>], removed| {
-                p.rails
-                    .iter()
-                    .filter_map(|&r| {
-                        let (first, last) = (row[r.first]?, row[r.last]?);
-                        Some((crate::code::brackets::Rail { first, last, ..r }, removed))
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let (o, n) = (
-                by_row(&old_pairs, &old_row, true),
-                by_row(&new_pairs, &new_row, false),
-            );
-            if split {
-                (
-                    crate::code::brackets::rails_html(rows.len(), &o),
-                    crate::code::brackets::rails_html(rows.len(), &n),
-                )
-            } else {
-                let both: Vec<_> = o.into_iter().chain(n).collect();
-                (
-                    crate::code::brackets::rails_html(rows.len(), &both),
-                    vec![String::new(); rows.len()],
-                )
-            }
-        };
         let old_code = |a: usize| wrap(&old_html[a], &line_ids(&[&old_ids[a]]), false);
         let new_code = |b: usize| {
             let ids = match same_old[b] {
@@ -1903,6 +1864,98 @@ impl Data {
                 " gone"
             } else {
                 ""
+            }
+        };
+        // The rows of the item's doc comment and signature, which come
+        // first. Both are shown above the source, with their changes
+        // marked, so their lines are folded into one row, changed or not,
+        // unless a review thread or line comment is on them.
+        let doc_rows = rows
+            .iter()
+            .take_while(|&&(o, n)| o.is_none_or(|a| a < oh) && n.is_none_or(|b| b < nh))
+            .count();
+        let doc_fold = doc_rows > 0
+            && (0..doc_rows).all(|r| {
+                threads_at(r).is_empty()
+                    && row_lines(r)
+                        .iter()
+                        .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
+            });
+        // The closing brace of a function whose signature is folded is
+        // left out, unless a review thread or line comment is on it.
+        let brace_rows = if doc_fold && oh + nh > od + nd {
+            rows.iter()
+                .rev()
+                .take_while(|&&(o, n)| o.is_none_or(|a| a >= ob) && n.is_none_or(|b| b >= nb))
+                .count()
+        } else {
+            0
+        };
+        let end = rows.len() - brace_rows;
+        let end = if (end..rows.len()).all(|r| {
+            threads_at(r).is_empty()
+                && row_lines(r)
+                    .iter()
+                    .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
+        }) {
+            end
+        } else {
+            rows.len()
+        };
+        // The rails beside blocks that changed whole, by row: inline one
+        // list for both sides, side by side one for each. A block whose
+        // opening or closing line isn't shown, as a function's body when
+        // its signature is folded and its closing brace left out, gets
+        // none: its rail would seem to belong to a block inside it.
+        let docs_folded = doc_fold && !unfolded.contains(&0);
+        let hidden = |r: usize| r >= end || docs_folded && r < doc_rows;
+        let (old_rails, new_rails) = {
+            let mut old_row = vec![None; old.len()];
+            let mut new_row = vec![None; new.len()];
+            for (r, &(o, n)) in rows.iter().enumerate() {
+                if let Some(a) = o {
+                    old_row[a].get_or_insert(r);
+                }
+                if let Some(b) = n {
+                    new_row[b].get_or_insert(r);
+                }
+            }
+            use crate::code::brackets::{Rail, Side};
+            let by_row = |p: &crate::code::brackets::Pairs, row: &[Option<usize>], removed| {
+                p.rails
+                    .iter()
+                    .filter_map(|&r| {
+                        let (first, last) = (row[r.first]?, row[r.last]?);
+                        let side = if removed {
+                            Side::Removed
+                        } else if rows[first..=last]
+                            .iter()
+                            .any(|r| r.0.is_some() && changed_row(r))
+                        {
+                            Side::Added
+                        } else {
+                            Side::AddedOnly
+                        };
+                        (!hidden(first) && !hidden(last))
+                            .then_some((Rail { first, last, ..r }, side))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (o, n) = (
+                by_row(&old_pairs, &old_row, true),
+                by_row(&new_pairs, &new_row, false),
+            );
+            if split {
+                (
+                    crate::code::brackets::rails_html(rows.len(), &o),
+                    crate::code::brackets::rails_html(rows.len(), &n),
+                )
+            } else {
+                let both: Vec<_> = o.into_iter().chain(n).collect();
+                (
+                    crate::code::brackets::rails_html(rows.len(), &both),
+                    vec![String::new(); rows.len()],
+                )
             }
         };
         let row_line_html = |r: usize, shown: bool| -> String {
@@ -2038,42 +2091,6 @@ impl Data {
             row_line_html(r, shown)
                 + &crate::threads::row_html(self, &list, split)
                 + &lnotes.boxes_at(self, &row_lines(r))
-        };
-        // The rows of the item's doc comment and signature, which come
-        // first. Both are shown above the source, with their changes
-        // marked, so their lines are folded into one row, changed or not,
-        // unless a review thread or line comment is on them.
-        let doc_rows = rows
-            .iter()
-            .take_while(|&&(o, n)| o.is_none_or(|a| a < oh) && n.is_none_or(|b| b < nh))
-            .count();
-        let doc_fold = doc_rows > 0
-            && (0..doc_rows).all(|r| {
-                threads_at(r).is_empty()
-                    && row_lines(r)
-                        .iter()
-                        .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
-            });
-        // The closing brace of a function whose signature is folded is
-        // left out, unless a review thread or line comment is on it.
-        let brace_rows = if doc_fold && oh + nh > od + nd {
-            rows.iter()
-                .rev()
-                .take_while(|&&(o, n)| o.is_none_or(|a| a >= ob) && n.is_none_or(|b| b >= nb))
-                .count()
-        } else {
-            0
-        };
-        let end = rows.len() - brace_rows;
-        let end = if (end..rows.len()).all(|r| {
-            threads_at(r).is_empty()
-                && row_lines(r)
-                    .iter()
-                    .all(|&(o, l)| !lnotes.covers(o, l) && !lnotes.ends_at(o, l))
-        }) {
-            end
-        } else {
-            rows.len()
         };
         // The rows that the folds of unchanged lines are made of: past the
         // folded doc comment, whose changes need no context in the code,
@@ -2367,10 +2384,11 @@ impl Data {
             r#"<details class="src {}" {} {}><summary>{summary}</summary>{code}{imports_html}</details>"#,
             // The marker is drawn around it; this only colors the summary.
             class.replace("m-", "src-"),
-            if card {
-                format!(r#"data-src="{}""#, esc(&it.info.id))
-            } else {
-                String::new()
+            match (card, open) {
+                // See `canvas::on_details_toggle`.
+                (true, true) => format!(r#"data-src="{}" data-rendered-open"#, esc(&it.info.id)),
+                (true, false) => format!(r#"data-src="{}""#, esc(&it.info.id)),
+                (false, _) => String::new(),
             },
             if open { "open" } else { "" },
         );
