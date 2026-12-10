@@ -93,7 +93,7 @@ fn gh_link(d: &Data, it: &Item) -> String {
 /// a part of its own. Only the name is set in bold, and a label that
 /// needs several lines breaks between the parts before it breaks inside
 /// one: `Echo::` / `execute` / `(Executable)`.
-fn far_name_html(name: &str) -> String {
+pub fn far_name_html(name: &str) -> String {
     use crate::code::esc_name;
     let (path, of_trait) = match name.rsplit_once(" (") {
         Some((path, tr)) if tr.ends_with(')') => (path, Some(tr)),

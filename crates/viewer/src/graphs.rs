@@ -1012,11 +1012,16 @@ pub fn entries(d: &Data, g: &Graph) -> Vec<Vec<String>> {
 /// A link to an item, with a ✓ in review mode once it is reviewed.
 fn item_link(d: &Data, id: &str) -> String {
     let kind = d.item(id).map_or("fn", |it| it.info.kind.css());
+    // Public functions in a bolder weight, so that they are easy to spot.
+    let public = d
+        .item(id)
+        .filter(|it| it.info.kind.is_callable() && d.in_public_api(it))
+        .map_or("", |_| " pub");
     format!(
-        r#"<a class="ref" data-id="{}" data-kind="{kind}"{}><code>{}</code></a>"#,
+        r#"<a class="ref{public}" data-id="{}" data-kind="{kind}"{}><code>{}</code></a>"#,
         esc(id),
         crate::nav::item_href(id),
-        crate::review::item_tag(id, &d.display_name_of(id)),
+        crate::review::item_tag_html(id, &crate::canvas::name_parts_html(&d.display_name_of(id))),
     )
 }
 
@@ -1477,14 +1482,50 @@ fn fact(label: &str, body: &str) -> String {
 /// Links to changed items, with their new or removed badge, and their
 /// module where the heading doesn't name it (see [`elsewhere`]).
 fn changed_links(d: &Data, ids: &[String], home: Option<&str>, near: Option<&str>) -> Vec<String> {
+    changed_links_tagged(d, ids, home, near, true)
+}
+
+/// The change mark that a graph's lists put before an item's name, in
+/// place of a `new` tag: `+` for a new item, `−` for a removed one, and
+/// an empty slot of the same width for a changed one, so that every line
+/// says which it is without a tag repeating down the list (as a PR that
+/// adds a crate would have), and the names still line up.
+fn change_mark(it: Option<&Item>) -> String {
+    let (class, mark, title) = match it.map(|it| it.status) {
+        Some(Status::Added) => ("cm-added", "+", "New"),
+        Some(Status::Removed) => ("cm-removed", "−", "Removed"),
+        _ => ("", "", ""),
+    };
+    if mark.is_empty() {
+        return r#"<span class="cmark"></span>"#.to_string();
+    }
+    format!(r#"<span class="cmark {class}" title="{title}">{mark}</span>"#)
+}
+
+/// [`changed_links`], with a [`change_mark`] before each name instead of
+/// `new` and `removed` tags when `marks`.
+fn changed_links_tagged(
+    d: &Data,
+    ids: &[String],
+    home: Option<&str>,
+    near: Option<&str>,
+    marks: bool,
+) -> Vec<String> {
     ids.iter()
         .map(|id| {
             let (b, api) = d
                 .item(id)
                 .filter(|it| changed(it))
-                .map_or(("", String::new()), |it| (badge(it), api_tag(d, it)));
+                .map_or(("", String::new()), |it| {
+                    (if marks { "" } else { badge(it) }, api_tag(d, it))
+                });
+            let mark = if marks {
+                change_mark(d.item(id))
+            } else {
+                String::new()
+            };
             format!(
-                "{}{} {b} {api}",
+                "{mark}{}{} {b} {api}",
                 item_link(d, id),
                 elsewhere(d, id, home, near)
             )
@@ -1497,15 +1538,7 @@ fn changed_links(d: &Data, ids: &[String], home: Option<&str>, near: Option<&str
 /// The graph's public roots beyond those in the heading, and where its
 /// other roots are reached from: "`start` via `load`". The second comes
 /// last on the card, after the calls, which are what it is about.
-fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> (String, String) {
-    // The roots in the heading are marked there.
-    let public: Vec<String> = g
-        .roots
-        .iter()
-        .skip(SHOWN_ROOTS)
-        .filter(|r| d.item(r).is_some_and(|it| d.in_public_api(it)))
-        .map(|r| plain_link(d, r, "Public item"))
-        .collect();
+fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
     let near = root_module(d, g);
     let mut paths = entries(d, g);
     paths.sort_by_key(Vec::len);
@@ -1538,10 +1571,7 @@ fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> (String, String) {
     } else {
         bullets(reached, SHOWN_ENTRIES, "more")
     };
-    (
-        fact("Public API", &public.join(", ")),
-        fact("Reached from", &reached),
-    )
+    fact("Reached from", &reached)
 }
 
 /// One graph as an overview entry. A graph of a single function has
@@ -1661,14 +1691,15 @@ pub fn graph_html(
             None => via,
         };
         format!(
-            r#"<li style="--depth:{}">{}{}{via} {} {}</li>"#,
+            r#"<li style="--depth:{}">{}{}{}{}{via} {}</li>"#,
             r.depth.min(MAX_INDENT),
+            change_mark(Some(it)),
             item_link(d, &r.id),
             match near[k] {
                 None if r.depth == 0 => in_module(d, &it.info.module, home),
                 near => elsewhere(d, &r.id, home, near),
             },
-            badge(it),
+            if r.depth == 0 { public(&r.id) } else { "" },
             api_tag(d, it),
         )
     };
@@ -1722,12 +1753,12 @@ pub fn graph_html(
         (true, false) => format!(r#"<span class="dim">{count}</span>"#),
         (false, false) => format!(r#"<span class="dim">{number} · {count}</span>"#),
     };
-    let (public_api, reached) = entries_html(d, g, home);
+    let reached = entries_html(d, g, home);
     if in_section {
         // Under the section's heading, which names the graph: only its
         // structure, since its types and tests follow as cards.
         return format!(
-            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}{state}</div><div class="cg-facts">{public_api}{calls}{reached}</div></div>"#,
+            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}{state}</div><div class="cg-facts">{calls}{reached}</div></div>"#,
         );
     }
     let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
@@ -1753,7 +1784,7 @@ pub fn graph_html(
         r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
         <div class="cg-sub">{count}{state}</div>
-        <div class="cg-facts">{public_api}{calls}{}{}{reached}</div>{sketch}</div>"#,
+        <div class="cg-facts">{calls}{}{}{reached}</div>{sketch}</div>"#,
         crate::nav::href(&crate::nav::Route::Canvas(Some(
             crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
         ))),
@@ -1770,11 +1801,12 @@ pub fn graph_html(
         fact(
             "Types and constants",
             &bullets(
-                changed_links(
+                changed_links_tagged(
                     d,
                     &g.own_types().cloned().collect::<Vec<_>>(),
                     home,
-                    root_module(d, g)
+                    root_module(d, g),
+                    true
                 ),
                 usize::MAX,
                 ""
@@ -1782,7 +1814,7 @@ pub fn graph_html(
         ),
         fact(
             "Tests",
-            &tests_html(d, &g.tests, &g.helpers, home, root_module(d, g))
+            &tests_html(d, &g.tests, &g.helpers, home, root_module(d, g), true)
         ),
     )
 }
@@ -1928,6 +1960,7 @@ fn tests_html(
     helpers: &[String],
     home: Option<&str>,
     near: Option<&str>,
+    marks: bool,
 ) -> String {
     if tests.is_empty() {
         return String::new();
@@ -1936,18 +1969,21 @@ fn tests_html(
         .iter()
         .cloned()
         .partition(|id| d.item(id).is_some_and(changed));
-    let mut entries = changed_links(d, &changed_tests, home, near);
+    let mut entries = changed_links_tagged(d, &changed_tests, home, near, marks);
     entries.extend(
-        changed_links(d, helpers, home, near)
+        changed_links_tagged(d, helpers, home, near, marks)
             .into_iter()
             .map(|l| format!(r#"{l} <span class="dim">helper</span>"#)),
     );
     let shown = entries.len();
-    entries.extend(
-        unchanged
-            .iter()
-            .map(|id| plain_link(d, id, "Unchanged test function") + &elsewhere(d, id, home, near)),
-    );
+    entries.extend(unchanged.iter().map(|id| {
+        let mark = if marks {
+            change_mark(None)
+        } else {
+            String::new()
+        };
+        mark + &plain_link(d, id, "Unchanged test function") + &elsewhere(d, id, home, near)
+    }));
     let more = if shown == 0 {
         "tests, all unchanged"
     } else {

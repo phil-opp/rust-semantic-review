@@ -1792,6 +1792,19 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-tree li { margin: 0; padding: 2px 0 2px calc(var(--depth, 0) * 18px);
   background: repeating-linear-gradient(to right, transparent 0 5px, color-mix(in srgb, var(--border) 60%, transparent) 5px 6px, transparent 6px 18px) no-repeat 0 0 / calc(var(--depth, 0) * 18px) 100%; }
 .cg-tree li .badge, .cg-bul li .badge, .cg-tree li .api, .cg-bul li .api { margin-left: 8px; }
+/* `Type::` of a method in the type color, its trait muted, so that the
+   method's own name stands out (as on far-zoomed canvas cards). */
+.cgraph a.ref .cf-owner { color: var(--type); }
+.cgraph a.ref .cf-trait { color: var(--muted); }
+.cgraph .cg-facts a.ref.pub code { font-weight: 650; }
+/* A graph list's change marks, in place of `new` tags: `+` new, `−`
+   removed, none for changed, in a slot of their own so names line up. */
+.cmark { display: inline-block; width: 1.1em; margin-right: 2px; text-align: center;
+  font: 700 13px/1 ui-monospace, monospace; }
+.cg-bul:has(> li > .cmark) { padding-left: 0; }
+.cg-bul li:has(> .cmark) { list-style: none; }
+.cmark.cm-added { color: var(--added); }
+.cmark.cm-removed { color: var(--removed); }
 .cgraph .cg-roots .badge, .cgraph .cg-roots .vis { margin-left: 4px; }
 .cg-fold { margin-top: 2px; }
 .cg-fold > summary { cursor: pointer; color: var(--link); width: fit-content; }

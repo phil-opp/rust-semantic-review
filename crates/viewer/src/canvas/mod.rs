@@ -25,6 +25,7 @@ mod spot;
 mod undo;
 mod zoom;
 
+pub use card::far_name_html as name_parts_html;
 pub use edges::draw_edges;
 pub use events::{
     active_item_of_card, highlight_card_of, on_click, on_dblclick, on_details_toggle,
