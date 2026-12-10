@@ -1105,6 +1105,11 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 .manifest .mf-name { white-space: nowrap; }
 .manifest .mf-key { color: var(--muted); }
 .manifest tr.mf-cont td { padding-top: 0; }
+/* A line between entries, so that the rows of each read together. */
+.manifest tr:not(.mf-cont, .mf-cols):has(> td) > td { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); padding-top: 6px; padding-bottom: 4px; }
+.manifest tr:has(> th) + tr > td { border-top: 0 !important; }
+/* A key listed item by item, in the name column under the entry. */
+.manifest .mf-sub { color: var(--muted); }
 /* Parsed values are as big as the lines of a diff, and highlighted. A
    removed value stays muted, so that the new one is what the eye reads. */
 .manifest code { font-size: var(--code-size); }
@@ -1114,7 +1119,6 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 .manifest td.mf-item { padding-top: 1px; padding-bottom: 1px; }
 .manifest .mf-sg { display: inline-block; width: 1.4ch; font-weight: 700; color: var(--added); }
 .manifest .mf-old .mf-sg { color: var(--removed); }
-.manifest td.mf-arr { padding-left: 24px; }
 /* What `default-features` turned off or on, under the entry's keys. */
 .manifest td.mf-note { padding-left: 24px; color: var(--muted); }
 .manifest .mf-note code { color: var(--text); }
