@@ -6,6 +6,7 @@ mod browser;
 mod commits;
 mod css;
 mod decl_macros;
+mod default_features;
 mod files;
 mod javascript;
 mod lockfile;

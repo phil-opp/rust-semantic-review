@@ -336,6 +336,14 @@ pub fn changed_files(base: &Path, head: &Path, skip: &[&str]) -> Vec<ChangedFile
                 }
                 if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
                     file.manifest = manifest_changes(old, new);
+                    static SOURCES: std::sync::OnceLock<Vec<std::path::PathBuf>> =
+                        std::sync::OnceLock::new();
+                    let trees = crate::default_features::Trees {
+                        head,
+                        manifest: path,
+                        sources: SOURCES.get_or_init(crate::lockfile::registry_sources),
+                    };
+                    crate::default_features::add(&mut file.manifest, old, new, &trees);
                 }
                 if crate::lockfile::is_lock(path) {
                     file.lock = crate::lockfile::compare(path, old, new);
@@ -1210,6 +1218,7 @@ pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
                 old,
                 new,
                 keys,
+                defaults: None,
             })
         })
         .collect()

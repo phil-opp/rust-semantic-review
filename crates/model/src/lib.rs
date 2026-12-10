@@ -1286,6 +1286,28 @@ pub struct ManifestChange {
     /// [`ManifestKeyChange::items`]. Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<ManifestKeyChange>,
+    /// For a dependency whose `default-features` was turned off or on:
+    /// what that does to the features it builds with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<DefaultFeatures>,
+}
+
+/// The default features of a dependency that a change of its
+/// `default-features` turns off or on.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DefaultFeatures {
+    /// Whether they were turned off (`default-features = false`), else on.
+    pub off: bool,
+    /// The dependency as found: `serde 1.0.219`, or its path.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub found: String,
+    /// The default features, with the features they enable in turn, that
+    /// the entry doesn't list itself: those it builds without now (or
+    /// with, if turned on). `None` if the dependency's manifest wasn't
+    /// found, in the analyzed tree or in Cargo's cache of downloaded
+    /// crates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<String>>,
 }
 
 /// One key of a table entry in a `Cargo.toml` whose value changed.

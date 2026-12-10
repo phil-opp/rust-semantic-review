@@ -461,7 +461,8 @@ fn manifest_html(entries: &[ManifestChange], release: (bool, bool)) -> String {
                 esc(&e.name),
                 if marked { crate::release::ROW_TAG } else { "" }
             );
-            html.push_str(&manifest_rows(class, what, &name, &manifest_lines(e)));
+            let note = e.defaults.as_ref().map(defaults_note);
+            html.push_str(&manifest_rows(class, what, &name, &manifest_lines(e), note));
         }
     }
     html.push_str("</table>");
@@ -471,7 +472,13 @@ fn manifest_html(entries: &[ManifestChange], release: (bool, bool)) -> String {
 /// The rows of one entry: one per changed key (or one for the whole
 /// value), with the name spanning them. A long array that changed is
 /// listed item by item instead (see [`array_rows`]).
-fn manifest_rows(class: &str, what: &str, name: &str, lines: &[ManifestKeyChange]) -> String {
+fn manifest_rows(
+    class: &str,
+    what: &str,
+    name: &str,
+    lines: &[ManifestKeyChange],
+    note: Option<String>,
+) -> String {
     let mut rows: Vec<String> = Vec::new();
     for l in lines {
         let key = if l.key.is_empty() {
@@ -502,6 +509,9 @@ fn manifest_rows(class: &str, what: &str, name: &str, lines: &[ManifestKeyChange
         rows.push(format!(
             r#"<td class="mf-old">{old}</td><td class="mf-new">{new}</td>"#
         ));
+    }
+    if let Some(note) = note {
+        rows.push(format!(r#"<td colspan="2" class="mf-note">{note}</td>"#));
     }
     let n = rows.len();
     rows.into_iter()
@@ -592,6 +602,42 @@ fn array_rows(items: &[model::ArrayItem], unordered: &str) -> Vec<String> {
         }
     }
     rows
+}
+
+/// What turning a dependency's default features off or on does: the
+/// features it builds without (or with) now.
+fn defaults_note(d: &model::DefaultFeatures) -> String {
+    let found = if d.found.is_empty() {
+        String::new()
+    } else {
+        format!(r#" <span class="mf-found">({})</span>"#, esc(&d.found))
+    };
+    let Some(features) = &d.features else {
+        return format!(
+            "Default features {}: which ones is unknown, since the dependency is neither in the analyzed tree nor in Cargo's cache of downloaded crates.",
+            if d.off { "turned off" } else { "turned on" }
+        );
+    };
+    let list: Vec<String> = features
+        .iter()
+        .map(|f| format!("<code>{}</code>", esc(f)))
+        .collect();
+    match (d.off, list.is_empty()) {
+        (true, false) => format!(
+            r#"<span class="mf-lost">Default features no longer enabled:</span> {}{found}"#,
+            list.join(", ")
+        ),
+        (false, false) => format!(
+            r#"<span class="mf-gained">Default features now enabled:</span> {}{found}"#,
+            list.join(", ")
+        ),
+        (true, true) => format!(
+            "No feature turned off: the dependency has no default features, or <code>features</code> lists them{found}"
+        ),
+        (false, true) => format!(
+            "No feature turned on: the dependency has no default features, or <code>features</code> listed them{found}"
+        ),
+    }
 }
 
 /// "member" for "members", "category" for "categories".
@@ -2537,6 +2583,7 @@ mod tests {
                 old: None,
                 new: Some("true".into()),
                 keys: Vec::new(),
+                defaults: None,
             }],
             ..changed(
                 path,
@@ -2552,6 +2599,7 @@ mod tests {
                 old: None,
                 new: Some("\"1\"".into()),
                 keys: Vec::new(),
+                defaults: None,
             }],
             ..changed(
                 "c/Cargo.toml",
@@ -2631,6 +2679,7 @@ mod tests {
                 new: Some("\"=1.2.0\"".into()),
                 ..Default::default()
             }],
+            defaults: None,
         };
         let html = manifest_html(&[bump("a"), bump("b"), bump("c")], (false, false));
         // Each entry keeps its own row and name.
@@ -2638,6 +2687,32 @@ mod tests {
         assert!(html.contains("<code>b</code>"));
         assert!(html.contains(r#"version = </span><span class="str">&quot;=1.2.0&quot;</span>"#));
         assert!(!html.contains("path ="));
+    }
+
+    #[test]
+    fn default_features_turned_off_list_what_is_lost() {
+        let d = |off: bool, features: Option<&[&str]>| model::DefaultFeatures {
+            off,
+            found: "toml 1.2.2".into(),
+            features: features.map(|f| f.iter().map(|s| s.to_string()).collect()),
+        };
+        let off = defaults_note(&d(true, Some(&["std", "display"])));
+        assert!(off.contains("no longer enabled:</span> <code>std</code>, <code>display</code>"));
+        assert!(off.contains("(toml 1.2.2)"));
+        assert!(defaults_note(&d(false, Some(&["std"]))).contains("now enabled:"));
+        assert!(defaults_note(&d(true, None)).contains("unknown"));
+        // The note is a row of the entry.
+        let entry = ManifestChange {
+            section: "dependencies".into(),
+            name: "toml".into(),
+            old: Some("\"1\"".into()),
+            new: Some("{ default-features = false, version = \"1\" }".into()),
+            keys: Vec::new(),
+            defaults: Some(d(true, Some(&["std"]))),
+        };
+        let html = manifest_html(&[entry], (false, false));
+        assert!(html.contains(r#"rowspan="2""#));
+        assert!(html.contains(r#"<td colspan="2" class="mf-note">"#));
     }
 
     #[test]
@@ -2684,11 +2759,12 @@ mod tests {
                 ],
                 ..Default::default()
             }],
+            defaults: None,
         };
         let html = manifest_html(&[members], (false, false));
-        // The columns, the section, then one row per changed item and one per run of
-        // unchanged ones; `x`
-        // beside the `y` that took its place, `z` alone.
+        // The columns, the section, then one row per changed item and one
+        // per run of unchanged ones; `x` beside the `y` that took its
+        // place, `z` alone.
         assert_eq!(html.matches("<tr").count(), 7);
         assert!(html.contains(r#"rowspan="5""#));
         assert!(html.contains("18 unchanged items</td>"));
