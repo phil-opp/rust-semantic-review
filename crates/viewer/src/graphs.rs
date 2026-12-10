@@ -1012,8 +1012,13 @@ pub fn entries(d: &Data, g: &Graph) -> Vec<Vec<String>> {
 /// A link to an item, with a ✓ in review mode once it is reviewed.
 fn item_link(d: &Data, id: &str) -> String {
     let kind = d.item(id).map_or("fn", |it| it.info.kind.css());
+    // Public functions in a bolder weight, so that they are easy to spot.
+    let public = d
+        .item(id)
+        .filter(|it| it.info.kind.is_callable() && d.in_public_api(it))
+        .map_or("", |_| " pub");
     format!(
-        r#"<a class="ref" data-id="{}" data-kind="{kind}"{}><code>{}</code></a>"#,
+        r#"<a class="ref{public}" data-id="{}" data-kind="{kind}"{}><code>{}</code></a>"#,
         esc(id),
         crate::nav::item_href(id),
         crate::review::item_tag_html(id, &crate::canvas::name_parts_html(&d.display_name_of(id))),
@@ -1480,38 +1485,31 @@ fn changed_links(d: &Data, ids: &[String], home: Option<&str>, near: Option<&str
     changed_links_tagged(d, ids, home, near, true)
 }
 
-/// Whether more than one item is listed and all of them are new. A list
-/// of such items leaves out their `new` tags, which would only repeat
-/// down the list, and says "all new" once instead (as a PR that adds a
-/// crate would otherwise tag every line).
-fn all_new<'a>(d: &Data, ids: impl IntoIterator<Item = &'a str>) -> bool {
-    let mut n = 0;
-    for id in ids {
-        if d.item(id).is_none_or(|it| it.status != Status::Added) {
-            return false;
-        }
-        n += 1;
+/// The change mark that a graph's lists put before an item's name, in
+/// place of a `new` tag: `+` for a new item, `−` for a removed one, and
+/// an empty slot of the same width for a changed one, so that every line
+/// says which it is without a tag repeating down the list (as a PR that
+/// adds a crate would have), and the names still line up.
+fn change_mark(it: Option<&Item>) -> String {
+    let (class, mark, title) = match it.map(|it| it.status) {
+        Some(Status::Added) => ("cm-added", "+", "New"),
+        Some(Status::Removed) => ("cm-removed", "−", "Removed"),
+        _ => ("", "", ""),
+    };
+    if mark.is_empty() {
+        return r#"<span class="cmark"></span>"#.to_string();
     }
-    n > 1
+    format!(r#"<span class="cmark {class}" title="{title}">{mark}</span>"#)
 }
 
-/// A fact's label, with "all new" under it for a list of new items only
-/// (see [`all_new`]).
-fn label_all_new(label: &str, all_new: bool) -> String {
-    if all_new {
-        format!(r#"{label}<span class="cg-allnew">all new</span>"#)
-    } else {
-        label.to_string()
-    }
-}
-
-/// [`changed_links`], with `new` and `removed` tags only when `tags`.
+/// [`changed_links`], with a [`change_mark`] before each name instead of
+/// `new` and `removed` tags when `marks`.
 fn changed_links_tagged(
     d: &Data,
     ids: &[String],
     home: Option<&str>,
     near: Option<&str>,
-    tags: bool,
+    marks: bool,
 ) -> Vec<String> {
     ids.iter()
         .map(|id| {
@@ -1519,10 +1517,15 @@ fn changed_links_tagged(
                 .item(id)
                 .filter(|it| changed(it))
                 .map_or(("", String::new()), |it| {
-                    (if tags { badge(it) } else { "" }, api_tag(d, it))
+                    (if marks { "" } else { badge(it) }, api_tag(d, it))
                 });
+            let mark = if marks {
+                change_mark(d.item(id))
+            } else {
+                String::new()
+            };
             format!(
-                "{}{} {b} {api}",
+                "{mark}{}{} {b} {api}",
                 item_link(d, id),
                 elsewhere(d, id, home, near)
             )
@@ -1649,9 +1652,6 @@ pub fn graph_html(
             caller
         })
         .collect();
-    // When every function is new, the count says so once (see
-    // [`all_new`]).
-    let all_new_rows = all_new(d, g.rows.iter().map(|r| r.id.as_str()));
     let row = |(k, r): (usize, &Row)| {
         let Some(it) = d.item(&r.id) else {
             return String::new();
@@ -1691,15 +1691,15 @@ pub fn graph_html(
             None => via,
         };
         format!(
-            r#"<li style="--depth:{}">{}{}{}{via} {} {}</li>"#,
+            r#"<li style="--depth:{}">{}{}{}{}{via} {}</li>"#,
             r.depth.min(MAX_INDENT),
+            change_mark(Some(it)),
             item_link(d, &r.id),
             match near[k] {
                 None if r.depth == 0 => in_module(d, &it.info.module, home),
                 near => elsewhere(d, &r.id, home, near),
             },
             if r.depth == 0 { public(&r.id) } else { "" },
-            if all_new_rows { "" } else { badge(it) },
             api_tag(d, it),
         )
     };
@@ -1798,32 +1798,24 @@ pub fn graph_html(
         } else {
             "Canvas ▸"
         },
-        {
-            let types: Vec<String> = g.own_types().cloned().collect();
-            let quiet = all_new(d, types.iter().map(String::as_str));
-            fact(
-                &label_all_new("Types and constants", quiet),
-                &bullets(
-                    changed_links_tagged(d, &types, home, root_module(d, g), !quiet),
-                    usize::MAX,
-                    "",
+        fact(
+            "Types and constants",
+            &bullets(
+                changed_links_tagged(
+                    d,
+                    &g.own_types().cloned().collect::<Vec<_>>(),
+                    home,
+                    root_module(d, g),
+                    true
                 ),
+                usize::MAX,
+                ""
             )
-        },
-        {
-            let changed: Vec<&str> = g
-                .tests
-                .iter()
-                .chain(&g.helpers)
-                .map(String::as_str)
-                .filter(|t| d.item(t).is_some_and(changed))
-                .collect();
-            let quiet = all_new(d, changed.iter().copied());
-            fact(
-                &label_all_new("Tests", quiet),
-                &tests_html(d, &g.tests, &g.helpers, home, root_module(d, g), !quiet),
-            )
-        },
+        ),
+        fact(
+            "Tests",
+            &tests_html(d, &g.tests, &g.helpers, home, root_module(d, g), true)
+        ),
     )
 }
 
@@ -1968,7 +1960,7 @@ fn tests_html(
     helpers: &[String],
     home: Option<&str>,
     near: Option<&str>,
-    tags: bool,
+    marks: bool,
 ) -> String {
     if tests.is_empty() {
         return String::new();
@@ -1977,18 +1969,21 @@ fn tests_html(
         .iter()
         .cloned()
         .partition(|id| d.item(id).is_some_and(changed));
-    let mut entries = changed_links_tagged(d, &changed_tests, home, near, tags);
+    let mut entries = changed_links_tagged(d, &changed_tests, home, near, marks);
     entries.extend(
-        changed_links_tagged(d, helpers, home, near, tags)
+        changed_links_tagged(d, helpers, home, near, marks)
             .into_iter()
             .map(|l| format!(r#"{l} <span class="dim">helper</span>"#)),
     );
     let shown = entries.len();
-    entries.extend(
-        unchanged
-            .iter()
-            .map(|id| plain_link(d, id, "Unchanged test function") + &elsewhere(d, id, home, near)),
-    );
+    entries.extend(unchanged.iter().map(|id| {
+        let mark = if marks {
+            change_mark(None)
+        } else {
+            String::new()
+        };
+        mark + &plain_link(d, id, "Unchanged test function") + &elsewhere(d, id, home, near)
+    }));
     let more = if shown == 0 {
         "tests, all unchanged"
     } else {
