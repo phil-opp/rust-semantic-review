@@ -1068,24 +1068,31 @@ fn add_section(
 /// The keys whose values differ between two tables, in key order, as
 /// `prefix` + key. The keys of a table on both sides are listed, dotted
 /// (`docs.rs.features`), instead of the whole table on one line.
-fn key_changes(x: &toml::Table, y: &toml::Table, prefix: &str) -> Vec<ManifestKeyChange> {
+fn key_changes(
+    x: &toml::Table,
+    y: &toml::Table,
+    (section, name): (&str, &str),
+    prefix: &str,
+) -> Vec<ManifestKeyChange> {
     let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
     let mut out = Vec::new();
     for key in keys {
         let path = format!("{prefix}{}", toml_key(key));
         match (x.get(key), y.get(key)) {
             (Some(toml::Value::Table(a)), Some(toml::Value::Table(b))) => {
-                out.extend(key_changes(a, b, &format!("{path}.")));
+                out.extend(key_changes(a, b, (section, name), &format!("{path}.")));
             }
             (a, b) => {
                 let (old, new) = (a.map(show), b.map(show));
                 if old != new {
-                    let items = a.zip(b).and_then(|(a, b)| array_items(a, b));
+                    let set = set_noun(section, name, &path);
+                    let items = a.zip(b).and_then(|(a, b)| array_items(a, b, set.is_some()));
                     out.push(ManifestKeyChange {
                         key: path,
                         old,
                         new,
                         items: items.unwrap_or_default(),
+                        unordered: set.unwrap_or_default().to_string(),
                     });
                 }
             }
@@ -1094,24 +1101,62 @@ fn key_changes(x: &toml::Table, y: &toml::Table, prefix: &str) -> Vec<ManifestKe
     out
 }
 
-/// Arrays as long as this on one line, or longer, are compared item by
-/// item: below it, the whole value before and after reads as well.
-const LONG_ARRAY: usize = 60;
+/// What the items of an array are called, if Cargo ignores their order:
+/// the workspace's members, default members and excluded paths, a
+/// package's keywords and categories, and lists of features (a feature's
+/// own, a dependency's `features`, a target's `required-features`).
+/// `include` and `exclude` of a package are left in order: their
+/// patterns are gitignore-style, where a `!` pattern undoes an earlier
+/// one. `key` is the key in the entry `name` of `section`, empty for the
+/// entry itself.
+fn set_noun(section: &str, name: &str, key: &str) -> Option<&'static str> {
+    let deps = ["dependencies", "dev-dependencies", "build-dependencies"]
+        .iter()
+        .any(|d| section == *d || section.ends_with(&format!(".{d}")));
+    match (section, name, key) {
+        ("workspace", "members", "") => Some("members"),
+        ("workspace", "default-members", "") => Some("default members"),
+        ("workspace", "exclude", "") => Some("excluded paths"),
+        ("package" | "workspace.package", "keywords", "") => Some("keywords"),
+        ("package" | "workspace.package", "categories", "") => Some("categories"),
+        ("features", _, "") => Some("features"),
+        (_, _, "features") if deps => Some("features"),
+        ("[bin]" | "[example]" | "[test]" | "[bench]", _, "required-features") => Some("features"),
+        _ => None,
+    }
+}
 
-/// How a long array changed, item by item (see [`model::ArrayItem`]);
-/// `None` unless both values are arrays and one of them is long.
-fn array_items(a: &toml::Value, b: &toml::Value) -> Option<Vec<model::ArrayItem>> {
+/// How an array changed, item by item (see [`model::ArrayItem`]); `None`
+/// unless both values are arrays. An array whose order doesn't matter
+/// (`unordered`) lists its removed items, then its added ones, then how
+/// many it kept, wherever they are.
+fn array_items(a: &toml::Value, b: &toml::Value, unordered: bool) -> Option<Vec<model::ArrayItem>> {
     let (toml::Value::Array(a), toml::Value::Array(b)) = (a, b) else {
         return None;
     };
     let a: Vec<String> = a.iter().map(show).collect();
     let b: Vec<String> = b.iter().map(show).collect();
-    // The one-line length: items and their ", ", in brackets.
-    let len = |v: &[String]| v.iter().map(|s| s.len() + 2).sum::<usize>();
-    if len(&a).max(len(&b)) < LONG_ARRAY {
-        return None;
-    }
     let mut out = Vec::new();
+    if unordered {
+        // Each item of `b` matches one equal item of `a`, at most.
+        let mut left = b.clone();
+        let mut same = 0u32;
+        for item in &a {
+            match left.iter().position(|x| x == item) {
+                Some(k) => {
+                    left.remove(k);
+                    same += 1;
+                }
+                None => out.push(model::ArrayItem::Removed(item.clone())),
+            }
+        }
+        // What is left of `b` is added, in its order.
+        out.extend(left.into_iter().map(model::ArrayItem::Added));
+        if same > 0 {
+            out.push(model::ArrayItem::Same(same));
+        }
+        return Some(out);
+    }
     for op in similar::capture_diff_slices(similar::Algorithm::Myers, &a, &b) {
         let (old, new) = (op.old_range(), op.new_range());
         match op.tag() {
@@ -1140,17 +1185,23 @@ pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
                 return None;
             }
             let keys = match (a.get(k), b.get(k)) {
-                (Some(toml::Value::Table(x)), Some(toml::Value::Table(y))) => key_changes(x, y, ""),
-                (Some(x), Some(y)) => array_items(x, y)
-                    .map(|items| {
-                        vec![ManifestKeyChange {
-                            key: String::new(),
-                            old: old.clone(),
-                            new: new.clone(),
-                            items,
-                        }]
-                    })
-                    .unwrap_or_default(),
+                (Some(toml::Value::Table(x)), Some(toml::Value::Table(y))) => {
+                    key_changes(x, y, (&k.0, &k.1), "")
+                }
+                (Some(x), Some(y)) => {
+                    let set = set_noun(&k.0, &k.1, "");
+                    array_items(x, y, set.is_some())
+                        .map(|items| {
+                            vec![ManifestKeyChange {
+                                key: String::new(),
+                                old: old.clone(),
+                                new: new.clone(),
+                                items,
+                                unordered: set.unwrap_or_default().to_string(),
+                            }]
+                        })
+                        .unwrap_or_default()
+                }
                 _ => Vec::new(),
             };
             Some(ManifestChange {
@@ -1365,44 +1416,77 @@ mod tests {
     }
 
     #[test]
-    fn manifest_long_arrays_by_item() {
+    fn manifest_arrays_by_item() {
         let list = |names: &[&str]| {
-            let quoted: Vec<String> = names.iter().map(|n| format!("\"crates/{n}\"")).collect();
+            let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
             format!("[{}]", quoted.join(", "))
         };
-        let old_members = ["a", "b", "c", "d", "e", "f", "g"];
-        let new_members = ["a", "b", "b2", "c", "d", "f", "g", "h"];
-        let old = format!(
-            "[workspace]\nmembers = {}\n[package.metadata.docs.rs]\nfeatures = [\"x\"]\n",
-            list(&old_members)
+        let manifest = |members: &[&str], include: &[&str], extra: &str| {
+            format!(
+                "[workspace]\nmembers = {}\n[package]\ninclude = {}\nkeywords = {}\n\
+                 [dependencies]\ntokio = {{ version = \"1\", features = {} }}\n\
+                 [package.metadata.docs.rs]\nfeatures = {}\n",
+                list(members),
+                list(include),
+                if extra.is_empty() {
+                    r#"["a", "b"]"#
+                } else {
+                    r#"["b", "a"]"#
+                },
+                if extra.is_empty() {
+                    r#"["rt"]"#
+                } else {
+                    r#"["rt", "time"]"#
+                },
+                if extra.is_empty() {
+                    r#"["x"]"#
+                } else {
+                    r#"["x", "y"]"#
+                },
+            )
+        };
+        let old = manifest(
+            &["a", "b", "c", "d", "e", "f", "g"],
+            &["/src", "/docs", "!/docs/big"],
+            "",
         );
-        let new = format!(
-            "[workspace]\nmembers = {}\n[package.metadata.docs.rs]\nfeatures = [\"x\", \"y\"]\n",
-            list(&new_members)
+        let new = manifest(
+            &["a", "b", "b2", "c", "d", "f", "g", "h"],
+            &["/src", "/benches", "/docs", "!/docs/big"],
+            "x",
         );
         let c = manifest_changes(&old, &new);
         use model::ArrayItem::{Added, Removed, Same};
-        let m = c.iter().find(|c| c.name == "members").unwrap();
+        let q = |s: &str| format!("\"{s}\"");
+        let entry = |name: &str| c.iter().find(|c| c.name == name).unwrap();
+        // Cargo ignores the order of the members: what was removed and
+        // added, then how many stayed.
+        let m = entry("members");
         assert_eq!(m.keys.len(), 1);
         assert_eq!(m.keys[0].key, "");
+        assert_eq!(m.keys[0].unordered, "members");
         assert_eq!(
             m.keys[0].items,
-            [
-                Same(2),
-                Added("\"crates/b2\"".into()),
-                Same(2),
-                Removed("\"crates/e\"".into()),
-                Same(2),
-                Added("\"crates/h\"".into()),
-            ]
+            [Removed(q("e")), Added(q("b2")), Added(q("h")), Same(6)]
         );
-        // A nested table lists its changed keys, dotted; a short array
-        // stays whole.
-        let meta = c.iter().find(|c| c.name == "metadata").unwrap();
+        // `include` patterns are in order: unchanged runs where they are.
+        let inc = entry("include");
+        assert_eq!(inc.keys[0].unordered, "");
+        assert_eq!(inc.keys[0].items, [Same(1), Added(q("/benches")), Same(2)]);
+        // Only the order of the keywords changed.
+        assert_eq!(entry("keywords").keys[0].items, [Same(2)]);
+        // A short list of a dependency's features, by item too.
+        let tokio = entry("tokio");
+        assert_eq!(tokio.keys.len(), 1);
+        assert_eq!(tokio.keys[0].key, "features");
+        assert_eq!(tokio.keys[0].unordered, "features");
+        assert_eq!(tokio.keys[0].items, [Added(q("time")), Same(1)]);
+        // A nested table lists its changed keys, dotted.
+        let meta = entry("metadata");
         assert_eq!(meta.keys.len(), 1);
         assert_eq!(meta.keys[0].key, "docs.rs.features");
-        assert_eq!(meta.keys[0].new.as_deref(), Some("[\"x\", \"y\"]"));
-        assert!(meta.keys[0].items.is_empty());
+        assert_eq!(meta.keys[0].unordered, "");
+        assert_eq!(meta.keys[0].items, [Same(1), Added(q("y"))]);
     }
 
     #[test]
