@@ -268,11 +268,16 @@ svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; trans
    ::before would become a cell of its own. */
 .m-add:not(tr), .m-del:not(tr), tr.m-add > td:first-child, tr.m-del > td:first-child { position: relative; }
 .m-add:not(tr)::before, .m-del:not(tr)::before, tr.m-add > td:first-child::before, tr.m-del > td:first-child::before {
-  content: "+"; position: absolute; top: 2px; left: -9px; width: 15px; height: 15px;
+  content: "+"; position: absolute; top: 0; left: -9px; width: 15px; height: 15px;
   border-radius: 50%; background: var(--added); color: var(--bg);
   font: 700 13px/15px var(--mono); text-align: center; pointer-events: none;
 }
 .m-del:not(tr)::before, tr.m-del > td:first-child::before { content: "\2212"; background: var(--removed); }
+/* A row's bar starts a pixel above its first cell. */
+tr.m-add > td:first-child::before, tr.m-del > td:first-child::before { top: -1px; }
+/* Neighboring rows that changed the same way share one sign, at the top
+   of their run, as neighboring parts share one bar. */
+tr.m-add + tr.m-add > td:first-child::before, tr.m-del + tr.m-del > td:first-child::before { content: none; }
 .mk { font-family: var(--mono); font-weight: 700; }
 .export s { text-decoration-color: var(--removed); }
 /* An unchanged signature, shown for reference: muted, no code background. */
