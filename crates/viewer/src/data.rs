@@ -364,7 +364,7 @@ impl Data {
             Seg::new(
                 "m-add",
                 format!(
-                    r#"<div class="export"><span class="mk">+</span> now public as <code>{}</code></div>"#,
+                    r#"<div class="export">Now public as <code>{}</code></div>"#,
                     esc(p)
                 ),
             )
@@ -373,7 +373,7 @@ impl Data {
             Seg::new(
                 "m-del",
                 format!(
-                    r#"<div class="export"><span class="mk">−</span> no longer public as <code><s>{}</s></code></div>"#,
+                    r#"<div class="export">No longer public as <code><s>{}</s></code></div>"#,
                     esc(p)
                 ),
             )
