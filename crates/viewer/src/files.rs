@@ -445,7 +445,7 @@ fn manifest_html(entries: &[ManifestChange], release: (bool, bool)) -> String {
                 _ => std::cmp::Ordering::Equal,
             })
     });
-    let mut html = String::from(r#"<table class="manifest">"#);
+    let mut html = format!(r#"<table class="manifest">{}"#, columns_row(0));
     for list in sorted.chunk_by(|a, b| a.section == b.section) {
         html.push_str(&format!(
             r#"<tr><th colspan="3" class="mf-sec">[{}]</th></tr>"#,
@@ -479,7 +479,10 @@ fn manifest_html(entries: &[ManifestChange], release: (bool, bool)) -> String {
 /// value), with the name spanning them. A long array that changed is
 /// listed item by item instead (see [`array_rows`]).
 fn manifest_rows(class: &str, what: &str, name: &str, lines: &[ManifestKeyChange]) -> String {
-    let mut rows: Vec<String> = Vec::new();
+    // Each row: what goes in the name column, then the value cells. A key
+    // whose array is listed item by item names its rows there
+    // (`tokio.features`), not in the value columns.
+    let mut rows: Vec<(String, String)> = Vec::new();
     for l in lines {
         let key = if l.key.is_empty() {
             String::new()
@@ -487,13 +490,15 @@ fn manifest_rows(class: &str, what: &str, name: &str, lines: &[ManifestKeyChange
             format!(r#"<span class="mf-key">{} = </span>"#, esc(&l.key))
         };
         if !l.items.is_empty() {
-            if !l.key.is_empty() {
-                rows.push(format!(
-                    r#"<td colspan="2" class="mf-arr"><code><span class="mf-key">{}</span></code></td>"#,
-                    esc(&l.key)
-                ));
+            let label = if l.key.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<code class="mf-sub">.{}</code>"#, esc(&l.key))
+            };
+            for (k, cells) in array_rows(&l.items, &l.unordered).into_iter().enumerate() {
+                let label = if k == 0 { label.clone() } else { String::new() };
+                rows.push((label, cells));
             }
-            rows.extend(array_rows(&l.items));
             continue;
         }
         let old = l
@@ -506,38 +511,53 @@ fn manifest_rows(class: &str, what: &str, name: &str, lines: &[ManifestKeyChange
             .as_deref()
             .map(|n| format!("<code>{key}{}</code>", toml::value_html(n)))
             .unwrap_or_default();
-        rows.push(format!(
-            r#"<td class="mf-old">{old}</td><td class="mf-new">{new}</td>"#
+        rows.push((
+            String::new(),
+            format!(r#"<td class="mf-old">{old}</td><td class="mf-new">{new}</td>"#),
         ));
     }
-    let n = rows.len();
     rows.into_iter()
         .enumerate()
-        .map(|(i, cells)| {
+        .map(|(i, (label, cells))| {
             if i == 0 {
                 format!(
-                    r#"<tr class="{class}" title="{what}"><td class="mf-name" rowspan="{n}">{name}</td>{cells}</tr>"#
+                    r#"<tr class="{class}" title="{what}"><td class="mf-name">{name}{label}</td>{cells}</tr>"#
                 )
             } else {
-                format!(r#"<tr class="mf-cont">{cells}</tr>"#)
+                // The entry's bar runs on through its other rows.
+                format!(r#"<tr class="{class} mf-cont"><td class="mf-name">{label}</td>{cells}</tr>"#)
             }
         })
         .collect()
 }
 
-/// The cells of a long array's rows: one row per removed or added item,
-/// a removed one beside the item added in its place, and the unchanged
+/// The cells of an array's rows: one row per removed or added item, a
+/// removed one beside the item added in its place, and the unchanged
 /// items between them counted on one muted row each, so that a few
-/// items added to a list of many stand out as in a line diff.
-fn array_rows(items: &[model::ArrayItem]) -> Vec<String> {
+/// items added to a list of many stand out as in a line diff. `unordered`
+/// names the items of an array whose order Cargo ignores ("members"):
+/// its unchanged items are one run, at the end.
+fn array_rows(items: &[model::ArrayItem], unordered: &str) -> Vec<String> {
     use model::ArrayItem;
     let mut rows = Vec::new();
     let mut i = 0;
     while i < items.len() {
         if let ArrayItem::Same(n) = items[i] {
-            let s = if n == 1 { "" } else { "s" };
+            let what = match (unordered, n) {
+                ("", 1) => "item".to_string(),
+                ("", _) => "items".to_string(),
+                (noun, 1) => singular(noun),
+                (noun, _) => noun.to_string(),
+            };
+            // Only the order changed, which Cargo ignores.
+            let note = if items.len() == 1 && !unordered.is_empty() {
+                ", in another order"
+            } else {
+                ""
+            };
             rows.push(format!(
-                r#"<td colspan="2" class="mf-same">{n} unchanged item{s}</td>"#
+                r#"<td colspan="2" class="mf-same">{n} unchanged {}{note}</td>"#,
+                esc(&what)
             ));
             i += 1;
             continue;
@@ -552,9 +572,18 @@ fn array_rows(items: &[model::ArrayItem]) -> Vec<String> {
             }
             i += 1;
         }
-        for k in 0..removed.len().max(added.len()) {
-            let old = removed
-                .get(k)
+        // In a list whose order Cargo ignores, a removed item and an added
+        // one have nothing to do with each other: each gets its own row.
+        let pairs: Vec<(Option<&String>, Option<&String>)> = if unordered.is_empty() {
+            (0..removed.len().max(added.len()))
+                .map(|k| (removed.get(k).copied(), added.get(k).copied()))
+                .collect()
+        } else {
+            let gone = removed.iter().map(|o| (Some(*o), None));
+            gone.chain(added.iter().map(|n| (None, Some(*n)))).collect()
+        };
+        for (old, new) in pairs {
+            let old = old
                 .map(|o| {
                     format!(
                         r#"<code><span class="mf-sg">-</span><del>{}</del></code>"#,
@@ -562,8 +591,7 @@ fn array_rows(items: &[model::ArrayItem]) -> Vec<String> {
                     )
                 })
                 .unwrap_or_default();
-            let new = added
-                .get(k)
+            let new = new
                 .map(|n| {
                     format!(
                         r#"<code><span class="mf-sg">+</span>{}</code>"#,
@@ -577,6 +605,24 @@ fn array_rows(items: &[model::ArrayItem]) -> Vec<String> {
         }
     }
     rows
+}
+
+/// "member" for "members", "category" for "categories".
+fn singular(noun: &str) -> String {
+    match noun.strip_suffix("ies") {
+        Some(stem) => format!("{stem}y"),
+        None => noun.strip_suffix('s').unwrap_or(noun).to_string(),
+    }
+}
+
+/// The row that names the columns of a table of changes: before on the
+/// left, after on the right, so that the side-by-side layout reads as
+/// such. `extra` empty header cells follow, for the columns after them.
+fn columns_row(extra: usize) -> String {
+    format!(
+        r#"<tr class="mf-cols"><th></th><th class="mf-old">Before</th><th class="mf-new">After</th>{}</tr>"#,
+        "<th></th>".repeat(extra)
+    )
 }
 
 /// "2 tests and 1 macro call": the parts counted by kind.
@@ -1985,7 +2031,7 @@ fn lock_html(d: &Data, path: &str, list: &[LockChange]) -> String {
         .filter(|g| !g.1.is_empty())
         .map(|g| format!("{} {}", g.1.len(), g.0.to_lowercase()))
         .collect();
-    let mut table = String::from(r#"<table class="manifest lock">"#);
+    let mut table = format!(r#"<table class="manifest lock">{}"#, columns_row(1));
     for (title, rows) in &groups {
         if rows.is_empty() {
             continue;
@@ -2608,6 +2654,55 @@ mod tests {
     }
 
     #[test]
+    fn a_key_listed_by_item_is_named_in_the_name_column() {
+        let tokio = ManifestChange {
+            section: "dependencies".into(),
+            name: "tokio".into(),
+            old: Some("…".into()),
+            new: Some("…".into()),
+            keys: vec![ManifestKeyChange {
+                key: "features".into(),
+                items: vec![
+                    model::ArrayItem::Added("\"time\"".into()),
+                    model::ArrayItem::Same(2),
+                ],
+                unordered: "features".into(),
+                ..Default::default()
+            }],
+        };
+        let html = manifest_html(&[tokio], (false, false));
+        assert!(html.contains(
+            r#"<td class="mf-name"><code>tokio</code><code class="mf-sub">.features</code></td><td class="mf-old mf-item"></td>"#
+        ));
+        assert!(!html.contains("mf-key"));
+    }
+
+    #[test]
+    fn unordered_arrays_count_their_unchanged_items_at_the_end() {
+        use model::ArrayItem::{Added, Removed, Same};
+        let rows = array_rows(
+            &[Removed("\"x\"".into()), Added("\"y\"".into()), Same(80)],
+            "members",
+        );
+        // `x` and `y` are unrelated: a row each, then the count.
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows[0].contains("<del>") && rows[0].ends_with(r#"<td class="mf-new mf-item"></td>"#)
+        );
+        assert!(rows[1].starts_with(r#"<td class="mf-old mf-item"></td>"#));
+        assert!(rows[2].contains(">80 unchanged members</td>"));
+        assert!(
+            array_rows(&[Added("1".into()), Same(1)], "categories")[1]
+                .contains(">1 unchanged category</td>")
+        );
+        // Only the order changed.
+        assert!(
+            array_rows(&[Same(3)], "features")[0]
+                .contains(">3 unchanged features, in another order</td>")
+        );
+    }
+
+    #[test]
     fn long_arrays_show_only_their_changed_items() {
         use model::ArrayItem::{Added, Removed, Same};
         let members = ManifestChange {
@@ -2628,11 +2723,11 @@ mod tests {
             }],
         };
         let html = manifest_html(&[members], (false, false));
-        // The section, then one row per changed item and one per run of
-        // unchanged ones; `x`
-        // beside the `y` that took its place, `z` alone.
-        assert_eq!(html.matches("<tr").count(), 6);
-        assert!(html.contains(r#"rowspan="5""#));
+        // The columns, the section, then one row per changed item and one
+        // per run of unchanged ones; `x` beside the `y` that took its
+        // place, `z` alone. The rows after the first carry on its bar.
+        assert_eq!(html.matches("<tr").count(), 7);
+        assert_eq!(html.matches(r#"<tr class="m-chg mf-cont">"#).count(), 4);
         assert!(html.contains("18 unchanged items</td>"));
         assert!(html.contains("1 unchanged item</td>"));
         let row = |old: &str, new: &str| {
@@ -2709,7 +2804,7 @@ mod tests {
         let package = html.split("[package]").nth(1).unwrap();
         let package = package.split("[dependencies]").next().unwrap();
         let keys: Vec<&str> = package
-            .split("<td class=\"mf-name\" rowspan=\"1\"><code>")
+            .split("<td class=\"mf-name\"><code>")
             .skip(1)
             .map(|s| s.split_once("</code>").unwrap().0)
             .collect();
