@@ -258,12 +258,28 @@ svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; trans
 /* Change markers: a bar on the left of what changed. */
 /* A run of neighboring parts that changed the same way shares one bar. */
 .mark { border-left: 3px solid transparent; padding-left: 7px; margin-left: -10px; display: flex; flex-direction: column; gap: 10px; }
-/* Each marker differs in line style too, not only in color:
-   changed (the most common) = solid, added = dotted, removed = dashed. */
-.m-add { border-left: 3px dotted var(--added) !important; }
-.m-del { border-left: 3px dashed var(--removed) !important; }
+/* Each marker differs in more than color: an added or removed one
+   starts with a + or − sign at the top of its bar, so that it reads
+   without a legend; a changed one (the most common) is the plain bar. */
+.m-add { border-left: 3px solid var(--added) !important; }
+.m-del { border-left: 3px solid var(--removed) !important; }
 .m-chg { border-left: 3px solid var(--changed) !important; }
-.mk { font-family: var(--mono); font-weight: 700; }
+/* In a table the sign goes on the row's first cell: a row's own
+   ::before would become a cell of its own. */
+.m-add:not(tr), .m-del:not(tr), tr.m-add > td:first-child, tr.m-del > td:first-child { position: relative; }
+.m-add:not(tr)::before, .m-del:not(tr)::before, tr.m-add > td:first-child::before, tr.m-del > td:first-child::before {
+  content: "+"; position: absolute; top: 0; left: -9px; width: 15px; height: 15px;
+  border-radius: 50%; background: var(--added); color: var(--bg);
+  font: 700 13px/15px var(--mono); text-align: center; pointer-events: none;
+}
+.m-del:not(tr)::before, tr.m-del > td:first-child::before { content: "\2212"; background: var(--removed); }
+/* Room for the sign beside the text of an added or removed part. */
+.mark.m-add, .mark.m-del { padding-left: 12px; }
+/* A row's bar starts a pixel above its first cell. */
+tr.m-add > td:first-child::before, tr.m-del > td:first-child::before { top: -1px; }
+/* Neighboring rows that changed the same way share one sign, at the top
+   of their run, as neighboring parts share one bar. */
+tr.m-add + tr.m-add > td:first-child::before, tr.m-del + tr.m-del > td:first-child::before { content: none; }
 .export s { text-decoration-color: var(--removed); }
 /* An unchanged signature, shown for reference: muted, no code background. */
 .sigbox.m-ref .sig { background: transparent; box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); }
@@ -820,6 +836,7 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .sig-note { font-size: 12px; color: var(--muted); }
 .legend-bars { display: flex; gap: 10px; margin-top: 6px !important; }
 .legend-bars .lb { padding-left: 5px; }
+.legend-bars .lb.m-add, .legend-bars .lb.m-del { padding-left: 11px; }
 
 .hidden { display: none !important; }
 
@@ -1101,6 +1118,8 @@ details.private-def .sigbox { margin-top: 4px; }
 details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px 0; }
 .manifest { border-collapse: collapse; font-size: 13px; }
 .manifest td, .manifest th { padding: 3px 8px; text-align: left; vertical-align: top; }
+/* Room for the sign at the top of an added or removed row's bar. */
+.manifest tr > td:first-child { padding-left: 12px; }
 .manifest .mf-sec { font: 600 12px var(--code-font); color: var(--muted); padding-top: 10px; }
 .manifest tr.m-add td:first-child, .manifest tr.m-del td:first-child, .manifest tr.m-chg td:first-child { border-left-width: 3px; }
 .manifest tr.m-del .mf-name code { text-decoration: line-through; text-decoration-color: var(--removed); }
