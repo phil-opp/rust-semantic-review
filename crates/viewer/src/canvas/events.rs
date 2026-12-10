@@ -150,12 +150,10 @@ pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
     {
         Some("cv-arrange") => {
             arrange_by_module(app);
-            render(app);
             fit_view();
         }
         Some("cv-arrange-calls") => {
             arrange_by_calls(app);
-            render(app);
             fit_view();
         }
         Some("cv-frames") => {
@@ -974,6 +972,15 @@ pub fn on_details_toggle(app: &mut App, el: &Element) {
         return;
     };
     let open = details.has_attribute("open");
+    // A source view rendered open fires `toggle` too, once it is in the
+    // page. The render already fit the card and draws the connectors, and
+    // doing that for each of a few hundred cards took minutes.
+    if details.has_attribute("data-rendered-open") {
+        let _ = details.remove_attribute("data-rendered-open");
+        if open {
+            return;
+        }
+    }
     let gid = dom::closest(&details, ".card")
         .and_then(|c| dom::data(&c, "gid"))
         .and_then(|g| g.parse::<u32>().ok());
