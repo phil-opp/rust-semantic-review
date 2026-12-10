@@ -961,6 +961,11 @@ b.br { font-weight: inherit; }
 .ln > .rail.add { margin-left: calc(var(--rail-at) - 7px); border-color: var(--added); }
 .ln > .rail.first { top: 4px; border-top-width: 2px; border-top-left-radius: 3px; }
 .ln > .rail.last { bottom: 4px; border-bottom-width: 2px; border-bottom-left-radius: 3px; }
+/* In code that is only added, with no removed line in the block, the rail
+   adds less than the indentation already shows: it is lighter, and lighter
+   still inside another such block. */
+.ln > .rail.add.only { border-color: color-mix(in srgb, var(--added) 45%, transparent); }
+.ln > .rail.add.only.inner { border-color: color-mix(in srgb, var(--added) 25%, transparent); }
 
 /* Word changes in docs: inserted words underlined, removed ones struck out. */
 ins.wd { text-decoration: underline 2px var(--added); text-underline-offset: 3px; background: var(--added-bg); }
@@ -988,7 +993,7 @@ details.private-def .sigbox { margin-top: 4px; }
    whole is marked: a badge, and a tinted, bordered background around it
    (solid for added, dashed for removed). */
 .st.badge { padding: 0 8px; }
-.st-added.badge { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--added) 30%, transparent); }
+.st-added.badge { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--added) 25%, transparent); }
 .st-removed.badge { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--removed) 30%, transparent); }
 .card.cs-added { background: color-mix(in srgb, var(--added-bg) 55%, var(--bg)); border: 1px solid color-mix(in srgb, var(--added) 70%, transparent); border-top: 4px solid var(--added); }
 .card.cs-removed { background: color-mix(in srgb, var(--removed-bg) 55%, var(--bg)); border: 1px dashed var(--removed); border-top: 4px dashed var(--removed); }

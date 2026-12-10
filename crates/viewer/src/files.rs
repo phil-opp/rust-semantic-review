@@ -313,7 +313,7 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
 /// and puts rails beside the blocks that changed whole (see
 /// [`crate::code::brackets`]), each hunk on its own.
 fn link_brackets(lines: &[SourceLine], codes: &mut [String]) {
-    use crate::code::brackets::{Line, Pairs, line_ids, pair, rails_html, wrap};
+    use crate::code::brackets::{Line, Pairs, Side, line_ids, pair, rails_html, wrap};
     let mut start = 0;
     for (h, hunk) in lines.split(|l| l.0 == '@').enumerate() {
         let range = start..start + hunk.len();
@@ -342,7 +342,14 @@ fn link_brackets(lines: &[SourceLine], codes: &mut [String]) {
             rails.extend(p.rails.iter().map(|&r| {
                 let mut r = r;
                 (r.first, r.last) = (idx[r.first], idx[r.last]);
-                (r, removed)
+                let side = if removed {
+                    Side::Removed
+                } else if hunk[r.first..=r.last].iter().any(|l| l.0 == '-') {
+                    Side::Added
+                } else {
+                    Side::AddedOnly
+                };
+                (r, side)
             }));
         }
         let rails = rails_html(hunk.len(), &rails);
@@ -2797,14 +2804,15 @@ mod tests {
             rail("del last", 4) + r#"    <b class="br" data-br="o1-0">}</b>"#
         );
         assert_eq!(codes[5], "    g();");
-        // The next hunk has ids of its own.
+        // The next hunk has ids of its own. Its block is only added, with
+        // no removed line in it, so its rail is the lighter kind.
         assert_eq!(
             codes[8],
-            rail("add first", 0) + r#"fn h() <b class="br" data-br="n2-0">{</b>"#
+            rail("add only first", 0) + r#"fn h() <b class="br" data-br="n2-0">{</b>"#
         );
         assert_eq!(
             codes[9],
-            rail("add last", 0) + r#"<b class="br" data-br="n2-0">}</b>"#
+            rail("add only last", 0) + r#"<b class="br" data-br="n2-0">}</b>"#
         );
     }
 

@@ -170,17 +170,36 @@ const BLOCK_KEYWORDS: &[&str] = &[
     "mod", "unsafe",
 ];
 
+/// Which side a rail's block is on, for [`rails_html`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Side {
+    Removed,
+    Added,
+    /// Added, with no removed line among its lines: code that is only new,
+    /// where the rail adds less than the indentation already shows, so it
+    /// is drawn lighter, and lighter still inside another such block.
+    AddedOnly,
+}
+
 /// The rails of the lines of a diff as shown: for each line, the HTML that
 /// goes before its code. `rails` are the rails of the two sides, with each
-/// first and last line as an index into the lines shown, and whether the
-/// block was removed.
-pub fn rails_html(len: usize, rails: &[(Rail, bool)]) -> Vec<String> {
+/// first and last line as an index into the lines shown, and their side.
+pub fn rails_html(len: usize, rails: &[(Rail, Side)]) -> Vec<String> {
     let mut out = vec![String::new(); len];
-    for &(r, removed) in rails {
+    for &(r, side) in rails {
+        let inner = side == Side::AddedOnly
+            && rails.iter().any(|&(o, s)| {
+                s == Side::AddedOnly && o != r && o.first <= r.first && r.last <= o.last
+            });
         for (k, line) in out.iter_mut().enumerate().take(r.last + 1).skip(r.first) {
             line.push_str(&format!(
-                r#"<span class="rail {}{}{}" style="--rail-at: {}ch"></span>"#,
-                if removed { "del" } else { "add" },
+                r#"<span class="rail {}{}{}{}" style="--rail-at: {}ch"></span>"#,
+                match side {
+                    Side::Removed => "del",
+                    Side::Added => "add",
+                    Side::AddedOnly => "add only",
+                },
+                if inner { " inner" } else { "" },
                 if k == r.first { " first" } else { "" },
                 if k == r.last { " last" } else { "" },
                 r.indent
@@ -388,7 +407,7 @@ mod tests {
                     last: 2,
                     indent: 4,
                 },
-                true,
+                Side::Removed,
             )],
         );
         assert_eq!(
@@ -398,6 +417,32 @@ mod tests {
         assert_eq!(
             html[2],
             r#"<span class="rail del last" style="--rail-at: 4ch"></span>"#
+        );
+    }
+
+    #[test]
+    fn rails_inside_only_added_blocks_are_inner() {
+        let rail = |first, last| Rail {
+            first,
+            last,
+            indent: 0,
+        };
+        let html = rails_html(
+            4,
+            &[
+                (rail(0, 3), Side::AddedOnly),
+                (rail(1, 2), Side::AddedOnly),
+                (rail(1, 2), Side::Added),
+            ],
+        );
+        assert_eq!(
+            html[1],
+            [
+                r#"<span class="rail add only" style="--rail-at: 0ch"></span>"#,
+                r#"<span class="rail add only inner first" style="--rail-at: 0ch"></span>"#,
+                r#"<span class="rail add first" style="--rail-at: 0ch"></span>"#,
+            ]
+            .concat()
         );
     }
 
