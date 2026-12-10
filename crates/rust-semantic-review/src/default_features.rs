@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Whether `section` of a manifest lists dependencies.
-fn is_dependencies(section: &str) -> bool {
+pub fn is_dependencies(section: &str) -> bool {
     section == "workspace.dependencies"
         || ["dependencies", "dev-dependencies", "build-dependencies"]
             .iter()

@@ -1178,6 +1178,13 @@ fn array_items(a: &toml::Value, b: &toml::Value, unordered: bool) -> Option<Vec<
     Some(out)
 }
 
+/// `{ version = "…" }`, the long form of a dependency's version.
+fn version_table(version: String) -> toml::Value {
+    let mut t = toml::Table::new();
+    t.insert("version".into(), toml::Value::String(version));
+    toml::Value::Table(t)
+}
+
 /// What changed in a `Cargo.toml`: each entry of each section (see
 /// [`entries`]) that was added, removed or changed.
 pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
@@ -1192,7 +1199,27 @@ pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
             if old == new {
                 return None;
             }
-            let keys = match (a.get(k), b.get(k)) {
+            // A dependency written `serde = "1"` is short for `serde = {
+            // version = "1" }`: next to a table, it is compared as one, so
+            // that turning it into a table shows the keys that came.
+            let (x, y) = (a.get(k).cloned(), b.get(k).cloned());
+            let (x, y) = match (x, y) {
+                (Some(toml::Value::String(v)), Some(t @ toml::Value::Table(_)))
+                    if crate::default_features::is_dependencies(&k.0) =>
+                {
+                    (Some(version_table(v)), Some(t))
+                }
+                (Some(t @ toml::Value::Table(_)), Some(toml::Value::String(v)))
+                    if crate::default_features::is_dependencies(&k.0) =>
+                {
+                    (Some(t), Some(version_table(v)))
+                }
+                other => other,
+            };
+            if x.as_ref().map(show) == y.as_ref().map(show) {
+                return None;
+            }
+            let keys = match (x.as_ref(), y.as_ref()) {
                 (Some(toml::Value::Table(x)), Some(toml::Value::Table(y))) => {
                     key_changes(x, y, (&k.0, &k.1), "")
                 }
@@ -1419,9 +1446,15 @@ mod tests {
                 key("version", Some("\"=1.1.0\""), Some("\"=1.2.0\"")),
             ]
         );
-        // A string that became a table: no keys to compare.
-        assert_eq!(c[1].name, "log");
-        assert!(c[1].keys.is_empty());
+        // A version that is only written in its long form is no change.
+        assert_eq!(c.len(), 1);
+        // A version that became a table with more keys: the keys that came.
+        let c = manifest_changes(
+            "[dependencies]\ntoml = \"1.2\"\n",
+            "[dependencies]\ntoml = { version = \"1.2\", default-features = false }\n",
+        );
+        assert_eq!(c[0].old.as_deref(), Some("\"1.2\""));
+        assert_eq!(c[0].keys, [key("default-features", None, Some("false"))]);
     }
 
     #[test]
