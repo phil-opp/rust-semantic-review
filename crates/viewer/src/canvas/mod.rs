@@ -5,6 +5,7 @@ use crate::code::esc;
 use crate::data::Data;
 use crate::{App, dom, toast};
 use model::Item;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use web_sys::Element;
 
@@ -617,12 +618,48 @@ pub fn render(app: &mut App) {
     if app.s.view == crate::View::Canvas {
         crate::pages::render_sidebar(app);
     }
+    draw_soon(false);
     dom::raf(|| {
+        crate::with_app(|app| mark_on_canvas(app));
+    });
+}
+
+thread_local! {
+    /// A draw of the connectors waiting for the next frame, and whether
+    /// the view is fit to the cards first: see [`draw_soon`].
+    static DRAW_SOON: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Draws the connectors in the next frame, when the cards are laid out,
+/// after fitting the view to the cards if `fit`. Asked for more than once
+/// until then, it draws once: opening a call graph renders the cards and
+/// fits the view, and each draw takes about a second for a few hundred
+/// cards.
+pub(super) fn draw_soon(fit: bool) {
+    let fit = fit || DRAW_SOON.get() == Some(true);
+    if DRAW_SOON.replace(Some(fit)).is_some() {
+        return;
+    }
+    dom::raf(|| {
+        let fit = DRAW_SOON.take() == Some(true);
         crate::with_app(|app| {
+            if fit {
+                layout::fit_now(app);
+            }
             draw_edges(app);
-            mark_on_canvas(app);
         });
     });
+}
+
+/// Moves the rendered cards to where their groups are now, as rendering
+/// them again would.
+pub(super) fn move_cards(c: &Canvas) {
+    for g in &c.groups {
+        if let Some(el) = card_el(g.gid) {
+            dom::set_style(&el, "left", &format!("{}px", g.x));
+            dom::set_style(&el, "top", &format!("{}px", g.y));
+        }
+    }
 }
 
 pub fn apply_pan(c: &Canvas) {
