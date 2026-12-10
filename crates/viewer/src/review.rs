@@ -2065,6 +2065,12 @@ fn refresh(id: &str) {
 /// An item's name in a list of changes (the overview's internal changes),
 /// with a ✓ in review mode once the item is reviewed.
 pub fn item_tag(id: &str, name: &str) -> String {
+    // With places to break a long name at (`::`, `_`, a capital).
+    item_tag_html(id, &crate::code::esc_name(name))
+}
+
+/// [`item_tag`] of a name already in HTML.
+pub fn item_tag_html(id: &str, name_html: &str) -> String {
     format!(
         r#"<span class="rv-it{}" data-rv-it="{}">{}</span>"#,
         if mark(id) == Some(Mark::Done) {
@@ -2073,8 +2079,7 @@ pub fn item_tag(id: &str, name: &str) -> String {
             ""
         },
         esc(id),
-        // With places to break a long name at (`::`, `_`, a capital).
-        crate::code::esc_name(name)
+        name_html
     )
 }
 
