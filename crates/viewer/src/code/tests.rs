@@ -683,7 +683,7 @@ fn body_changes_start_open() {
     // Open right away, not behind a summary to open.
     assert!(
         html.starts_with(
-            r#"<div class="mark m-chg"><details class="src src-chg" data-src="" open>"#
+            r#"<div class="mark m-chg"><details class="src src-chg" data-src="" data-rendered-open open>"#
         ),
         "{html}"
     );
@@ -748,13 +748,19 @@ fn body_changes_start_open() {
     }
     it.source = lines;
     let html = d.source_html(&it, None, true);
-    assert!(html.contains(r#"data-src="" open>"#), "{html}");
+    assert!(
+        html.contains(r#"data-src="" data-rendered-open open>"#),
+        "{html}"
+    );
     assert!(html.contains("data-unfold="), "{html}");
     // Unless the reader closed it.
     let html = d.source_html(&it, Some(false), true);
     assert!(html.contains(r#"data-src="" >"#), "{html}");
     let html = d.source_html(&it, Some(true), true);
-    assert!(html.contains(r#"data-src="" open>"#), "{html}");
+    assert!(
+        html.contains(r#"data-src="" data-rendered-open open>"#),
+        "{html}"
+    );
 }
 
 #[test]

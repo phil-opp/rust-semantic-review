@@ -2367,10 +2367,11 @@ impl Data {
             r#"<details class="src {}" {} {}><summary>{summary}</summary>{code}{imports_html}</details>"#,
             // The marker is drawn around it; this only colors the summary.
             class.replace("m-", "src-"),
-            if card {
-                format!(r#"data-src="{}""#, esc(&it.info.id))
-            } else {
-                String::new()
+            match (card, open) {
+                // See `canvas::on_details_toggle`.
+                (true, true) => format!(r#"data-src="{}" data-rendered-open"#, esc(&it.info.id)),
+                (true, false) => format!(r#"data-src="{}""#, esc(&it.info.id)),
+                (false, _) => String::new(),
             },
             if open { "open" } else { "" },
         );
