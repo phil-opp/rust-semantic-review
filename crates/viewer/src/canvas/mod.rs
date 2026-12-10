@@ -357,8 +357,11 @@ fn status_class(d: &Data, id: &str) -> &'static str {
     }
 }
 
+/// A card's element, by its id: the canvas looks cards up for every edge
+/// and on every layout pass, and an attribute selector scans the whole
+/// page each time, which froze the canvas for minutes on a large PR.
 fn card_el(gid: u32) -> Option<Element> {
-    dom::query(&format!(r#".card[data-gid="{gid}"]"#))
+    dom::by_id(&format!("card-{gid}"))
 }
 
 fn height_of(d: &Data, g: &Group) -> f64 {
