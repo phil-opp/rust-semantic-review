@@ -165,6 +165,7 @@ mod tests {
                 old: Some("\"0.4.1\"".into()),
                 new: Some("\"0.5.0\"".into()),
                 keys: Vec::new(),
+                defaults: None,
             }],
             ..Default::default()
         }
