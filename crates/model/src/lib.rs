@@ -1280,7 +1280,10 @@ pub struct ManifestChange {
     pub new: Option<String>,
     /// For an entry that is a table on both sides, such as
     /// `{ path = "core", version = "1.0" }`: the keys whose values
-    /// changed, in key order. Empty otherwise.
+    /// changed, in key order, with the keys of nested tables dotted
+    /// (`docs.rs.features`). For a long array on both sides, such as
+    /// `[workspace] members`: one key, empty, with the array's
+    /// [`ManifestKeyChange::items`]. Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<ManifestKeyChange>,
 }
@@ -1294,6 +1297,22 @@ pub struct ManifestKeyChange {
     pub old: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new: Option<String>,
+    /// For a long array on both sides: its items in order, the unchanged
+    /// ones only counted, so that an item added to a long list stands
+    /// out. Empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ArrayItem>,
+}
+
+/// A run of an array's items in [`ManifestKeyChange::items`].
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ArrayItem {
+    /// This many items in both versions.
+    Same(u32),
+    /// An item as written, only before.
+    Removed(String),
+    /// An item as written, only after.
+    Added(String),
 }
 
 /// A package of a lock file whose locked versions, source or checksum

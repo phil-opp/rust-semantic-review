@@ -1065,6 +1065,66 @@ fn add_section(
     }
 }
 
+/// The keys whose values differ between two tables, in key order, as
+/// `prefix` + key. The keys of a table on both sides are listed, dotted
+/// (`docs.rs.features`), instead of the whole table on one line.
+fn key_changes(x: &toml::Table, y: &toml::Table, prefix: &str) -> Vec<ManifestKeyChange> {
+    let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+    let mut out = Vec::new();
+    for key in keys {
+        let path = format!("{prefix}{}", toml_key(key));
+        match (x.get(key), y.get(key)) {
+            (Some(toml::Value::Table(a)), Some(toml::Value::Table(b))) => {
+                out.extend(key_changes(a, b, &format!("{path}.")));
+            }
+            (a, b) => {
+                let (old, new) = (a.map(show), b.map(show));
+                if old != new {
+                    let items = a.zip(b).and_then(|(a, b)| array_items(a, b));
+                    out.push(ManifestKeyChange {
+                        key: path,
+                        old,
+                        new,
+                        items: items.unwrap_or_default(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Arrays as long as this on one line, or longer, are compared item by
+/// item: below it, the whole value before and after reads as well.
+const LONG_ARRAY: usize = 60;
+
+/// How a long array changed, item by item (see [`model::ArrayItem`]);
+/// `None` unless both values are arrays and one of them is long.
+fn array_items(a: &toml::Value, b: &toml::Value) -> Option<Vec<model::ArrayItem>> {
+    let (toml::Value::Array(a), toml::Value::Array(b)) = (a, b) else {
+        return None;
+    };
+    let a: Vec<String> = a.iter().map(show).collect();
+    let b: Vec<String> = b.iter().map(show).collect();
+    // The one-line length: items and their ", ", in brackets.
+    let len = |v: &[String]| v.iter().map(|s| s.len() + 2).sum::<usize>();
+    if len(&a).max(len(&b)) < LONG_ARRAY {
+        return None;
+    }
+    let mut out = Vec::new();
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &a, &b) {
+        let (old, new) = (op.old_range(), op.new_range());
+        match op.tag() {
+            similar::DiffTag::Equal => out.push(model::ArrayItem::Same(old.len() as u32)),
+            _ => {
+                out.extend(a[old].iter().cloned().map(model::ArrayItem::Removed));
+                out.extend(b[new].iter().cloned().map(model::ArrayItem::Added));
+            }
+        }
+    }
+    Some(out)
+}
+
 /// What changed in a `Cargo.toml`: each entry of each section (see
 /// [`entries`]) that was added, removed or changed.
 pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
@@ -1080,17 +1140,17 @@ pub fn manifest_changes(old: &str, new: &str) -> Vec<ManifestChange> {
                 return None;
             }
             let keys = match (a.get(k), b.get(k)) {
-                (Some(toml::Value::Table(x)), Some(toml::Value::Table(y))) => {
-                    let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
-                    keys.into_iter()
-                        .map(|key| ManifestKeyChange {
-                            key: key.clone(),
-                            old: x.get(key).map(show),
-                            new: y.get(key).map(show),
-                        })
-                        .filter(|c| c.old != c.new)
-                        .collect()
-                }
+                (Some(toml::Value::Table(x)), Some(toml::Value::Table(y))) => key_changes(x, y, ""),
+                (Some(x), Some(y)) => array_items(x, y)
+                    .map(|items| {
+                        vec![ManifestKeyChange {
+                            key: String::new(),
+                            old: old.clone(),
+                            new: new.clone(),
+                            items,
+                        }]
+                    })
+                    .unwrap_or_default(),
                 _ => Vec::new(),
             };
             Some(ManifestChange {
@@ -1290,6 +1350,7 @@ mod tests {
             key: key.into(),
             old: old.map(str::to_string),
             new: new.map(str::to_string),
+            ..Default::default()
         };
         assert_eq!(
             c[0].keys,
@@ -1301,6 +1362,47 @@ mod tests {
         // A string that became a table: no keys to compare.
         assert_eq!(c[1].name, "log");
         assert!(c[1].keys.is_empty());
+    }
+
+    #[test]
+    fn manifest_long_arrays_by_item() {
+        let list = |names: &[&str]| {
+            let quoted: Vec<String> = names.iter().map(|n| format!("\"crates/{n}\"")).collect();
+            format!("[{}]", quoted.join(", "))
+        };
+        let old_members = ["a", "b", "c", "d", "e", "f", "g"];
+        let new_members = ["a", "b", "b2", "c", "d", "f", "g", "h"];
+        let old = format!(
+            "[workspace]\nmembers = {}\n[package.metadata.docs.rs]\nfeatures = [\"x\"]\n",
+            list(&old_members)
+        );
+        let new = format!(
+            "[workspace]\nmembers = {}\n[package.metadata.docs.rs]\nfeatures = [\"x\", \"y\"]\n",
+            list(&new_members)
+        );
+        let c = manifest_changes(&old, &new);
+        use model::ArrayItem::{Added, Removed, Same};
+        let m = c.iter().find(|c| c.name == "members").unwrap();
+        assert_eq!(m.keys.len(), 1);
+        assert_eq!(m.keys[0].key, "");
+        assert_eq!(
+            m.keys[0].items,
+            [
+                Same(2),
+                Added("\"crates/b2\"".into()),
+                Same(2),
+                Removed("\"crates/e\"".into()),
+                Same(2),
+                Added("\"crates/h\"".into()),
+            ]
+        );
+        // A nested table lists its changed keys, dotted; a short array
+        // stays whole.
+        let meta = c.iter().find(|c| c.name == "metadata").unwrap();
+        assert_eq!(meta.keys.len(), 1);
+        assert_eq!(meta.keys[0].key, "docs.rs.features");
+        assert_eq!(meta.keys[0].new.as_deref(), Some("[\"x\", \"y\"]"));
+        assert!(meta.keys[0].items.is_empty());
     }
 
     #[test]

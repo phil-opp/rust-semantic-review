@@ -40,6 +40,7 @@ mod since;
 mod space;
 mod stage;
 mod threads;
+mod toml;
 mod unsafety;
 mod yaml;
 mod yaml_summary;

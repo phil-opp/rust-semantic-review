@@ -11,6 +11,7 @@ use crate::code::{
 use crate::css;
 use crate::data::Data;
 use crate::js;
+use crate::toml;
 use crate::yaml;
 use crate::yaml_summary;
 use model::{
@@ -79,10 +80,11 @@ fn gap_html(
         .find(|g| g.line as usize == next && g.lines.len() == len);
     if let Some(g) = gap.filter(|_| len > 0) {
         let old_first = old_at.saturating_sub(len);
-        let (mut yaml_st, mut js_st, mut css_st) = (
+        let (mut yaml_st, mut js_st, mut css_st, mut toml_st) = (
             yaml::State::default(),
             js::State::default(),
             css::State::default(),
+            toml::State::default(),
         );
         let rows: String = g
             .lines
@@ -94,6 +96,7 @@ fn gap_html(
                     "yaml" => yaml::line_html(&mut yaml_st, text),
                     "javascript" => js::line_html(&mut js_st, text),
                     "css" => css::line_html(&mut css_st, text),
+                    "toml" => toml::line_html(&mut toml_st, text),
                     _ => esc(text),
                 };
                 format!(
@@ -144,6 +147,8 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
     let (mut old_js, mut new_js) = (js::State::default(), js::State::default());
     // So do CSS comments.
     let (mut old_css, mut new_css) = (css::State::default(), css::State::default());
+    // And TOML multi-line strings.
+    let (mut old_toml, mut new_toml) = (toml::State::default(), toml::State::default());
     let mut body = String::new();
     let mut codes: Vec<String> = Vec::with_capacity(lines.len());
     for l in lines {
@@ -151,6 +156,7 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
             (old_yaml, new_yaml) = (yaml::State::default(), yaml::State::default());
             (old_js, new_js) = (js::State::default(), js::State::default());
             (old_css, new_css) = (css::State::default(), css::State::default());
+            (old_toml, new_toml) = (toml::State::default(), toml::State::default());
         }
         codes.push(match lang {
             "rust" | "python" => code_html(d, &l.1, Links::None),
@@ -176,6 +182,14 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
                 _ => {
                     css::line_html(&mut old_css, &l.1);
                     css::line_html(&mut new_css, &l.1)
+                }
+            },
+            "toml" => match l.0 {
+                '-' => toml::line_html(&mut old_toml, &l.1),
+                '+' => toml::line_html(&mut new_toml, &l.1),
+                _ => {
+                    toml::line_html(&mut old_toml, &l.1);
+                    toml::line_html(&mut new_toml, &l.1)
                 }
             },
             _ => esc(&l.1),
@@ -347,6 +361,7 @@ fn manifest_lines(e: &ManifestChange) -> Vec<ManifestKeyChange> {
             key: String::new(),
             old: e.old.clone(),
             new: e.new.clone(),
+            ..Default::default()
         }]
     } else {
         e.keys.clone()
@@ -454,38 +469,107 @@ fn manifest_html(entries: &[ManifestChange], release: (bool, bool)) -> String {
 }
 
 /// The rows of one entry: one per changed key (or one for the whole
-/// value), with the name spanning them.
+/// value), with the name spanning them. A long array that changed is
+/// listed item by item instead (see [`array_rows`]).
 fn manifest_rows(class: &str, what: &str, name: &str, lines: &[ManifestKeyChange]) -> String {
-    lines
-        .iter()
+    let mut rows: Vec<String> = Vec::new();
+    for l in lines {
+        let key = if l.key.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<span class="mf-key">{} = </span>"#, esc(&l.key))
+        };
+        if !l.items.is_empty() {
+            if !l.key.is_empty() {
+                rows.push(format!(
+                    r#"<td colspan="2" class="mf-arr"><code><span class="mf-key">{}</span></code></td>"#,
+                    esc(&l.key)
+                ));
+            }
+            rows.extend(array_rows(&l.items));
+            continue;
+        }
+        let old = l
+            .old
+            .as_deref()
+            .map(|o| format!("<code>{key}<del>{}</del></code>", toml::value_html(o)))
+            .unwrap_or_default();
+        let new = l
+            .new
+            .as_deref()
+            .map(|n| format!("<code>{key}{}</code>", toml::value_html(n)))
+            .unwrap_or_default();
+        rows.push(format!(
+            r#"<td class="mf-old">{old}</td><td class="mf-new">{new}</td>"#
+        ));
+    }
+    let n = rows.len();
+    rows.into_iter()
         .enumerate()
-        .map(|(i, l)| {
-            let key = if l.key.is_empty() {
-                String::new()
-            } else {
-                format!(r#"<span class="mf-key">{} = </span>"#, esc(&l.key))
-            };
-            let old = l
-                .old
-                .as_deref()
-                .map(|o| format!("<code>{key}<del>{}</del></code>", esc(o)))
-                .unwrap_or_default();
-            let new = l
-                .new
-                .as_deref()
-                .map(|n| format!("<code>{key}{}</code>", esc(n)))
-                .unwrap_or_default();
-            let cells = format!(r#"<td class="mf-old">{old}</td><td class="mf-new">{new}</td>"#);
+        .map(|(i, cells)| {
             if i == 0 {
                 format!(
-                    r#"<tr class="{class}" title="{what}"><td class="mf-name" rowspan="{}">{name}</td>{cells}</tr>"#,
-                    lines.len()
+                    r#"<tr class="{class}" title="{what}"><td class="mf-name" rowspan="{n}">{name}</td>{cells}</tr>"#
                 )
             } else {
                 format!(r#"<tr class="mf-cont">{cells}</tr>"#)
             }
         })
         .collect()
+}
+
+/// The cells of a long array's rows: one row per removed or added item,
+/// a removed one beside the item added in its place, and the unchanged
+/// items between them counted on one muted row each, so that a few
+/// items added to a list of many stand out as in a line diff.
+fn array_rows(items: &[model::ArrayItem]) -> Vec<String> {
+    use model::ArrayItem;
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        if let ArrayItem::Same(n) = items[i] {
+            let s = if n == 1 { "" } else { "s" };
+            rows.push(format!(
+                r#"<td colspan="2" class="mf-same">{n} unchanged item{s}</td>"#
+            ));
+            i += 1;
+            continue;
+        }
+        let mut removed = Vec::new();
+        let mut added = Vec::new();
+        while let Some(item) = items.get(i) {
+            match item {
+                ArrayItem::Removed(o) => removed.push(o),
+                ArrayItem::Added(n) => added.push(n),
+                ArrayItem::Same(_) => break,
+            }
+            i += 1;
+        }
+        for k in 0..removed.len().max(added.len()) {
+            let old = removed
+                .get(k)
+                .map(|o| {
+                    format!(
+                        r#"<code><span class="mf-sg">-</span><del>{}</del></code>"#,
+                        toml::value_html(o)
+                    )
+                })
+                .unwrap_or_default();
+            let new = added
+                .get(k)
+                .map(|n| {
+                    format!(
+                        r#"<code><span class="mf-sg">+</span>{}</code>"#,
+                        toml::value_html(n)
+                    )
+                })
+                .unwrap_or_default();
+            rows.push(format!(
+                r#"<td class="mf-old mf-item">{old}</td><td class="mf-new mf-item">{new}</td>"#
+            ));
+        }
+    }
+    rows
 }
 
 /// "2 tests and 1 macro call": the parts counted by kind.
@@ -1744,7 +1828,7 @@ fn lock_html(d: &Data, path: &str, list: &[LockChange]) -> String {
     let cargo = path.rsplit('/').next() == Some("Cargo.lock");
     let code = |v: &[String]| {
         v.iter()
-            .map(|x| format!("<code>{}</code>", esc(x)))
+            .map(|x| format!(r#"<code><span class="num">{}</span></code>"#, esc(x)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -2505,14 +2589,63 @@ mod tests {
                 key: "version".into(),
                 old: Some("\"=1.1.0\"".into()),
                 new: Some("\"=1.2.0\"".into()),
+                ..Default::default()
             }],
         };
         let html = manifest_html(&[bump("a"), bump("b"), bump("c")], (false, false));
         // Each entry keeps its own row and name.
         assert_eq!(html.matches("<tr class=\"m-chg\"").count(), 3);
         assert!(html.contains("<code>b</code>"));
-        assert!(html.contains("version = </span>&quot;=1.2.0&quot;"));
+        assert!(html.contains(r#"version = </span><span class="str">&quot;=1.2.0&quot;</span>"#));
         assert!(!html.contains("path ="));
+    }
+
+    #[test]
+    fn long_arrays_show_only_their_changed_items() {
+        use model::ArrayItem::{Added, Removed, Same};
+        let members = ManifestChange {
+            section: "workspace".into(),
+            name: "members".into(),
+            old: Some("[…]".into()),
+            new: Some("[…]".into()),
+            keys: vec![ManifestKeyChange {
+                items: vec![
+                    Same(18),
+                    Added("\"c\"".into()),
+                    Same(1),
+                    Removed("\"x\"".into()),
+                    Added("\"y\"".into()),
+                    Added("\"z\"".into()),
+                ],
+                ..Default::default()
+            }],
+        };
+        let html = manifest_html(&[members], (false, false));
+        // The section, then one row per changed item and one per run of
+        // unchanged ones; `x`
+        // beside the `y` that took its place, `z` alone.
+        assert_eq!(html.matches("<tr").count(), 6);
+        assert!(html.contains(r#"rowspan="5""#));
+        assert!(html.contains("18 unchanged items</td>"));
+        assert!(html.contains("1 unchanged item</td>"));
+        let row = |old: &str, new: &str| {
+            let cell = |sign: &str, v: &str, del: bool| {
+                if v.is_empty() {
+                    return String::new();
+                }
+                let v = format!(r#"<span class="str">&quot;{v}&quot;</span>"#);
+                let v = if del { format!("<del>{v}</del>") } else { v };
+                format!(r#"<code><span class="mf-sg">{sign}</span>{v}</code>"#)
+            };
+            format!(
+                r#"<td class="mf-old mf-item">{}</td><td class="mf-new mf-item">{}</td>"#,
+                cell("-", old, true),
+                cell("+", new, false)
+            )
+        };
+        assert!(html.contains(&row("", "c")));
+        assert!(html.contains(&row("x", "y")));
+        assert!(html.contains(&row("", "z")));
     }
 
     #[test]
