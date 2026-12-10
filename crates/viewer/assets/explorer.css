@@ -273,12 +273,13 @@ svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; trans
   font: 700 13px/15px var(--mono); text-align: center; pointer-events: none;
 }
 .m-del:not(tr)::before, tr.m-del > td:first-child::before { content: "\2212"; background: var(--removed); }
+/* Room for the sign beside the text of an added or removed part. */
+.mark.m-add, .mark.m-del { padding-left: 12px; }
 /* A row's bar starts a pixel above its first cell. */
 tr.m-add > td:first-child::before, tr.m-del > td:first-child::before { top: -1px; }
 /* Neighboring rows that changed the same way share one sign, at the top
    of their run, as neighboring parts share one bar. */
 tr.m-add + tr.m-add > td:first-child::before, tr.m-del + tr.m-del > td:first-child::before { content: none; }
-.mk { font-family: var(--mono); font-weight: 700; }
 .export s { text-decoration-color: var(--removed); }
 /* An unchanged signature, shown for reference: muted, no code background. */
 .sigbox.m-ref .sig { background: transparent; box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); }
