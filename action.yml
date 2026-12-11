@@ -56,6 +56,15 @@ inputs:
   syntax-only:
     description: Skip rust-analyzer (faster, but method calls stay unresolved).
     default: "false"
+  review-relay:
+    description: >-
+      The address of a review relay (see `review-relay/README.md`), e.g.
+      `https://review-relay.example.workers.dev`. The page then
+      offers a "Post review" button that posts the review with the
+      reviewer's own GitHub account, after they confirm it on the relay's
+      page. Its GitHub App must be installed on the repository. Empty: the
+      page offers the GitHub CLI command and the Markdown only.
+    default: ""
   advisories:
     description: >-
       Check the packages whose locked versions a PR changes in `Cargo.lock`
@@ -293,6 +302,7 @@ runs:
         REPO: ${{ inputs.repository }}
         COMMENT: ${{ inputs.comment }}
         SYNTAX_ONLY: ${{ inputs.syntax-only }}
+        REVIEW_RELAY: ${{ inputs.review-relay }}
         SEMVER_CHECKS: ${{ inputs.semver-checks }}
         ADVISORIES: ${{ inputs.advisories }}
         TRUST: ${{ steps.check.outputs.trust }}
@@ -354,6 +364,7 @@ runs:
         page="$dir/rust-semantic-review-${PR}${short:+-$short}.html"
         args=()
         if [ "$SYNTAX_ONLY" = "true" ]; then args+=(--syntax-only); fi
+        if [ -n "$REVIEW_RELAY" ]; then args+=(--review-relay "$REVIEW_RELAY"); fi
         # Runs the PR's code too (see "Check the inputs").
         if [ "$SEMVER_CHECKS" = "true" ]; then args+=(--semver-checks); fi
         if [ -n "$prev" ] && [ "$prev" != "$HEAD_SHA" ]; then

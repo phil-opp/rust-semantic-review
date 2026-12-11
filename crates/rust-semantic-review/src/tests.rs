@@ -25,6 +25,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             version_changes: Vec::new(),
             targets: Default::default(),
             run_url: None,
+            review_relay: None,
             stage: None,
             advisory_db: None,
         },
@@ -3285,4 +3286,30 @@ fn crate_targets_name_the_package_and_target() {
             "examples/pipe/filter/Cargo.toml"
         )
     );
+}
+
+#[test]
+fn review_relay_addresses() {
+    use crate::parse_relay as p;
+    assert_eq!(
+        p("https://relay.example.workers.dev/").as_deref(),
+        Ok("https://relay.example.workers.dev")
+    );
+    assert_eq!(
+        p("http://localhost:8787").as_deref(),
+        Ok("http://localhost:8787")
+    );
+    for bad in [
+        "http://example.com",
+        "http://localhost.example.com",
+        "relay.example.workers.dev",
+        "https://",
+        "https://a.dev/review",
+        "https://a.dev?x",
+        "https://user@a.dev",
+        "javascript:alert(1)",
+        "https://a.dev\"><script>",
+    ] {
+        assert!(p(bad).is_err(), "{bad}");
+    }
 }

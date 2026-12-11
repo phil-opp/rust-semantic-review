@@ -21,6 +21,7 @@ fn empty() -> Data {
             version_changes: Vec::new(),
             targets: Default::default(),
             run_url: None,
+            review_relay: None,
             stage: None,
             advisory_db: None,
         },

@@ -1560,6 +1560,25 @@ fn finish_output(app: &App, what: &str) {
         .pr
         .as_ref()
         .map_or("", |p| p.head_commit.as_str());
+    // "Post review": the review goes into the form, which the browser
+    // then sends to the review relay in a new tab (the click isn't
+    // prevented, so the tab opens as part of the tap).
+    if what == "relay" {
+        let marks = carry::for_review(post::marks_room(&comments, &own, event, true));
+        let draft =
+            post::relay_draft(&app.d, &comments, &own, event, &marks.text).unwrap_or_default();
+        if let Some(input) = dom::by_id("rv-relay-review")
+            .and_then(|i| i.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
+            input.set_value(&draft);
+        }
+        if !comments.is_empty()
+            && let Some(row) = dom::by_id("rv-posted")
+        {
+            dom::toggle_class(&row, "hidden", false);
+        }
+        return;
+    }
     let (text, label) = match what {
         "stage" => (stage::command(&app.d), "The command"),
         "md" => (
