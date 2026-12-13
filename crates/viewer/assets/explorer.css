@@ -359,7 +359,9 @@ a.ref:hover { text-decoration: underline; }
 .docs { font-size: 14.5px; }
 .docs p { margin: 6px 0; }
 .docs h1, .docs h2, .docs h3, .docs h4, .docs h5, .docs h6, .page .docs h1 { font-size: 15px; font-weight: 600; margin: 10px 0 4px; border: none; padding: 0; }
-.docs table { border-collapse: collapse; font-size: 13px; }
+/* A wide table (a memory map in an added README) scrolls on its own
+   instead of making the whole page scroll sideways. */
+.docs table { border-collapse: collapse; font-size: 13px; display: block; width: max-content; max-width: 100%; overflow-x: auto; }
 .docs td, .docs th { border: 1px solid var(--border); padding: 2px 6px; }
 .docs pre { background: var(--bg-code); padding: 6px 8px; border-radius: 6px; overflow-x: auto; }
 .docs code { background: var(--bg-code); padding: 0 3px; border-radius: 3px; font-size: 13px; }
@@ -1595,6 +1597,9 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
      an added or removed entry doesn't leave an empty column. */
   .manifest .mf-old, .manifest .mf-new { display: block; padding-left: 12px; }
   .manifest .mf-old:empty, .manifest .mf-new:empty { display: none; }
+  /* Long package names wrap, so that the notes column ("required by …")
+     keeps room for more than one word per line and the table fits. */
+  .manifest .mf-name { white-space: normal; overflow-wrap: anywhere; }
   /* Stacked, the columns are gone. */
   .manifest tr.mf-cols { display: none; }
   /* The canvas bars scroll sideways instead of overflowing. */
