@@ -154,6 +154,7 @@ pub fn refine(
                         current: root.clone(),
                         affected: None,
                         resolved: HashMap::new(),
+                        described: HashMap::new(),
                     };
                     if let Some(stale) = stale {
                         ws.carry_over(stale, |id| {
@@ -261,7 +262,7 @@ pub fn refine(
         };
         let ra = host.analysis();
         let describer = Describer::new(&ra, host.raw_database(), vfs, (paths, depth), &goto_config);
-        describe_externals(&describer, &mut texts, analysis);
+        ws.described = describe_externals(&describer, &mut texts, &ws.described, analysis);
         describe_methods(&describer, ext_methods, analysis);
         stats.load_secs += (loaded - started).as_secs_f64();
         stats.calls_secs += (called - loaded).as_secs_f64();
@@ -777,7 +778,16 @@ impl<'a> Describer<'a> {
 /// (the standard library and dependencies): rust-analyzer's hover at one
 /// place that names each of them gives its declaration and docs. Only
 /// what the analyzed code refers to is looked up, not whole crates.
-fn describe_externals(d: &Describer, texts: &mut Texts, analysis: &mut Analysis) {
+///
+/// `kept` has the descriptions that still hold from the previous tree
+/// (see [`Workspace::described`]); returns those of this tree.
+fn describe_externals(
+    d: &Describer,
+    texts: &mut Texts,
+    kept: &Described,
+    analysis: &mut Analysis,
+) -> Described {
+    let mut described = Described::new();
     // One place in the code per external path.
     let mut sites: BTreeMap<String, (String, LineCol)> = BTreeMap::new();
     for item in analysis.items.values() {
@@ -791,26 +801,44 @@ fn describe_externals(d: &Describer, texts: &mut Texts, analysis: &mut Analysis)
         if analysis.externals.contains_key(&path) {
             continue;
         }
-        let Some(file_id) = d.paths.file_id(d.vfs, &rel) else {
+        if let Some((_, _, ext)) = kept.get(&path).filter(|(r, p, _)| *r == rel && *p == pos) {
+            if let Some(ext) = ext {
+                analysis.externals.insert(path.clone(), ext.clone());
+            }
+            described.insert(path, (rel, pos, ext.clone()));
             continue;
-        };
-        let Some(text) = texts.get(d.paths.disk, &rel) else {
-            continue;
-        };
-        let offset = TextSize::from(to_offset(text, pos) as u32);
-        let position = FilePosition { file_id, offset };
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let nav = d.ra.goto_definition(position, d.goto_config).ok()??;
-            let [nav] = nav.info.as_slice() else {
-                return None;
-            };
-            d.describe(nav, d.hover(position)?)
-                .filter(|ext| describes(ext, &path))
-        }));
-        if let Ok(Some(ext)) = result {
-            analysis.externals.insert(path, ext);
         }
+        let ext = describe_external(d, texts, &path, &rel, pos);
+        if let Some(ext) = &ext {
+            analysis.externals.insert(path.clone(), ext.clone());
+        }
+        described.insert(path, (rel, pos, ext));
     }
+    described
+}
+
+/// The description of the item outside the analyzed crates that `path`
+/// names at `pos` in the file `rel`.
+fn describe_external(
+    d: &Describer,
+    texts: &mut Texts,
+    path: &str,
+    rel: &str,
+    pos: LineCol,
+) -> Option<External> {
+    let file_id = d.paths.file_id(d.vfs, rel)?;
+    let text = texts.get(d.paths.disk, rel)?;
+    let offset = TextSize::from(to_offset(text, pos) as u32);
+    let position = FilePosition { file_id, offset };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let nav = d.ra.goto_definition(position, d.goto_config).ok()??;
+        let [nav] = nav.info.as_slice() else {
+            return None;
+        };
+        d.describe(nav, d.hover(position)?)
+            .filter(|ext| describes(ext, path))
+    }));
+    result.ok()?
 }
 
 /// Describes the methods outside the analyzed crates that method calls
@@ -1197,7 +1225,16 @@ struct Workspace {
     affected: Option<HashSet<Crate>>,
     /// The functions' calls in the previous tree, by item.
     resolved: HashMap<String, Resolved>,
+    /// After [`Workspace::carry_over`], what the previous tree's
+    /// workspace found for the external paths whose site is in a crate
+    /// that is the same in this tree; then what this tree's found.
+    described: Described,
 }
+
+/// What [`describe_externals`] found for each external path: the site it
+/// asked rust-analyzer at (a file and a position) and the description, if
+/// any.
+type Described = HashMap<String, (String, LineCol, Option<External>)>;
 
 /// What a workspace resolved for a tree, kept when the next tree needs a
 /// new load (its project model changed: a manifest, the lock file, …),
@@ -1211,6 +1248,7 @@ struct Stale {
     /// The fingerprints of the crates of each file of the tree (see
     /// [`file_prints`]).
     prints: HashMap<String, Vec<u64>>,
+    described: Described,
 }
 
 impl Workspace {
@@ -1231,6 +1269,7 @@ impl Workspace {
             resolved: self.resolved,
             files,
             prints,
+            described: self.described,
         })
     }
 
@@ -1277,6 +1316,13 @@ impl Workspace {
                 self.resolved.insert(id, resolved);
             }
         }
+        let same = |file: &str| {
+            prints
+                .get(file)
+                .is_some_and(|p| stale.prints.get(file) == Some(p))
+        };
+        self.described = stale.described;
+        self.described.retain(|_, (file, ..)| same(file));
         // No crate of a function taken over is affected by a change.
         self.affected = Some(HashSet::new());
     }
@@ -1359,6 +1405,9 @@ impl Workspace {
             );
         }
         self.affected = Some(affected);
+        // The database still has what the descriptions take: they are
+        // made again.
+        self.described.clear();
         self.current = root.to_path_buf();
         Ok(true)
     }
