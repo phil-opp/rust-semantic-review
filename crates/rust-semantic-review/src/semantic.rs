@@ -127,11 +127,17 @@ pub fn refine(
         let dir = std::fs::canonicalize(dir)?;
         let rel_dir = dir.strip_prefix(&root).unwrap_or(&dir).to_path_buf();
         let started = Instant::now();
+        // What a workspace that has to be loaded again resolved.
+        let mut stale = None;
         let updated = match cache.0.remove(&rel_dir) {
             Some(mut ws) => match ws.update(&root, trust) {
                 Ok(true) => Some(ws),
                 // Dropped before the next load, to not hold both at once.
-                _ => None,
+                Ok(false) => {
+                    stale = ws.into_stale();
+                    None
+                }
+                Err(_) => None,
             },
             None => None,
         };
@@ -139,15 +145,23 @@ pub fn refine(
         let ws = match updated {
             Some(ws) => ws,
             None => match load(&dir, trust, target_dir, threads) {
-                Ok((host, vfs, folders)) => Workspace {
-                    host,
-                    vfs,
-                    folders,
-                    vfs_root: root.clone(),
-                    current: root.clone(),
-                    affected: None,
-                    resolved: HashMap::new(),
-                },
+                Ok((host, vfs, folders)) => {
+                    let mut ws = Workspace {
+                        host,
+                        vfs,
+                        folders,
+                        vfs_root: root.clone(),
+                        current: root.clone(),
+                        affected: None,
+                        resolved: HashMap::new(),
+                    };
+                    if let Some(stale) = stale {
+                        ws.carry_over(stale, |id| {
+                            analysis.items.get(id).map(|i| i.info.file.as_str())
+                        });
+                    }
+                    ws
+                }
                 Err(e) => {
                     let rel = rel_dir.display().to_string();
                     let rel = if rel.is_empty() { ".".to_string() } else { rel };
@@ -1185,7 +1199,88 @@ struct Workspace {
     resolved: HashMap<String, Resolved>,
 }
 
+/// What a workspace resolved for a tree, kept when the next tree needs a
+/// new load (its project model changed: a manifest, the lock file, …),
+/// for [`Workspace::carry_over`].
+struct Stale {
+    /// The functions' calls, by item.
+    resolved: HashMap<String, Resolved>,
+    /// The files that the calls' `ext_methods` are defined in: their
+    /// paths, relative to the tree (true) or absolute.
+    files: HashMap<ra_ap_vfs::FileId, (bool, PathBuf)>,
+    /// The fingerprints of the crates of each file of the tree (see
+    /// [`file_prints`]).
+    prints: HashMap<String, Vec<u64>>,
+}
+
 impl Workspace {
+    /// What the workspace resolved, without its database.
+    fn into_stale(self) -> Option<Stale> {
+        let prints = file_prints(&self.host, &self.vfs, &self.vfs_root)?;
+        let mut files = HashMap::new();
+        for (file, _) in self.resolved.values().flat_map(|r| r.ext_methods.values()) {
+            files.entry(*file).or_insert_with(|| {
+                let path = self.vfs.file_path(*file).to_string();
+                match Path::new(&path).strip_prefix(&self.vfs_root) {
+                    Ok(rel) => (true, rel.to_path_buf()),
+                    Err(_) => (false, PathBuf::from(path)),
+                }
+            });
+        }
+        Some(Stale {
+            resolved: self.resolved,
+            files,
+            prints,
+        })
+    }
+
+    /// After a new load: takes over what the previous tree's workspace
+    /// resolved for the functions of the crates that are the same in
+    /// both, down to their dependencies (see [`file_prints`]). They are
+    /// then kept like those of an updated workspace's unaffected crates.
+    /// `file_of` gives the file of an item in this tree.
+    fn carry_over<'a>(&mut self, stale: Stale, file_of: impl Fn(&str) -> Option<&'a str>) {
+        let Some(prints) = file_prints(&self.host, &self.vfs, &self.vfs_root) else {
+            return;
+        };
+        // The stale files in this workspace's file system.
+        let files: HashMap<ra_ap_vfs::FileId, Option<ra_ap_vfs::FileId>> = stale
+            .files
+            .iter()
+            .map(|(old, (in_tree, path))| {
+                let path = if *in_tree {
+                    self.vfs_root.join(path)
+                } else {
+                    path.clone()
+                };
+                let new = vfs_path(&path).and_then(|p| self.vfs.file_id(&p));
+                (*old, new.map(|(id, _)| id))
+            })
+            .collect();
+        for (id, mut resolved) in stale.resolved {
+            let same = file_of(&id).is_some_and(|file| {
+                prints
+                    .get(file)
+                    .is_some_and(|p| stale.prints.get(file) == Some(p))
+            });
+            if !same {
+                continue;
+            }
+            let mut found = true;
+            for (file, _) in resolved.ext_methods.values_mut() {
+                match files.get(file).copied().flatten() {
+                    Some(new) => *file = new,
+                    None => found = false,
+                }
+            }
+            if found {
+                self.resolved.insert(id, resolved);
+            }
+        }
+        // No crate of a function taken over is affected by a change.
+        self.affected = Some(HashSet::new());
+    }
+
     /// Gives the workspace the files of the tree `root`. False when that
     /// takes loading it again: when a file changed that the project model
     /// comes from (a manifest, the lock file, Cargo's or the toolchain's
@@ -1267,6 +1362,126 @@ impl Workspace {
         self.current = root.to_path_buf();
         Ok(true)
     }
+}
+
+/// For each Rust file of the tree `root` (by its path in it), the sorted
+/// fingerprints of the crates it is part of. A crate's fingerprint is a
+/// hash of everything that rust-analyzer's analysis of its code depends
+/// on: its files' paths and contents, its edition, `cfg`s, environment
+/// and toolchain, and its dependencies' names and fingerprints. Paths
+/// inside the tree are relative to it, so two checkouts of the same code
+/// give the same fingerprints. A crate outside the tree (of the registry
+/// or the toolchain) is taken to have the contents its path says.
+/// `None` if rust-analyzer fails.
+fn file_prints(host: &AnalysisHost, vfs: &Vfs, root: &Path) -> Option<HashMap<String, Vec<u64>>> {
+    use ra_ap_ide_db::base_db::{SourceDatabase, all_crates};
+    use std::hash::{Hash, Hasher};
+    let db = host.raw_database();
+    let root_str = root.to_str()?.to_string();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let in_tree = |file| {
+            let path = vfs.file_path(file).to_string();
+            Path::new(&path)
+                .strip_prefix(root)
+                .ok()
+                .map(|rel| rel.to_string_lossy().into_owned())
+                .ok_or(path)
+        };
+        // Absolute paths of the tree in the crates' data (the manifest
+        // directory in the environment, …).
+        let norm = |s: String| s.replace(&root_str, "<tree>");
+        let mut done: HashMap<Crate, u64> = HashMap::new();
+        // Dependencies first: a crate's are in `done` when it is hashed.
+        fn order(
+            db: &ra_ap_ide_db::RootDatabase,
+            krate: Crate,
+            seen: &mut HashSet<Crate>,
+            out: &mut Vec<Crate>,
+        ) {
+            if !seen.insert(krate) {
+                return;
+            }
+            for dep in &krate.data(db).dependencies {
+                order(db, dep.crate_id, seen, out);
+            }
+            out.push(krate);
+        }
+        let (mut seen, mut sorted) = (HashSet::new(), Vec::new());
+        for &krate in all_crates(db).iter() {
+            order(db, krate, &mut seen, &mut sorted);
+        }
+        for krate in sorted {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let data = krate.data(db);
+            let source_root = db.file_source_root(data.root_file_id).source_root_id(db);
+            let source_root = db.source_root(source_root).source_root(db);
+            match in_tree(data.root_file_id) {
+                Err(path) if source_root.is_library => path.hash(&mut h),
+                root_file => {
+                    root_file.hash(&mut h);
+                    let mut files: Vec<_> = source_root.iter().map(|f| (in_tree(f), f)).collect();
+                    files.sort();
+                    for (path, file) in files {
+                        path.hash(&mut h);
+                        db.file_text(file).text(db).hash(&mut h);
+                    }
+                }
+            }
+            norm(format!(
+                "{:?} {:?} {:?} {} {:?} {:?} {:?} {:?}",
+                data.edition,
+                data.origin,
+                data.crate_attrs,
+                data.is_proc_macro,
+                data.proc_macro_cwd,
+                krate.cfg_options(db),
+                krate.env(db),
+                krate.workspace_data(db),
+            ))
+            .hash(&mut h);
+            let mut deps: Vec<_> = data
+                .dependencies
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.to_string(),
+                        done.get(&d.crate_id).copied(),
+                        d.is_prelude(),
+                        d.is_sysroot(),
+                    )
+                })
+                .collect();
+            deps.sort();
+            deps.hash(&mut h);
+            done.insert(krate, h.finish());
+        }
+        let ra = host.analysis();
+        let mut out = HashMap::new();
+        for (file, path) in vfs.iter() {
+            let Some(rel) = path
+                .as_path()
+                .and_then(|p| Path::new(p.as_str()).strip_prefix(root).ok())
+            else {
+                continue;
+            };
+            if rel.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let mut prints: Vec<u64> = ra
+                .relevant_crates_for(file)
+                .ok()?
+                .iter()
+                .filter_map(|c| done.get(c).copied())
+                .collect();
+            prints.sort();
+            prints.dedup();
+            if !prints.is_empty() {
+                out.insert(rel.to_string_lossy().into_owned(), prints);
+            }
+        }
+        Some(out)
+    }));
+    result.ok()?
 }
 
 /// Whether a file at `rel` may be a target that Cargo finds by its path:
