@@ -110,14 +110,14 @@ pub fn html(d: &Data, i: usize, ids: &[String], via: &[(&str, &str)]) -> String 
             let st = super::status_class(d, id);
             let ((x, y), (cw, ch)) = (at[n], sizes[n]);
             format!(
-                r#"<g class="sk-card sk-{st}" data-id="{}" data-n="{n}"><title>{}</title><rect x="{x:.0}" y="{y:.0}" width="{cw:.0}" height="{ch:.0}" rx="24"/><rect class="sk-head" x="{x:.0}" y="{y:.0}" width="{cw:.0}" height="70" rx="24"/></g>"#,
+                r#"<g class="sk-card sk-{st}" data-id="{}" data-n="{n}"><title>{}</title><rect x="{x:.0}" y="{y:.0}" width="{cw:.0}" height="{ch:.0}" rx="24"/><rect class="sk-head" x="{x:.0}" y="{y:.0}" width="{cw:.0}" height="70" rx="24"/><rect class="sk-frame" x="{x:.0}" y="{y:.0}" width="{cw:.0}" height="{ch:.0}" rx="24"/></g>"#,
                 esc(id),
                 esc(&d.display_name_of(id)),
             )
         })
         .collect();
     format!(
-        r#"<a class="cg-sketch" data-cgraph="{i}"{} title="Open the graph's functions on the canvas"><svg width="{:.0}" height="{:.0}" viewBox="0 0 {w:.0} {h:.0}" aria-hidden="true">{lines}{boxes}</svg></a>"#,
+        r#"<a class="cg-sketch" data-cgraph="{i}"{} title="Open the graph's functions on the canvas"><svg width="{:.0}" height="{:.0}" viewBox="0 0 {w:.0} {h:.0}" aria-hidden="true"><g class="sk-lines">{lines}</g>{boxes}</svg></a>"#,
         crate::nav::href(&crate::nav::Route::Canvas(Some(
             crate::nav::OnCanvas::Items(ids.clone())
         ))),
