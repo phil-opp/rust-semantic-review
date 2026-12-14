@@ -765,8 +765,10 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .hidden-note { font-size: 12px; color: var(--private); border: 1px dashed var(--border); border-radius: 4px; padding: 3px 8px; }
 .src summary { cursor: pointer; font-size: 13.5px; margin: 6px 0 2px; }
 .src summary b { font-weight: 600; }
-/* On a `stage` page: the imports an item brings along, after its source. */
-.src-imports { margin-top: 10px; }
+/* On a `stage` page: the imports an item brings along, after its source,
+   folded. */
+.src-imports { margin-top: 8px; }
+.src .src-imports > summary { font-size: 13px; margin: 0; }
 .src pre { margin: 4px 0 0; background: var(--bg-code); border-radius: 6px; overflow-x: auto; padding: 4px 0; }
 .src .ln { display: block; padding: 0 8px 0 4px; white-space: pre; }
 .src .ln::before { content: attr(data-t); display: inline-block; width: 14px; color: var(--muted); }

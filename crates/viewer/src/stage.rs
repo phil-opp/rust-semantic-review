@@ -707,7 +707,13 @@ mod tests {
         assert!(p.files[0].whole, "{:?}", p.files[0]);
         // Its card shows the import.
         let it = d.item("c::f").unwrap();
-        assert_eq!(d.imports_html(it).0, 1);
+        let (n, html) = d.imports_html(it);
+        assert_eq!(n, 1);
+        // Folded, under its own summary.
+        assert!(
+            html.starts_with(r#"<details class="src-imports"><summary>"#),
+            "{html}"
+        );
         assert!(d.source_html(it, None, false).contains("1 import change"));
     }
 
