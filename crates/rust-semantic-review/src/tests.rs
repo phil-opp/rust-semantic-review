@@ -2991,6 +2991,183 @@ fn added_target_loads_the_workspace_again() {
     );
 }
 
+/// Writes a workspace of three crates: `b` depends on `a`, `c` on
+/// neither. `files` replaces or adds files.
+#[cfg(feature = "semantic")]
+fn write_workspace(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let manifest = |name: &str, deps: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{deps}")
+    };
+    let mut all = std::collections::BTreeMap::from([
+        (
+            "Cargo.toml".to_string(),
+            "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\", \"c\"]\n".to_string(),
+        ),
+        ("a/Cargo.toml".to_string(), manifest("a", "")),
+        (
+            "a/src/lib.rs".to_string(),
+            "pub struct Meters(pub u32);\n\
+             impl Meters {\n\
+             \x20   pub fn get(&self) -> u32 { self.0 }\n\
+             }\n\
+             pub fn length() -> Meters { Meters(helper()) }\n\
+             fn helper() -> u32 { 1 }\n"
+                .to_string(),
+        ),
+        (
+            "b/Cargo.toml".to_string(),
+            manifest("b", "a = { path = \"../a\" }\n"),
+        ),
+        (
+            "b/src/lib.rs".to_string(),
+            "pub fn total() -> u32 { a::length().get() + local() }\n\
+             fn local() -> u32 { 2 }\n"
+                .to_string(),
+        ),
+        ("c/Cargo.toml".to_string(), manifest("c", "")),
+        (
+            "c/src/lib.rs".to_string(),
+            "pub fn twice(x: u32) -> u32 { add(x, x) }\n\
+             fn add(x: u32, y: u32) -> u32 { x.wrapping_add(y) }\n"
+                .to_string(),
+        ),
+    ]);
+    for (path, text) in files {
+        all.insert(path.to_string(), text.to_string());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in all {
+        let p = dir.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+/// Analyzes `from` and then `to` with one cache, and checks that `to`
+/// took a new load whose result is that of a load without the cache.
+/// Returns the analysis of `to` and how many functions kept their calls.
+#[cfg(feature = "semantic")]
+fn analyze_after_reload(from: &Path, to: &Path) -> (crate::analyze::Analysis, usize) {
+    let mut cache = Default::default();
+    let mut refine = |dir: &Path| {
+        let mut analysis = Analyzer::run(dir, &crate::source::find_crates(dir));
+        let stats = crate::semantic::refine(
+            dir,
+            dir,
+            &[dir.to_path_buf()],
+            Trust::Untrusted,
+            None,
+            &mut cache,
+            &Default::default(),
+            &mut analysis,
+        )
+        .unwrap();
+        (analysis, stats)
+    };
+    refine(from);
+    let (analysis, stats) = refine(to);
+    assert_eq!(stats.updated, 0, "the workspace is loaded again");
+    let json = |a: &crate::analyze::Analysis| serde_json::to_value(a).unwrap();
+    assert_eq!(json(&analysis), json(&analyze_semantic(to)));
+    (analysis, stats.kept)
+}
+
+/// The targets of an item's calls.
+#[cfg(feature = "semantic")]
+fn calls_of<'a>(analysis: &'a crate::analyze::Analysis, id: &str) -> Vec<&'a str> {
+    let calls = &analysis.items[id].info.calls;
+    calls.iter().map(|c| c.to.as_str()).collect()
+}
+
+/// When a changed manifest makes the next tree load its workspace again,
+/// the functions of the crates that are the same in both trees keep
+/// their calls: here those of `a` and `c`, but not of `b`, whose manifest
+/// changed.
+#[cfg(feature = "semantic")]
+#[test]
+fn reloaded_workspace_keeps_the_calls_of_unchanged_crates() {
+    let base = write_workspace(&[]);
+    let head = write_workspace(&[(
+        "b/Cargo.toml",
+        "[package]\nname = \"b\"\nversion = \"0.2.0\"\n\n[dependencies]\na = { path = \"../a\" }\n",
+    )]);
+    let (analysis, kept) = analyze_after_reload(base.path(), head.path());
+    // The three functions of `a` and the two of `c`.
+    assert_eq!(kept, 5);
+    assert_eq!(calls_of(&analysis, "a::length"), ["a::Meters", "a::helper"]);
+    assert_eq!(calls_of(&analysis, "c::twice"), ["c::add"]);
+    assert_eq!(
+        calls_of(&analysis, "b::total"),
+        ["a::Meters::get", "a::length", "b::local"]
+    );
+}
+
+/// A crate whose own files are the same does not keep its calls when a
+/// crate it depends on changed: `b::total`, unchanged, calls another
+/// `get` once `a::length` returns another type.
+#[cfg(feature = "semantic")]
+#[test]
+fn reloaded_workspace_resolves_dependents_of_changed_crates_again() {
+    let base = write_workspace(&[]);
+    let head = write_workspace(&[
+        (
+            "a/src/lib.rs",
+            "pub struct Meters(pub u32);\n\
+             impl Meters {\n\
+             \x20   pub fn get(&self) -> u32 { self.0 }\n\
+             }\n\
+             pub struct Feet(pub u32);\n\
+             impl Feet {\n\
+             \x20   pub fn get(&self) -> u32 { self.0 }\n\
+             }\n\
+             pub fn length() -> Feet { Feet(helper()) }\n\
+             fn helper() -> u32 { 1 }\n",
+        ),
+        // What makes the workspace load again.
+        (
+            "c/Cargo.toml",
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\ndescription = \"c\"\n\n[dependencies]\n",
+        ),
+    ]);
+    let (analysis, kept) = analyze_after_reload(base.path(), head.path());
+    assert_eq!(kept, 0);
+    assert_eq!(
+        calls_of(&analysis, "b::total"),
+        ["a::Feet::get", "a::length", "b::local"]
+    );
+}
+
+/// A crate keeps its calls only if its configuration is the same too: a
+/// feature that its manifest now turns on changes what its code is.
+#[cfg(feature = "semantic")]
+#[test]
+fn reloaded_workspace_resolves_crates_with_new_cfgs_again() {
+    let lib = "pub fn pick() -> u32 { imp() }\n\
+               #[cfg(feature = \"big\")]\n\
+               fn imp() -> u32 { large() }\n\
+               #[cfg(not(feature = \"big\"))]\n\
+               fn imp() -> u32 { small() }\n\
+               fn large() -> u32 { 2 }\n\
+               fn small() -> u32 { 1 }\n";
+    let manifest = |default: &str| {
+        format!(
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\n\n[dependencies]\n\n\
+             [features]\ndefault = [{default}]\nbig = []\n"
+        )
+    };
+    let base = write_workspace(&[("c/src/lib.rs", lib), ("c/Cargo.toml", &manifest(""))]);
+    let head = write_workspace(&[
+        ("c/src/lib.rs", lib),
+        ("c/Cargo.toml", &manifest("\"big\"")),
+    ]);
+    let (analysis, kept) = analyze_after_reload(base.path(), head.path());
+    assert_eq!(calls_of(&analysis, "c::imp"), ["c::large"]);
+    // The three functions of `a` and the two of `b`, which doesn't
+    // depend on `c`.
+    assert_eq!(kept, 5);
+}
+
 #[test]
 fn fields_of_self_link_to_their_struct() {
     let dir = write_crate(&[(
