@@ -99,7 +99,7 @@ fn left_html_of<'a>(ids: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
-/// An item's name in the outline. The trait of a trait impl's method is
+/// A graph's root in the outline's heading of the graph. The trait of a trait impl's method is
 /// dimmed after it and kept on one line, so that a long name wraps
 /// between the two rather than inside the trait's name.
 fn name_html(app: &App, id: &str) -> String {
@@ -114,6 +114,16 @@ fn name_html(app: &App, id: &str) -> String {
             esc(&tr)
         ),
         _ => esc_name(&d.display_name(it)),
+    }
+}
+
+/// An item's name in a row of a graph's tree, in parts as in the
+/// overview's graphs: a method's `Type::` in the type color and its
+/// trait muted, so that the method's own name stands out.
+fn row_name_html(app: &App, id: &str) -> String {
+    match app.d.item(id) {
+        Some(it) => crate::canvas::name_parts_html(&app.d.display_name(it)),
+        None => esc_name(id),
     }
 }
 
@@ -214,7 +224,7 @@ fn row_html(app: &App, id: &str, depth: usize, from: Option<&str>, on: &[String]
         from.map_or(String::new(), |f| format!(r#" data-ol-from="{}""#, esc(f))),
         esc(id),
         it.info.kind.css(),
-        name_html(app, id),
+        row_name_html(app, id),
         state_html(id),
     )
 }
@@ -369,7 +379,7 @@ pub fn overview_html(app: &App) -> String {
             crate::nav::row_href(id),
             esc(id),
             it.info.kind.css(),
-            name_html(app, id),
+            row_name_html(app, id),
             tag(id),
             state_html(id),
         )
