@@ -2175,6 +2175,10 @@ pub fn sketch_hover(el: &Element) {
         let (a, b) = (crate::dom::data(&line, "a"), crate::dom::data(&line, "b"));
         if a.as_ref() == Some(&n) || b.as_ref() == Some(&n) {
             crate::dom::toggle_class(&line, "sk-hot", true);
+            // Drawn last, over the gray lines that share its lane.
+            if let Some(parent) = line.parent_node() {
+                let _ = parent.append_child(&line);
+            }
             linked.extend(if a.as_ref() == Some(&n) { b } else { a });
         }
     }
