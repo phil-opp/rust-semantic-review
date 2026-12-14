@@ -1567,16 +1567,11 @@ fn moved_blocks_have_a_note_on_each_line() {
         extracted: false,
     }];
     let html = d.source_html(&it, Some(true), false);
-    // The first line says where the block went; the others have the same
-    // note, hidden, for the rule along the block.
+    // The first line says where the block went; the others have an empty
+    // note, for the rule along the block.
+    assert_eq!(html.matches("moved to line 7").count(), 1, "{html}");
     assert_eq!(
-        html.matches(r#"<span class="mv-note"><span class="mv-t">moved to line 7<"#)
-            .count(),
-        1,
-        "{html}"
-    );
-    assert_eq!(
-        html.matches(r#"<span class="mv-note mv-cont"><span class="mv-t" aria-hidden="true">moved to line 7<"#).count(),
+        html.matches(r#"class="mv-note mv-cont""#).count(),
         2,
         "{html}"
     );
