@@ -132,7 +132,13 @@ pub fn refine(
             Some(mut ws) => match ws.update(&root, trust) {
                 Ok(true) => Some(ws),
                 // Dropped before the next load, to not hold both at once.
-                _ => None,
+                // Freeing a large workspace's database takes seconds: on
+                // a thread of its own, it is done while `cargo metadata`
+                // runs for the next load.
+                _ => {
+                    std::thread::spawn(move || drop(ws));
+                    None
+                }
             },
             None => None,
         };
@@ -1169,6 +1175,15 @@ fn target_of(
 /// dependencies' name resolution and type inference.
 #[derive(Default)]
 pub struct Cache(HashMap<PathBuf, Workspace>);
+
+impl Cache {
+    /// Forgets the workspaces without freeing them, at the end of a run:
+    /// freeing a large workspace's database takes seconds, and the
+    /// process is about to exit.
+    pub fn leak(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.0));
+    }
+}
 
 /// A loaded workspace.
 struct Workspace {
