@@ -684,9 +684,10 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #cards .card.hover-target, #cards .card.opened-hover { outline: 3px solid var(--highlight); }
 /* The cards connected to the card under the mouse (`hover` in
    canvas/edges.rs), in the link color so that they differ from the yellow
-   outline of a card a name or button points at. The outline keeps its
-   width on screen, so that it still shows zoomed out. */
-#cards .card.linked-hover { outline: calc(2.5px / var(--k, 1)) solid var(--link); outline-offset: calc(2px / var(--k, 1)); }
+   outline of a card a name or button points at, and dashed so that they
+   differ from the solid one of the card under review (`.rv-cur`). The
+   outline keeps its width on screen, so that it still shows zoomed out. */
+#cards .card.linked-hover:not(.reviewing .rv-cur) { outline: calc(2.5px / var(--k, 1)) dashed var(--link); outline-offset: calc(2px / var(--k, 1)); }
 @keyframes flash { from { box-shadow: 0 0 0 6px var(--highlight); } to { box-shadow: var(--shadow); } }
 .card-tabs { display: flex; gap: 2px; padding: 4px 4px 0; background: var(--panel); border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .card-tab { font: 12px var(--mono); padding: 3px 8px; border: 1px solid transparent; border-bottom: none; border-radius: 5px 5px 0 0; cursor: pointer; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
