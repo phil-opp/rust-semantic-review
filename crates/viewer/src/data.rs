@@ -1532,22 +1532,31 @@ impl Data {
                 .find(|m| m.side == side && (m.start..m.start + m.len).contains(&(i as u32)))
         };
         // What the first line of a moved block says: where it went or came
-        // from. The other lines get an empty note, for the rule along the
-        // block's notes.
+        // from. The other lines get an empty note as wide as the first (its
+        // text, hidden, in `data-w`), so that the rule on the left of the
+        // block's notes is one straight line.
         let moved_note = |side: char, i: usize| -> String {
             let Some(m) = moved(side, i) else {
                 return String::new();
             };
-            if m.start as usize != i {
-                return r#"<span class="mv-note mv-cont"></span>"#.to_string();
-            }
             let dir = match side {
                 '-' => "moved to",
                 _ if m.extracted => "extracted from",
                 _ => "moved from",
             };
-            let target = match self.item(&m.other) {
-                Some(o) if m.other != it.info.id => format!(
+            let other = self.item(&m.other).filter(|_| m.other != it.info.id);
+            if m.start as usize != i {
+                let text = match other {
+                    Some(o) => format!("{dir} {}, line {}", self.display_name(o), m.other_line),
+                    None => format!("{dir} line {}", m.other_line),
+                };
+                return format!(
+                    r#"<span class="mv-note mv-cont" data-w="{}"></span>"#,
+                    esc(&text)
+                );
+            }
+            let target = match other {
+                Some(o) => format!(
                     r#"<a class="ref" data-id="{}" data-kind="{}" data-path="{}"{}>{}</a>, line {}"#,
                     esc(&o.info.id),
                     o.info.kind.css(),
@@ -1556,7 +1565,7 @@ impl Data {
                     esc_name(&self.display_name(o)),
                     m.other_line
                 ),
-                _ => format!("line {}", m.other_line),
+                None => format!("line {}", m.other_line),
             };
             format!(r#"<span class="mv-note"><span class="mv-t">{dir} {target}</span></span>"#)
         };

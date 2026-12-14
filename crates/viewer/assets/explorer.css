@@ -877,9 +877,9 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .ln .wc.td { background: color-mix(in srgb, var(--removed) 28%, transparent); text-decoration: line-through 1.5px var(--removed); border-radius: 2px; }
 /* Moved lines (code that went to or came from another place, e.g. an
    extracted helper) keep the look of removed or added lines. A note on
-   the right of a block's first line says where they went, and a rule
-   along the notes of all its lines (empty after the first) shows how many
-   lines it is about. */
+   the right of a block's first line says where they went, and a rule on
+   the left of the notes of all its lines (empty after the first) shows
+   how many lines it is about. */
 /* Unsafe code: hazard stripes, the same in both themes, so that it looks
    like nothing else on the page. */
 .src .ln.uns, .sbs .ln.uns { background-image: var(--hazard); background-size: 5px 100%; background-repeat: no-repeat; }
@@ -914,12 +914,22 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .api-allowed { color: var(--muted); border: 1px dashed var(--border); }
 .api-why.api-allowed { border: none; padding: 0 0 0 18px; display: block; cursor: auto; font: 13px var(--sans); color: var(--muted); }
 /* The notes stay in view when long lines are scrolled sideways. */
-.mv-note { float: right; position: sticky; right: 0; margin-left: 16px; padding-right: 6px; border-right: 3px solid var(--moved);
+/* The rule is on the note's left, so that it reads "these lines were moved
+   to …". The other rows of a block have the first row's text, hidden, so
+   that their rules line up with the first row's. */
+.mv-note { float: right; position: sticky; right: 0; margin-left: 16px; padding: 0 6px; border-left: 3px solid var(--moved);
   color: var(--moved); }
 /* The note's own font (the code's) sets its height to the row's, so that
    the rules of a block's rows meet; only its text is smaller. */
-.mv-t { font: 12px var(--sans); }
-.mv-cont::before { content: "\200b"; }
+.mv-t, .mv-cont::before { font: 12px var(--sans); }
+.mv-cont::before { content: "\200b" attr(data-w); visibility: hidden; }
+/* On phones the note rarely fits beside the code and is drawn over it; a
+   rule at the note's left would then cross the code of every row, so it
+   stays at the right edge there. */
+@media (max-width: 760px) {
+  .mv-note { padding: 0 6px 0 0; border-left: none; border-right: 3px solid var(--moved); }
+  .mv-cont::before { content: "\200b"; }
+}
 .d-mv { color: var(--moved); }
 /* A line whose text is the same but whose names refer to other items
    (e.g. after an import changed) is shown once, with a "~", a light tint
