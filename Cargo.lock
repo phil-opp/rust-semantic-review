@@ -1740,8 +1740,6 @@ dependencies = [
 [[package]]
 name = "ra_ap_intern"
 version = "0.0.349"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf937422a672aef3f829c6798196e0c3f27520a68e3f8dc667e97d153520e1ff"
 dependencies = [
  "arrayvec",
  "dashmap",

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/model", "crates/rust-semantic-review", "crates/viewer"]
-exclude = ["fixtures"]
+exclude = ["fixtures", "vendor"]
 default-members = ["crates/model", "crates/rust-semantic-review"]
 
 [workspace.package]
@@ -19,6 +19,14 @@ wasm-bindgen = "=0.2.130"
 wasm-bindgen-cli-support = "=0.2.130"
 # The page embeds its wasm and data gzipped (see `render_page`).
 flate2 = "1.1"
+
+# EXPERIMENT: rust-analyzer's interner with a per-thread cache in front of
+# its shared maps (see vendor/ra_ap_intern/src/tl_cache.rs). Every interned
+# type, predicate or generic argument list otherwise takes a write lock of
+# a shared map's shard, which the call-resolving threads spend about a
+# third of their time waiting for.
+[patch.crates-io]
+ra_ap_intern = { path = "vendor/ra_ap_intern" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
