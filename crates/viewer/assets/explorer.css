@@ -1840,6 +1840,10 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-sketch .sk-removed rect { fill: var(--removed-bg); stroke: var(--removed); stroke-dasharray: 3 2; }
 .cg-sketch .sk-removed .sk-head { fill: color-mix(in srgb, var(--removed) 30%, var(--removed-bg)); }
 .cg-sketch .sk-card.sk-hot rect:not(.sk-head) { stroke: var(--link); stroke-width: 2.5px; }
+/* As on the canvas: the boxes the hovered one calls or is called by get a
+   dashed outline, and the lines between them stand out. */
+.cg-sketch .sk-card.sk-linked rect:not(.sk-head) { stroke: var(--link); stroke-width: 2px; stroke-dasharray: 4 3; }
+.cg-sketch .sk-call.sk-hot { stroke: var(--link); stroke-width: 2px; }
 .cg-tree a.ref.sk-hot code { background: var(--highlight); border-radius: 3px; }
 .cgraph.cgf-shut > .cg-sketch, .reviewing .cgraph.cgf-done:not(.cgf-open) > .cg-sketch { display: none; }
 @media (max-width: 760px) {
