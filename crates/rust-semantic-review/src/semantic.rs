@@ -126,6 +126,7 @@ pub fn refine(
     for dir in manifest_dirs {
         let dir = std::fs::canonicalize(dir)?;
         let rel_dir = dir.strip_prefix(&root).unwrap_or(&dir).to_path_buf();
+        crate::timing::mark("semantic: refine start");
         let started = Instant::now();
         let updated = match cache.0.remove(&rel_dir) {
             Some(mut ws) => match ws.update(&root, trust) {
@@ -135,6 +136,7 @@ pub fn refine(
             },
             None => None,
         };
+        crate::timing::mark("semantic: tree_changes + update or drop of previous workspace");
         stats.updated += usize::from(updated.is_some());
         let ws = match updated {
             Some(ws) => ws,
@@ -156,6 +158,7 @@ pub fn refine(
                 }
             },
         };
+        crate::timing::mark("semantic: workspace loaded/updated");
         let ws = cache.0.entry(rel_dir).insert_entry(ws).into_mut();
         let (host, vfs) = (&ws.host, &ws.vfs);
         let paths = Paths {
@@ -196,6 +199,10 @@ pub fn refine(
             .partition(|id| ws.resolved.contains_key(id) && unaffected(id));
         stats.kept += kept.len();
         let mut resolved = ctx.resolve_all(host, &to_resolve, threads);
+        crate::timing::mark(&format!(
+            "semantic: resolve_all ({} items)",
+            to_resolve.len()
+        ));
         resolved.extend(kept.iter().map(|id| ws.resolved.get(id).cloned()));
         let mut now = HashMap::new();
         let mut ext_methods: Vec<(String, BTreeMap<String, DefPos>)> = Vec::new();
@@ -222,6 +229,7 @@ pub fn refine(
                 .retain(|u| !calls.iter().any(|c| c.to == u.to));
         }
         ws.resolved = now;
+        crate::timing::mark("semantic: apply resolved");
         field_accesses(
             &host.analysis(),
             vfs,
@@ -231,6 +239,7 @@ pub fn refine(
             &mut fields_done,
             analysis,
         );
+        crate::timing::mark("semantic: field_accesses");
         let called = Instant::now();
         crate::public_api::apply(
             &crate::public_api::Ctx {
@@ -242,13 +251,17 @@ pub fn refine(
             analysis,
             &mut api_done,
         );
+        crate::timing::mark("semantic: public_api::apply");
         let goto_config = GotoDefinitionConfig {
             ra_fixture: RaFixtureConfig::default(),
         };
         let ra = host.analysis();
         let describer = Describer::new(&ra, host.raw_database(), vfs, (paths, depth), &goto_config);
+        crate::timing::mark("semantic: describer setup");
         describe_externals(&describer, &mut texts, analysis);
+        crate::timing::mark("semantic: describe_externals");
         describe_methods(&describer, ext_methods, analysis);
+        crate::timing::mark("semantic: describe_methods");
         stats.load_secs += (loaded - started).as_secs_f64();
         stats.calls_secs += (called - loaded).as_secs_f64();
         stats.rest_secs += called.elapsed().as_secs_f64();
@@ -1376,18 +1389,24 @@ fn load(
         num_worker_threads: threads,
         proc_macro_processes: usize::from(trusted),
     };
+    crate::timing::mark("load: start (incl. dropping previous workspace)");
     discover_sysroot(dir, &cargo);
+    crate::timing::mark("load: sysroot discover");
     // As `load_workspace_at` does, keeping the source root configuration
     // to add files later.
     let abs = AbsPathBuf::assert_utf8(dir.to_path_buf());
     let manifest = ProjectManifest::discover_single(&abs)?;
     let mut workspace = ProjectWorkspace::load(manifest, &cargo, &|_| {})?;
+    crate::timing::mark(
+        "load: ProjectWorkspace::load (cargo metadata, sysroot metadata, rustc cfg)",
+    );
     if load.load_out_dirs_from_check {
         let build_scripts = workspace.run_build_scripts(&cargo, &|_| {})?;
         workspace.set_build_scripts(build_scripts);
     }
     let folders = ProjectFolders::new(std::slice::from_ref(&workspace), &[], None);
     let (db, vfs, _) = load_workspace(workspace, &cargo.extra_env, &load)?;
+    crate::timing::mark("load: load_workspace (vfs read, crate graph, prefill caches)");
     Ok((
         AnalysisHost::with_database(db),
         vfs,

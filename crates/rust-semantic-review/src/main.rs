@@ -27,6 +27,7 @@ mod source;
 mod stage;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod unsafety;
 
 use anyhow::{Context, Result};
@@ -194,6 +195,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> Result<()> {
     let mut cli = Cli::parse();
+    timing::mark("start");
     if let Some(v) = old_env(
         "RUST_PR_EXPLORER_TRUST_PROJECT_CODE",
         "RUST_SEMANTIC_REVIEW_TRUST_PROJECT_CODE",
@@ -242,6 +244,7 @@ fn main() -> Result<()> {
             repo, tracked_only, ..
         } => stage::checkout(repo, !*tracked_only, trust)?,
     };
+    timing::mark("checkout (git clone, worktrees, changed files, sanitize)");
     // Build scripts and proc macros are built once, for all versions: the
     // registry dependencies are the same in each (only the workspace's own
     // crates are rebuilt, because their paths differ).
@@ -270,6 +273,7 @@ fn main() -> Result<()> {
         loaded: Default::default(),
     };
     let (mut output, mut since) = analyze_all(&checkout, &how);
+    timing::mark("analyze_all done");
     match advisories::open(cli.advisory_db.as_deref()) {
         Ok(Some(db)) => {
             for o in std::iter::once(&mut output).chain(since.as_mut()) {
@@ -356,6 +360,7 @@ fn main() -> Result<()> {
     if cli.open || (!cli.no_open && browser::wanted_by_default()) {
         browser::open(&cli.out);
     }
+    timing::mark("main: end (drops follow)");
     Ok(())
 }
 
@@ -368,9 +373,13 @@ fn write_outputs(output: &model::Output, out: &Path, json: Option<&Path>) -> Res
         std::fs::write(path, serde_json::to_string_pretty(output)?)
             .with_context(|| format!("writing {}", path.display()))?;
     }
+    timing::mark("write: before serialize");
     let data = serde_json::to_string(output)?;
-    std::fs::write(out, render_page(&output.meta.title, &data))
-        .with_context(|| format!("writing {}", out.display()))?;
+    timing::mark(&format!("write: serde_json ({} bytes)", data.len()));
+    let page = render_page(&output.meta.title, &data);
+    timing::mark(&format!("write: render page ({} bytes)", page.len()));
+    std::fs::write(out, page).with_context(|| format!("writing {}", out.display()))?;
+    timing::mark("write: file written");
     let changed = output
         .items
         .values()
@@ -464,12 +473,14 @@ fn analyze_all(
         Some(&checkout.head_dir),
         staged_dir,
     ]);
+    timing::mark("syntactic analysis of all trees (one thread per tree)");
     // The fields whose accesses the head's semantic pass finds.
     let fields = match (&trees[0], &trees[1]) {
         (Some((_, b)), Some((_, h))) => analyze::changed_fields(b, h),
         _ => Default::default(),
     };
     let none = Default::default();
+    timing::mark("changed fields");
     let mut tree = |i: usize| trees[i].take().expect("analyzed above");
     let base = analyze_side(&checkout.base_dir, tree(0), checkout, how, &none, "base");
     let head = analyze_side(&checkout.head_dir, tree(1), checkout, how, &fields, "head");
@@ -608,6 +619,7 @@ fn compare(
     } else {
         format!("base: {base_note}; head: {head_note}")
     };
+    timing::mark("compare: start");
     let versions = source::crate_versions(base_dir, head_dir);
     let targets = source::crate_targets(base_dir, head_dir);
     let version_changes = source::version_changes(base_dir, head_dir);
@@ -622,6 +634,7 @@ fn compare(
             ..meta
         },
     );
+    timing::mark("compare: versions, targets, merge");
     // Files the Rust analysis covers: one per module.
     let analyzed: std::collections::BTreeSet<String> = output
         .items
@@ -661,11 +674,13 @@ fn compare(
         }
     }
     output.files = files;
+    timing::mark("compare: per-file hunks, outside items, gaps");
     if let Some(git) = git {
         eprintln!("tracing which commit changed what…");
         let mut warnings = Vec::new();
         output.meta.commits = commits::commits(git, &output.items, &output.files, &mut warnings);
         output.warnings.extend(warnings);
+        timing::mark("compare: commits");
     }
     output
 }
@@ -935,6 +950,7 @@ fn render_page(title: &str, json: &str) -> String {
     // plain size. Base64 also has no `<`, so the data can't end or change
     // the script element it is in.
     let data = b64(&gzip(json.as_bytes()));
+    timing::mark("render: gzip + base64 of data");
     let wasm = b64(WASM_GZ);
     // The default code font, embedded so that the page works offline.
     let fonts: String = [(400, IOSEVKA_400), (700, IOSEVKA_700)]
