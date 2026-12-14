@@ -913,7 +913,11 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
     for (attr, target) in [("cgitems", "cgitems"), ("cgraph-summary", "cgraph")] {
         if let Some(b) = dom::closest(el, &format!("[data-{attr}]")) {
             let i = dom::data(&b, attr).unwrap_or_default();
-            if let Some(t) = dom::by_id(&format!("{target}-{i}")) {
+            let t = match target {
+                "cgraph" => graph_summary(&i),
+                _ => dom::by_id(&format!("{target}-{i}")),
+            };
+            if let Some(t) = t {
                 reveal(&t);
             }
             return;
@@ -1089,6 +1093,12 @@ pub fn show_on_canvas(app: &mut App, shows: &nav::OnCanvas) {
     }
 }
 
+/// The summary of graph `i` in the overview, or the start of its diffs
+/// when the summary leaves it out (a single graph).
+fn graph_summary(i: &str) -> Option<Element> {
+    dom::by_id(&format!("cgraph-{i}")).or_else(|| dom::by_id(&format!("cgitems-{i}")))
+}
+
 /// Clicks on review controls. Returns whether the click was handled.
 fn on_review_click(app: &mut App, el: &Element) -> bool {
     if let Some(c) = dom::closest(el, ".rvc") {
@@ -1100,7 +1110,7 @@ fn on_review_click(app: &mut App, el: &Element) -> bool {
             if app.s.view != View::Overview {
                 set_view(app, View::Overview);
             }
-            if let Some(g) = dom::by_id(&format!("cgraph-{i}")) {
+            if let Some(g) = graph_summary(&i) {
                 reveal(&g);
             }
         } else if dom::closest(el, "[data-rv-since]").is_some() {

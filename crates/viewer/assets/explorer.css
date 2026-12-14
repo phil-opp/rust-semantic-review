@@ -48,6 +48,12 @@
   --highlight: light-dark(#ffe48a, #6b5a12);
   --reviewed: light-dark(#0b7285, #4fc3d6);
   --reviewed-bg: light-dark(#e3f4f7, #12343a);
+  /* The overview's summary, and the start of each call graph's diffs,
+     which repeats the graph's summary: a blue tint, apart from the white
+     cards of the diffs. */
+  --summary-bg: light-dark(#e9f1fb, #172231);
+  --summary-border: light-dark(#b8cce6, #2f4561);
+  --summary-accent: light-dark(#3b6fb0, #6fa8e8);
   --unsafe: #ffd33d;
   --hazard: repeating-linear-gradient(-45deg, #f2c200 0 6px, #111111 6px 12px);
   --shadow: 0 1px 2px light-dark(rgba(31, 35, 40, 0.06), rgba(1, 4, 9, 0.6)),
@@ -1675,22 +1681,37 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    it, its heading kept in view while its items scroll past (at the top
    of the page's padding, which sticky positioning leaves out). The card
    stays inside the page's column, below the section's h2. */
-.cgi { --cgi-pad: 12px; margin: 0 0 32px; padding: 0 var(--cgi-pad) 2px; border: 1px solid var(--border); border-radius: 10px;
+.cgi { --cgi-pad: 12px; margin: 0 0 48px; padding: 0 var(--cgi-pad) 2px; border: 1px solid var(--border); border-radius: 10px;
   background: var(--bg); }
 /* A row body that is rendered once it comes near the view. */
 .irow > .lazy-body { grid-column: 1 / -1; min-height: 48px; }
+/* A graph's heading and the call tree under it start its section in the
+   summary's tint, with a bar on top, so that the start of the next graph
+   stands out among the white cards of the diffs. */
 .cgi-h { position: sticky; top: -22px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
-  margin: 0 calc(-1 * var(--cgi-pad)); padding: 8px var(--cgi-pad); border-radius: 9px 9px 0 0;
-  background: var(--bg); border-bottom: 1px solid var(--border); }
+  margin: -1px calc(-1 * var(--cgi-pad)) 0; padding: 10px var(--cgi-pad); border-radius: 10px 10px 0 0;
+  background: var(--summary-bg); border-top: 3px solid var(--summary-accent); border-bottom: 1px solid var(--summary-border); }
 /* The graph's structure, as part of the heading, but scrolling away. */
 .cgi-h:has(+ .cgi-sum) { border-bottom-color: transparent; }
-.irow.cgraph.cgi-sum { margin: 0 calc(-1 * var(--cgi-pad)) 12px; padding: 0 var(--cgi-pad) 10px; border: none; border-bottom: 1px solid var(--border); border-radius: 0;
-  background: var(--bg); }
+.irow.cgraph.cgi-sum { margin: 0 calc(-1 * var(--cgi-pad)) 12px; padding: 0 var(--cgi-pad) 10px; border: none; border-bottom: 1px solid var(--summary-border); border-radius: 0;
+  background: var(--summary-bg); }
 /* Links on the heading's gray: the light theme's link color falls below
    the WCAG AA contrast ratio there ("3 more" of a long call tree). */
 .cgi-h, .irow.cgraph.cgi-sum { --link: light-dark(#225380, #6fb3f2); }
-.cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
-.cgi-title code { font: 600 15px var(--mono); }
+.cgi-title { font: 600 17px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.cgi-title code { font: 600 17px var(--mono); }
+/* A graph's number, the same in its summary and on its diffs. */
+.gnum { display: inline-block; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box; border-radius: 11px;
+  background: var(--text); color: var(--bg); font: 600 12.5px/22px var(--sans); text-align: center; }
+.cgi-title .gnum { align-self: center; }
+.cgi-of { font: 400 13px var(--sans); color: var(--muted); }
+/* The summary by call graph and the public API changes, in a panel of
+   their own above the diffs. */
+.ov-summary { margin: 8px -16px 40px; padding: 4px 16px 16px; border: 1px solid var(--summary-border); border-radius: 12px;
+  background: var(--summary-bg); --link: light-dark(#225380, #6fb3f2); }
+.ov-summary > h2:first-child { margin-top: 12px; }
+.ov-summary .cg-pkg { background: light-dark(#dde8f5, #1d2a3b); border-color: var(--summary-border); }
+.ov-summary .cg-pkg .irow.cgraph, .ov-summary .cg-extra { --link: light-dark(#0969da, #58a6ff); }
 .cgi-acts { display: flex; gap: 4px; }
 /* In review mode, a card whose items are all reviewed starts folded. */
 .cgi-toggle { display: none; }
@@ -1699,7 +1720,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi-open .cgi-toggle .cgi-hide { display: inline; }
 .reviewing .cgi-done:not(.cgi-open) > :not(.cgi-h) { display: none; }
 .reviewing .cgi-done:not(.cgi-open) { padding-bottom: 0; }
-.reviewing .cgi-done:not(.cgi-open) > .cgi-h { border-bottom: none; border-radius: 9px; }
+.reviewing .cgi-done:not(.cgi-open) > .cgi-h { border-bottom: none; border-radius: 10px 10px 9px 9px; }
 .cgi-title .cgi-mod code, .cgraph .cg-roots .cgi-mod code { font: 400 14px var(--mono); color: var(--muted); }
 /* A list entry's module, after its name: quieter than the name. */
 .cg-facts .cgi-mod code { color: var(--muted); }
@@ -1728,6 +1749,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi .irow:has(> .iacts) > .ihead, .cgi .irow > .iacts { top: calc(var(--cgi-h, 41px) - 22px); }
 @media (max-width: 760px) {
   .cgi { --cgi-pad: 6px; }
+  .ov-summary { margin-inline: -6px; padding-inline: 6px; }
   .cgi-h { top: -14px; }
   .cgi .irow > .iacts { top: calc(var(--cgi-h, 41px) - 14px); }
 }
