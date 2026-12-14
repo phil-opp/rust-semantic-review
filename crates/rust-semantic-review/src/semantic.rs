@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -396,10 +397,10 @@ impl Resolver<'_> {
         };
         let rel = &item.info.file;
         let file_id = paths.file_id(vfs, rel)?;
-        let text = texts.get(paths.disk, rel)?.to_string();
+        let text = texts.get(paths.disk, rel)?;
         let position = |pos: LineCol| FilePosition {
             file_id,
-            offset: TextSize::from(to_offset(&text, pos) as u32),
+            offset: TextSize::from(text.offset(pos) as u32),
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
             ra.outgoing_calls(&call_config, position(item.name_pos.unwrap()))
@@ -422,8 +423,8 @@ impl Resolver<'_> {
             }
             for range in call.ranges {
                 if range.file_id == file_id {
-                    let start = to_linecol(&text, range.range.start().into());
-                    let end = to_linecol(&text, range.range.end().into());
+                    let start = text.linecol(range.range.start().into());
+                    let end = text.linecol(range.range.end().into());
                     ranges.push((start, end, target.clone(), def_pos(&call.target)));
                 }
             }
@@ -576,13 +577,13 @@ fn field_accesses(
             continue;
         };
         done.insert(ty.clone());
-        let Some(text) = texts.get(paths.disk, &item.info.file).map(str::to_string) else {
+        let Some(text) = texts.get(paths.disk, &item.info.file) else {
             continue;
         };
         for field in item.fields.iter().filter(|f| names.contains(&f.name)) {
             let position = FilePosition {
                 file_id,
-                offset: TextSize::from(to_offset(&text, field.pos) as u32),
+                offset: TextSize::from(text.offset(field.pos) as u32),
             };
             let result = catch_unwind(AssertUnwindSafe(|| ra.find_all_refs(position, &config)));
             let Ok(Ok(Some(results))) = result else {
@@ -598,7 +599,7 @@ fn field_accesses(
                 };
                 let in_file = spans.get(rel.as_str()).map_or(&[][..], Vec::as_slice);
                 for (range, _) in ranges {
-                    let pos = to_linecol(file_text, range.start().into());
+                    let pos = file_text.linecol(range.start().into());
                     // The innermost item around it: a method, not its impl.
                     let user = in_file
                         .iter()
@@ -783,7 +784,7 @@ fn describe_externals(d: &Describer, texts: &mut Texts, analysis: &mut Analysis)
         let Some(text) = texts.get(d.paths.disk, &rel) else {
             continue;
         };
-        let offset = TextSize::from(to_offset(text, pos) as u32);
+        let offset = TextSize::from(text.offset(pos) as u32);
         let position = FilePosition { file_id, offset };
         let result = catch_unwind(AssertUnwindSafe(|| {
             let nav = d.ra.goto_definition(position, d.goto_config).ok()??;
@@ -1150,7 +1151,7 @@ fn target_of(
     let Some(text) = texts.get(paths.disk, &rel) else {
         return Target::Other;
     };
-    let pos = to_linecol(text, start.into());
+    let pos = text.linecol(start.into());
     match by_name_pos.get(&(rel, pos)) {
         Some(id) => Target::Item(id.clone()),
         None => Target::Other,
@@ -1447,14 +1448,70 @@ fn vfs_path(path: &Path) -> Option<VfsPath> {
 
 /// File contents by path relative to the root, read on demand.
 #[derive(Default)]
-struct Texts(HashMap<String, Option<String>>);
+struct Texts(HashMap<String, Option<Rc<Text>>>);
 
 impl Texts {
-    fn get(&mut self, root: &Path, rel: &str) -> Option<&str> {
-        self.0
-            .entry(rel.to_string())
-            .or_insert_with(|| std::fs::read_to_string(root.join(rel)).ok())
-            .as_deref()
+    fn get(&mut self, root: &Path, rel: &str) -> Option<Rc<Text>> {
+        if let Some(text) = self.0.get(rel) {
+            return text.clone();
+        }
+        let text = std::fs::read_to_string(root.join(rel))
+            .ok()
+            .map(|t| Rc::new(Text::new(t)));
+        self.0.insert(rel.to_string(), text.clone());
+        text
+    }
+}
+
+/// A file's contents with the offsets of its lines, to convert between
+/// offsets and lines and columns without reading the file from its start
+/// each time: a function's call sites take a conversion each.
+struct Text {
+    text: String,
+    /// Where each line starts.
+    lines: Vec<usize>,
+}
+
+impl Text {
+    fn new(text: String) -> Self {
+        let lines = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        Text { text, lines }
+    }
+
+    /// As [`to_offset`].
+    fn offset(&self, pos: LineCol) -> usize {
+        let text = self.text.as_str();
+        let line_start = match pos.line.saturating_sub(1) {
+            0 => 0,
+            n => self.lines.get(n).copied().unwrap_or(text.len()),
+        };
+        let line = &text[line_start..];
+        line_start
+            + line
+                .char_indices()
+                .nth(pos.column)
+                .map_or(line.len(), |(i, _)| i)
+    }
+
+    /// As [`to_linecol`].
+    fn linecol(&self, offset: u32) -> LineCol {
+        let offset = (offset as usize).min(self.text.len());
+        // The lines that start at or before the offset; the first does.
+        let line = self.lines.partition_point(|&start| start <= offset);
+        LineCol {
+            line,
+            column: self.text[self.lines[line - 1]..offset].chars().count(),
+        }
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
     }
 }
 
@@ -1462,14 +1519,15 @@ impl Texts {
 /// that only forward to a trait impl, which rust-analyzer's "go to
 /// definition" finds: `into` (`From::from`), `try_into` (`TryFrom`),
 /// `to_string` (`Display::fmt`) and `parse` (`FromStr::from_str`).
-fn forwards(text: &str, pos: LineCol) -> bool {
-    let name: String = text[to_offset(text, pos)..]
+fn forwards(text: &Text, pos: LineCol) -> bool {
+    let name: String = text[text.offset(pos)..]
         .chars()
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .collect();
     matches!(name.as_str(), "into" | "try_into" | "to_string" | "parse")
 }
 
+#[cfg(test)]
 fn to_offset(text: &str, pos: LineCol) -> usize {
     let line_start: usize = text
         .split_inclusive('\n')
@@ -1545,5 +1603,20 @@ mod tests {
             assert_eq!(to_offset(text, lc), offset as usize, "{lc:?}");
         }
         assert_eq!(to_linecol(text, 18), LineCol { line: 3, column: 2 });
+        // The indexed conversions agree, also past the end.
+        for text in [text, "", "a", "a\n", "\n\né"] {
+            let indexed = Text::new(text.to_string());
+            for offset in (0..=text.len() as u32 + 1)
+                .filter(|&o| text.is_char_boundary((o as usize).min(text.len())))
+            {
+                let lc = to_linecol(text, offset);
+                assert_eq!(indexed.linecol(offset), lc, "{text:?} {offset}");
+                assert_eq!(indexed.offset(lc), to_offset(text, lc), "{text:?} {lc:?}");
+            }
+            for (line, column) in [(0, 0), (1, 9), (2, 0), (7, 3)] {
+                let lc = LineCol { line, column };
+                assert_eq!(indexed.offset(lc), to_offset(text, lc), "{text:?} {lc:?}");
+            }
+        }
     }
 }
