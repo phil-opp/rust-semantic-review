@@ -1532,9 +1532,9 @@ impl Data {
                 .find(|m| m.side == side && (m.start..m.start + m.len).contains(&(i as u32)))
         };
         // What the first line of a moved block says: where it went or came
-        // from. The other lines get an empty note as wide as the first (its
-        // text, hidden, in `data-w`), so that the rule on the left of the
-        // block's notes is one straight line.
+        // from. The other lines get the same note, hidden and without the
+        // link, so that they are exactly as wide as the first and the rule
+        // on the left of the block's notes is one straight line.
         let moved_note = |side: char, i: usize| -> String {
             let Some(m) = moved(side, i) else {
                 return String::new();
@@ -1544,30 +1544,32 @@ impl Data {
                 _ if m.extracted => "extracted from",
                 _ => "moved from",
             };
-            let other = self.item(&m.other).filter(|_| m.other != it.info.id);
-            if m.start as usize != i {
-                let text = match other {
-                    Some(o) => format!("{dir} {}, line {}", self.display_name(o), m.other_line),
-                    None => format!("{dir} line {}", m.other_line),
-                };
-                return format!(
-                    r#"<span class="mv-note mv-cont" data-w="{}"></span>"#,
-                    esc(&text)
-                );
-            }
-            let target = match other {
-                Some(o) => format!(
-                    r#"<a class="ref" data-id="{}" data-kind="{}" data-path="{}"{}>{}</a>, line {}"#,
-                    esc(&o.info.id),
-                    o.info.kind.css(),
-                    esc(&o.info.id),
-                    crate::nav::item_href(&o.info.id),
-                    esc_name(&self.display_name(o)),
-                    m.other_line
-                ),
-                None => format!("line {}", m.other_line),
+            let first = m.start as usize == i;
+            let target = match self.item(&m.other) {
+                Some(o) if m.other != it.info.id => {
+                    let name = esc_name(&self.display_name(o));
+                    let line = m.other_line;
+                    if first {
+                        format!(
+                            r#"<a class="ref" data-id="{}" data-kind="{}" data-path="{}"{}>{name}</a>, line {line}"#,
+                            esc(&o.info.id),
+                            o.info.kind.css(),
+                            esc(&o.info.id),
+                            crate::nav::item_href(&o.info.id),
+                        )
+                    } else {
+                        format!("<span>{name}</span>, line {line}")
+                    }
+                }
+                _ => format!("line {}", m.other_line),
             };
-            format!(r#"<span class="mv-note"><span class="mv-t">{dir} {target}</span></span>"#)
+            if first {
+                format!(r#"<span class="mv-note"><span class="mv-t">{dir} {target}</span></span>"#)
+            } else {
+                format!(
+                    r#"<span class="mv-note mv-cont"><span class="mv-t" aria-hidden="true">{dir} {target}</span></span>"#
+                )
+            }
         };
         // Changed lines with their changed words marked. Moved lines are
         // shown whole.
