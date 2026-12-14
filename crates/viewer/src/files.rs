@@ -2956,6 +2956,7 @@ mod tests {
             (' ', "}"),
             ('@', "9 7"),
             ('+', "fn h() {"),
+            ('+', "    h2();"),
             ('+', "}"),
         ]
         .into_iter()
@@ -2966,29 +2967,19 @@ mod tests {
         let rail = |class: &str, at: usize| {
             format!(r#"<span class="rail {class}" style="--rail-at: {at}ch"></span>"#)
         };
-        // The removed `if` block's braces, with a rail beside its lines;
-        // `f`'s are unchanged on both sides, and `g()` is on one line.
+        // The removed `if` block's braces, with a rail beside the line
+        // inside it; `f`'s are unchanged on both sides, and `g()` is on one
+        // line.
         assert_eq!(codes[1], "fn f() {");
-        assert_eq!(
-            codes[2],
-            rail("del first", 4) + r#"    if a <b class="br" data-br="o1-0">{</b>"#
-        );
+        assert_eq!(codes[2], r#"    if a <b class="br" data-br="o1-0">{</b>"#);
         assert_eq!(codes[3], rail("del", 4) + "        g();");
-        assert_eq!(
-            codes[4],
-            rail("del last", 4) + r#"    <b class="br" data-br="o1-0">}</b>"#
-        );
+        assert_eq!(codes[4], r#"    <b class="br" data-br="o1-0">}</b>"#);
         assert_eq!(codes[5], "    g();");
         // The next hunk has ids of its own. Its block is only added, with
         // no removed line in it, so its rail is the lighter kind.
-        assert_eq!(
-            codes[8],
-            rail("add only first", 0) + r#"fn h() <b class="br" data-br="n2-0">{</b>"#
-        );
-        assert_eq!(
-            codes[9],
-            rail("add only last", 0) + r#"<b class="br" data-br="n2-0">}</b>"#
-        );
+        assert_eq!(codes[8], r#"fn h() <b class="br" data-br="n2-0">{</b>"#);
+        assert_eq!(codes[9], rail("add only", 0) + "    h2();");
+        assert_eq!(codes[10], r#"<b class="br" data-br="n2-0">}</b>"#);
     }
 
     #[test]

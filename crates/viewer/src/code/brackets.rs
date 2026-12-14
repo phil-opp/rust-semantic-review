@@ -12,9 +12,12 @@
 //! both braces on changed lines and at least one of them marked (or on a
 //! line that changed as a whole, or after a marked keyword that says what
 //! kind of block it is, as an `if` that became a `let … else`), also gets
-//! a rail: a bracket at the left of its lines, at the indentation of its
-//! first line, so that it can be seen which lines it held without looking
-//! for its `}`.
+//! a rail: a line down its inner lines, below the first character of its
+//! opening line, so that it can be seen which lines it held without looking
+//! for its `}`. The rail stays off the opening and closing lines: drawn
+//! beside their text, it would look like part of their indentation, so
+//! that a line between two blocks at the same indentation would seem to be
+//! indented further than its neighbours.
 
 use super::docs_diff::{html_tokens, is_tag, is_text, quoted_tokens};
 
@@ -184,6 +187,8 @@ pub enum Side {
 /// The rails of the lines of a diff as shown: for each line, the HTML that
 /// goes before its code. `rails` are the rails of the two sides, with each
 /// first and last line as an index into the lines shown, and their side.
+/// A rail is drawn on the lines between its first and last line only, so a
+/// block with no line inside it gets none.
 pub fn rails_html(len: usize, rails: &[(Rail, Side)]) -> Vec<String> {
     let mut out = vec![String::new(); len];
     for &(r, side) in rails {
@@ -191,17 +196,15 @@ pub fn rails_html(len: usize, rails: &[(Rail, Side)]) -> Vec<String> {
             && rails.iter().any(|&(o, s)| {
                 s == Side::AddedOnly && o != r && o.first <= r.first && r.last <= o.last
             });
-        for (k, line) in out.iter_mut().enumerate().take(r.last + 1).skip(r.first) {
+        for line in out.iter_mut().take(r.last).skip(r.first + 1) {
             line.push_str(&format!(
-                r#"<span class="rail {}{}{}{}" style="--rail-at: {}ch"></span>"#,
+                r#"<span class="rail {}{}" style="--rail-at: {}ch"></span>"#,
                 match side {
                     Side::Removed => "del",
                     Side::Added => "add",
                     Side::AddedOnly => "add only",
                 },
                 if inner { " inner" } else { "" },
-                if k == r.first { " first" } else { "" },
-                if k == r.last { " last" } else { "" },
                 r.indent
             ));
         }
@@ -410,14 +413,28 @@ mod tests {
                 Side::Removed,
             )],
         );
+        // Only on the line inside the block, not beside its braces.
         assert_eq!(
-            html[0],
-            r#"<span class="rail del first" style="--rail-at: 4ch"></span>"#
+            html,
+            [
+                "",
+                r#"<span class="rail del" style="--rail-at: 4ch"></span>"#,
+                "",
+            ]
         );
-        assert_eq!(
-            html[2],
-            r#"<span class="rail del last" style="--rail-at: 4ch"></span>"#
+        // A block with no line inside it has none.
+        let html = rails_html(
+            2,
+            &[(
+                Rail {
+                    first: 0,
+                    last: 1,
+                    indent: 0,
+                },
+                Side::Added,
+            )],
         );
+        assert_eq!(html, ["", ""]);
     }
 
     #[test]
@@ -428,19 +445,19 @@ mod tests {
             indent: 0,
         };
         let html = rails_html(
-            4,
+            5,
             &[
-                (rail(0, 3), Side::AddedOnly),
-                (rail(1, 2), Side::AddedOnly),
-                (rail(1, 2), Side::Added),
+                (rail(0, 4), Side::AddedOnly),
+                (rail(1, 3), Side::AddedOnly),
+                (rail(1, 3), Side::Added),
             ],
         );
         assert_eq!(
-            html[1],
+            html[2],
             [
                 r#"<span class="rail add only" style="--rail-at: 0ch"></span>"#,
-                r#"<span class="rail add only inner first" style="--rail-at: 0ch"></span>"#,
-                r#"<span class="rail add first" style="--rail-at: 0ch"></span>"#,
+                r#"<span class="rail add only inner" style="--rail-at: 0ch"></span>"#,
+                r#"<span class="rail add" style="--rail-at: 0ch"></span>"#,
             ]
             .concat()
         );
