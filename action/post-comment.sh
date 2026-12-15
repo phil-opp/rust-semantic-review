@@ -10,10 +10,10 @@
 # numbers for the page, for the list of breaking changes), SINCE_URL,
 # SINCE_ARTIFACT_ID and SINCE_SUMMARY of the page of the changes since the
 # previous comment (empty without one), HEAD, SINCE (the `since:` line of
-# the tool, empty without `--since`), RANGE_DIFF_URL, RANGE_DIFF_ARTIFACT_ID
-# and RANGE_DIFF_COUNTS (the tool's `range-diff:` counts) of the range diff
-# since the previous comment's commit (empty without a rebase, merge or
-# force push), PREVIOUS (the previous comment's
+# the tool, empty without `--since`), RANGE_DIFF_COUNTS (the tool's
+# `range-diff:` counts of the range diff since the previous comment's
+# commit, which is on the page's overview; empty without a rebase, merge
+# or force push), PREVIOUS (the previous comment's
 # commit), PREVIOUS_ID, PREVIOUS_NODE_ID and PREVIOUS_STATE (see
 # previous-comment.sh), RETENTION_DAYS, RUN_URL and RUN_ID (the run that
 # analyzed HEAD, whose saved analysis the next run can reuse, see
@@ -29,14 +29,22 @@ page_link() {
 PAGE=$(page_link "$URL" "$ARTIFACT_ID")
 SINCE_PAGE=
 if [ -n "$SINCE_URL" ]; then SINCE_PAGE=$(page_link "$SINCE_URL" "$SINCE_ARTIFACT_ID"); fi
-# The range diff is a plain page, without permalinks. Left out if its
-# counts are malformed (see range-diff.jq).
+# The range diff is on the page's overview (`#/overview/range-diff`). Left
+# out if its counts are malformed (see range-diff.jq).
+RANGE_DIFF_URL=
 RANGE_DIFF_SUMMARY=
-if [ -n "${RANGE_DIFF_URL:-}" ]; then
-  RANGE_DIFF_SUMMARY=$(jq -r -f "$(dirname "$0")/range-diff.jq" <<< "${RANGE_DIFF_COUNTS:-null}" 2>/dev/null) \
-    || { echo "::warning::The range diff's counts are malformed: the range diff is not linked."; RANGE_DIFF_SUMMARY=; }
+if [ -n "${RANGE_DIFF_COUNTS:-}" ]; then
+  if RANGE_DIFF_SUMMARY=$(jq -r -f "$(dirname "$0")/range-diff.jq" <<< "$RANGE_DIFF_COUNTS" 2>/dev/null); then
+    if [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+      RANGE_DIFF_URL="$URL#~$ARTIFACT_ID/overview/range-diff"
+    else
+      RANGE_DIFF_URL="$URL#/overview/range-diff"
+    fi
+  else
+    echo "::warning::The range diff's counts are malformed: the range diff is not linked."
+    RANGE_DIFF_SUMMARY=
+  fi
 fi
-if [ -z "$RANGE_DIFF_SUMMARY" ]; then RANGE_DIFF_URL=; fi
 
 # The breaking changes, with links into the page (see breaking.jq).
 breaking=$(jq -r --arg url "$URL" --arg id "$ARTIFACT_ID" -f "$(dirname "$0")/breaking.jq" <<< "${COUNTS:-null}")
@@ -113,7 +121,7 @@ history='[]'
 range_diff=
 if [ -n "$RANGE_DIFF_URL" ]; then
   range_diff=$(jq -nc --arg from "$PREVIOUS" --arg to "$HEAD" --arg url "$RANGE_DIFF_URL" \
-    --arg summary "$RANGE_DIFF_SUMMARY" --arg expires "$(expiry "${RANGE_DIFF_ARTIFACT_ID:-}")" \
+    --arg summary "$RANGE_DIFF_SUMMARY" --arg expires "$expires" \
     '{$from, $to, $url, $summary} + (if $expires != "" then {$expires} else {} end)')
 elif [ -n "$PREVIOUS_ID" ] && [ "$PREVIOUS" = "$HEAD" ]; then
   range_diff=$(jq -c --arg head "$HEAD" '.range_diff | select(type == "object" and .to == $head)' <<< "$PREVIOUS_STATE")

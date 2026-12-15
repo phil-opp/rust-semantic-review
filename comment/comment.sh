@@ -133,26 +133,18 @@ case "$SINCE" in
   *) SINCE= ;;
 esac
 
-# The range diff since the previous comment's commit, which must be the
-# one the analysis started from, like the page of the changes since then.
-# Its counts are checked when its summary is made (see
-# action/range-diff.jq).
-RANGE_DIFF_URL=
-RANGE_DIFF_ARTIFACT_ID=
+# The counts of the range diff on the page's overview, since the previous
+# comment's commit, which must be the one the analysis started from, like
+# the page of the changes since then. They are checked when its summary is
+# made (see action/range-diff.jq).
 RANGE_DIFF_COUNTS=
-if [ -n "$PREVIOUS" ] && [ "$(jq -r '.previous' "$dir/data.json")" = "$PREVIOUS" ] \
-  && [ "$(jq '.range_diff' "$dir/data.json")" != null ]; then
-  range_diff_page=$(artifact "rust-semantic-review-$PR-${HEAD:0:7}-range-diff.html")
-  if [ -n "$range_diff_page" ]; then
-    RANGE_DIFF_ARTIFACT_ID=$(jq -r '.id' <<< "$range_diff_page")
-    RANGE_DIFF_URL="$SERVER/$REPO/actions/runs/$RUN_ID/artifacts/$RANGE_DIFF_ARTIFACT_ID"
-    RANGE_DIFF_COUNTS=$(jq -c '.range_diff' "$dir/data.json")
-  fi
+if [ -n "$PREVIOUS" ] && [ "$(jq -r '.previous' "$dir/data.json")" = "$PREVIOUS" ]; then
+  RANGE_DIFF_COUNTS=$(jq -c '.range_diff // empty' "$dir/data.json")
 fi
 
 COMMENT_ONLY=true POST=true RETENTION_DAYS='' \
   URL=$URL ARTIFACT_ID=$ARTIFACT_ID SUMMARY=$SUMMARY COUNTS=$COUNTS \
   SINCE=$SINCE SINCE_URL=$SINCE_URL SINCE_ARTIFACT_ID=$SINCE_ARTIFACT_ID SINCE_SUMMARY=$SINCE_SUMMARY \
-  RANGE_DIFF_URL=$RANGE_DIFF_URL RANGE_DIFF_ARTIFACT_ID=$RANGE_DIFF_ARTIFACT_ID RANGE_DIFF_COUNTS=$RANGE_DIFF_COUNTS \
+  RANGE_DIFF_COUNTS=$RANGE_DIFF_COUNTS \
   PREVIOUS=$PREVIOUS PREVIOUS_ID=$PREVIOUS_ID PREVIOUS_NODE_ID=$PREVIOUS_NODE_ID PREVIOUS_STATE=$PREVIOUS_STATE \
   "$GITHUB_ACTION_PATH/../action/post-comment.sh"

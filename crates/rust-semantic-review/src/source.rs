@@ -86,9 +86,6 @@ pub struct Checkout {
     pub git: Option<GitRange>,
     /// What changed since an earlier commit of the PR (`pr --since`).
     pub since: Option<Since>,
-    /// The range diff of the PR's commits since that earlier commit, after
-    /// a rebase, a merge of the base branch or a force push.
-    pub range_diff: Option<crate::range_diff::RangeDiff>,
     /// The git tree of the head, for PRs: an analysis of it can be reused
     /// for any commit with the same tree (see [`crate::reuse`]).
     pub head_tree: Option<String>,
@@ -152,7 +149,6 @@ impl Checkout {
             files,
             git: None,
             since: None,
-            range_diff: None,
             head_tree: None,
             stage: None,
             staged: None,
@@ -248,7 +244,6 @@ impl Checkout {
                 prefix,
             }),
             since: None,
-            range_diff: None,
             head_tree: None,
             stage: None,
             staged: None,
@@ -384,15 +379,12 @@ impl Checkout {
         // force push took it off every branch.
         let range_diff = since.and_then(|rev| {
             let branch = format!("origin/{base_ref}");
-            let repo = format!("{owner}/{repo}");
             let prev = rev_parse(&git_dir, rev).ok()?;
-            crate::range_diff::compute(
-                &git_dir, &repo, number, &prev, &branch, &base_rev, &head_rev,
-            )
-            .unwrap_or_else(|e| {
-                eprintln!("warning: no range diff since {}: {e:#}", short(rev));
-                None
-            })
+            crate::range_diff::compute(&git_dir, &prev, &branch, &base_rev, &head_rev)
+                .unwrap_or_else(|e| {
+                    eprintln!("warning: no range diff since {}: {e:#}", short(rev));
+                    None
+                })
         });
         let since = since_changes;
         sanitize(&base_dir, trust)?;
@@ -431,6 +423,7 @@ impl Checkout {
                 since: None,
                 threads,
                 saved_marks,
+                range_diff,
             }),
             // The PR identifies the project.
             project: None,
@@ -442,7 +435,6 @@ impl Checkout {
                 prefix: String::new(),
             }),
             since,
-            range_diff,
             head_tree: Some(head_tree),
             stage: None,
             staged: None,

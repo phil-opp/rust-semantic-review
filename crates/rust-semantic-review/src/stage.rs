@@ -329,7 +329,6 @@ pub fn checkout(repo: &Path, untracked: bool, trust: Trust) -> Result<Checkout> 
         files,
         git: None,
         since: None,
-        range_diff: None,
         head_tree: None,
         staged,
         _temp: Some(temp),
