@@ -1533,13 +1533,19 @@ impl Data {
         };
         // What the first line of a moved block says, on a line of its own
         // above the line: where the block went or came from. The other
-        // lines get an empty note, for the rule along the block.
+        // lines get an empty note, for the rule along the block, which
+        // ends in a hook on the last one.
         let moved_note = |side: char, i: usize| -> String {
             let Some(m) = moved(side, i) else {
                 return String::new();
             };
+            let last = if (m.start + m.len) as usize == i + 1 {
+                " mv-last"
+            } else {
+                ""
+            };
             if m.start as usize != i {
-                return r#"<span class="mv-note mv-cont"></span>"#.to_string();
+                return format!(r#"<span class="mv-note mv-cont{last}"></span>"#);
             }
             let dir = match side {
                 '-' => "moved to",
@@ -1558,7 +1564,9 @@ impl Data {
                 ),
                 _ => format!("line {}", m.other_line),
             };
-            format!(r#"<span class="mv-note"><span class="mv-t">{dir} {target}</span></span>"#)
+            format!(
+                r#"<span class="mv-note{last}"><span class="mv-t">{dir} {target}</span></span>"#
+            )
         };
         // Changed lines with their changed words marked. Moved lines are
         // shown whole.
