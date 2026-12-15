@@ -41,8 +41,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use web_sys::Element;
 
-/// Rows of a graph shown before the rest is folded.
-const SHOWN_ROWS: usize = 12;
 /// Roots named in a graph's heading. The others are counted, "+2 more",
 /// and named in that count's tooltip: the graph's call tree lists them
 /// all right below. Three names made headings wrap over several lines.
@@ -1706,32 +1704,9 @@ pub fn graph_html(
     let calls = if single.is_some() {
         String::new()
     } else {
-        let shown: String = g
-            .rows
-            .iter()
-            .enumerate()
-            .take(SHOWN_ROWS)
-            .map(row)
-            .collect();
-        let folded = if g.rows.len() > SHOWN_ROWS {
-            let rest: String = g
-                .rows
-                .iter()
-                .enumerate()
-                .skip(SHOWN_ROWS)
-                .map(row)
-                .collect();
-            format!(
-                r#"<details class="cg-fold"><summary>{} more</summary><ul class="cg-tree">{rest}</ul></details>"#,
-                g.rows.len() - SHOWN_ROWS
-            )
-        } else {
-            String::new()
-        };
-        fact(
-            "Calls",
-            &format!(r#"<ul class="cg-tree">{shown}</ul>{folded}"#),
-        )
+        // Every call, unfolded: the calls are what the graph is about.
+        let rows: String = g.rows.iter().enumerate().map(row).collect();
+        fact("Calls", &format!(r#"<ul class="cg-tree">{rows}</ul>"#))
     };
     let (code, tests) = graph_ids(d, g);
     let state = if alone {
@@ -1740,31 +1715,16 @@ pub fn graph_html(
         crate::review::split_group_html(&code, &tests)
     };
     let ids: Vec<&str> = code.iter().chain(&tests).copied().collect();
-    // "Graph 2 of 5", so that a graph's summary and its card of diffs
-    // can be matched up. The card's heading says it already.
-    let number = if in_section {
+    let count = if count.is_empty() {
         String::new()
     } else {
-        format!("Graph {} of {n}", i + 1)
-    };
-    let count = match (number.is_empty(), count.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => format!(r#"<span class="dim">{number}</span>"#),
-        (true, false) => format!(r#"<span class="dim">{count}</span>"#),
-        (false, false) => format!(r#"<span class="dim">{number} · {count}</span>"#),
+        format!(r#"<span class="dim">{count}</span>"#)
     };
     let reached = entries_html(d, g, home);
-    if in_section {
-        // Under the section's heading, which names the graph: only its
-        // structure, since its types and tests follow as cards.
-        return format!(
-            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}{state}</div><div class="cg-facts">{calls}{reached}</div></div>"#,
-        );
-    }
-    let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
     // A sketch of the graph on the canvas, but not on a phone, which opens
-    // a graph in the call view instead.
-    let sketch = if single.is_some() || crate::narrow() {
+    // a graph in the call view instead. In the summary, or with one graph,
+    // which the summary leaves out, at the start of its diffs.
+    let sketch = if single.is_some() || crate::narrow() || (in_section && n > 1) {
         String::new()
     } else {
         let via: Vec<(&str, &str)> = g
@@ -1780,8 +1740,22 @@ pub fn graph_html(
         let rows: Vec<String> = g.rows.iter().map(|r| r.id.clone()).collect();
         crate::canvas::preview_html(d, i, &rows, &via)
     };
+    if in_section {
+        // Under the section's heading, which names the graph: only its
+        // structure, since its types and tests follow as cards.
+        return format!(
+            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}{state}</div><div class="cg-facts">{calls}{reached}</div>{sketch}</div>"#,
+        );
+    }
+    let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
+    // The graph's number, so that its summary and its card of diffs can be
+    // matched up.
+    let number = format!(
+        r#"<span class="gnum" title="Graph {0} of {n}">{0}</span>"#,
+        i + 1
+    );
     format!(
-        r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}<span class="cg-roots">{head}{more_roots}</span></div>
+        r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}{number}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
         <div class="cg-sub">{count}{state}</div>
         <div class="cg-facts">{calls}{}{}{reached}</div>{sketch}</div>"#,
@@ -2027,7 +2001,9 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     // its name, and those of each of its targets under the target's.
     let n = gs.graphs.len();
     let mut graphs = String::new();
-    let mut start = 0;
+    // A single graph is left out: the heading of its diffs below shows
+    // the same, with its sketch.
+    let mut start = if n == 1 { n } else { 0 };
     while start < n {
         // The graphs of a package (all of them when not grouped): up to
         // the next package heading.
@@ -2085,6 +2061,9 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         )
         + &extra("Removed", &gs.removed, "")
         + &tests;
+    if graphs.is_empty() && extras.is_empty() {
+        return String::new();
+    }
     format!(
         r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
         crate::help::html(if gs.by_crate {
