@@ -1714,7 +1714,8 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi-title { font: 600 17px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .cgi-title code { font: 600 17px var(--mono); }
 /* A graph's number, the same in its summary and on its diffs. */
-.gnum { display: inline-block; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box; border-radius: 11px;
+/* Wide enough for two digits, so that names after graphs 9 and 10 line up. */
+.gnum { display: inline-block; min-width: 28px; height: 22px; padding: 0 6px; box-sizing: border-box; border-radius: 11px;
   background: var(--text); color: var(--bg); font: 600 12.5px/22px var(--sans); text-align: center; }
 .cgi-title .gnum { align-self: center; }
 .cgi-of { font: 400 13px var(--sans); color: var(--muted); }

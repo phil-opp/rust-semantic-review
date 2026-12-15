@@ -1987,8 +1987,13 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
     let note = match gs.graphs.len() {
         0 => "no function changed".to_string(),
         n => format!(
-            "{n} graph{} · {fns} function{} changed{}",
-            if n == 1 { "" } else { "s" },
+            "{} · {fns} function{} changed{}",
+            // A single graph is shown with its diffs only: say where.
+            if n == 1 {
+                "1 graph, shown with its diffs below".to_string()
+            } else {
+                format!("{n} graphs")
+            },
             if fns == 1 { "" } else { "s" },
             if new > 0 {
                 format!(", {new} new")
@@ -2065,7 +2070,13 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
         return String::new();
     }
     format!(
-        r#"<h2>Summary by call graph <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
+        r#"<h2>{} <span class="h-note">{note}</span> {}</h2>{graphs}{extras}"#,
+        // Without the graph, the lists below are no summary "by call graph".
+        if n == 1 {
+            "Summary"
+        } else {
+            "Summary by call graph"
+        },
         crate::help::html(if gs.by_crate {
             "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. A graph of more than 40 functions is split at the functions that a part of it is reached only through. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
         } else {
