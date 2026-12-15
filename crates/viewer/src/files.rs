@@ -352,7 +352,9 @@ fn link_brackets(lines: &[SourceLine], codes: &mut [String]) {
                 (r, side)
             }));
         }
-        let rails = rails_html(hunk.len(), &rails);
+        let rails = rails_html(hunk.len(), &rails, |k, side| {
+            hunk[k].0 != if side == Side::Removed { '+' } else { '-' }
+        });
         for (k, sides) in per_line.iter().enumerate() {
             let i = range.start + k;
             codes[i] = rails[k].clone() + &wrap(&codes[i], &line_ids(sides), false);

@@ -1947,13 +1947,20 @@ impl Data {
             );
             if split {
                 (
-                    crate::code::brackets::rails_html(rows.len(), &o),
-                    crate::code::brackets::rails_html(rows.len(), &n),
+                    crate::code::brackets::rails_html(rows.len(), &o, |_, _| true),
+                    crate::code::brackets::rails_html(rows.len(), &n, |_, _| true),
                 )
             } else {
                 let both: Vec<_> = o.into_iter().chain(n).collect();
                 (
-                    crate::code::brackets::rails_html(rows.len(), &both),
+                    // A rail skips the other side's lines; reformatted
+                    // lines, shown only in their new form, are on both.
+                    crate::code::brackets::rails_html(rows.len(), &both, |r, side| match rows[r] {
+                        (o, Some(b)) if side == Side::Removed => {
+                            o.is_some() || rf_new.contains_key(&b)
+                        }
+                        (o, n) => if side == Side::Removed { o } else { n }.is_some(),
+                    }),
                     vec![String::new(); rows.len()],
                 )
             }

@@ -975,11 +975,14 @@ b.br { font-weight: inherit; }
    the lines inside it, below the first character of its opening line, like
    an indent guide. It stays off the opening and closing lines, so that it
    doesn't look like part of their indentation (see `code::brackets`). A
-   removed block's is a few pixels further left than an added one's, so
-   that the two don't cover each other where they overlap. */
+   removed and an added rail that share lines, as where an inline diff
+   shows a block's old and new version around the lines they share, stand
+   apart, the removed one left, so that neither covers the other. */
 .ln:has(> .rail) { position: relative; }
-.ln > .rail { position: absolute; top: 0; bottom: 0; width: 0; margin-left: calc(var(--rail-at) - 2px); border-left: 2px solid var(--removed); pointer-events: none; }
-.ln > .rail.add { margin-left: calc(var(--rail-at) + 3px); border-color: var(--added); }
+.ln > .rail { position: absolute; top: 0; bottom: 0; width: 0; margin-left: calc(var(--rail-at) + 2px); border-left: 2px solid var(--added); pointer-events: none; }
+.ln > .rail.del { border-color: var(--removed); }
+.ln > .rail.del.beside { margin-left: calc(var(--rail-at) - 1px); }
+.ln > .rail.add.beside { margin-left: calc(var(--rail-at) + 4px); }
 /* In code that is only added, with no removed line in the block, the rail
    adds less than the indentation already shows: it is lighter, and lighter
    still inside another such block. */

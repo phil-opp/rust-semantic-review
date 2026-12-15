@@ -188,23 +188,49 @@ pub enum Side {
 /// goes before its code. `rails` are the rails of the two sides, with each
 /// first and last line as an index into the lines shown, and their side.
 /// A rail is drawn on the lines between its first and last line only, so a
-/// block with no line inside it gets none.
-pub fn rails_html(len: usize, rails: &[(Rail, Side)]) -> Vec<String> {
+/// block with no line inside it gets none, and only on those of them that
+/// `on_side` says are lines of its side: in an inline diff, a removed
+/// block's rail skips the added lines shown among its lines, which aren't
+/// in it, and runs beside no text of the other side.
+///
+/// A removed and an added rail at the same indentation that share a line
+/// are both `beside`, drawn a little apart so that neither covers the
+/// other; any other rail is centered below its column.
+pub fn rails_html(
+    len: usize,
+    rails: &[(Rail, Side)],
+    on_side: impl Fn(usize, Side) -> bool,
+) -> Vec<String> {
+    let lines: Vec<Vec<usize>> = rails
+        .iter()
+        .map(|&(r, side)| {
+            (r.first + 1..r.last)
+                .filter(|&k| on_side(k, side))
+                .collect()
+        })
+        .collect();
     let mut out = vec![String::new(); len];
-    for &(r, side) in rails {
+    for (i, &(r, side)) in rails.iter().enumerate() {
         let inner = side == Side::AddedOnly
             && rails.iter().any(|&(o, s)| {
                 s == Side::AddedOnly && o != r && o.first <= r.first && r.last <= o.last
             });
-        for line in out.iter_mut().take(r.last).skip(r.first + 1) {
-            line.push_str(&format!(
-                r#"<span class="rail {}{}" style="--rail-at: {}ch"></span>"#,
+        let removed = side == Side::Removed;
+        let beside = rails.iter().zip(&lines).any(|(&(o, s), l)| {
+            (s == Side::Removed) != removed
+                && o.indent == r.indent
+                && l.iter().any(|k| lines[i].contains(k))
+        });
+        for &k in &lines[i] {
+            out[k].push_str(&format!(
+                r#"<span class="rail {}{}{}" style="--rail-at: {}ch"></span>"#,
                 match side {
                     Side::Removed => "del",
                     Side::Added => "add",
                     Side::AddedOnly => "add only",
                 },
                 if inner { " inner" } else { "" },
+                if beside { " beside" } else { "" },
                 r.indent
             ));
         }
@@ -412,6 +438,7 @@ mod tests {
                 },
                 Side::Removed,
             )],
+            |_, _| true,
         );
         // Only on the line inside the block, not beside its braces.
         assert_eq!(
@@ -433,6 +460,7 @@ mod tests {
                 },
                 Side::Added,
             )],
+            |_, _| true,
         );
         assert_eq!(html, ["", ""]);
     }
@@ -451,6 +479,7 @@ mod tests {
                 (rail(1, 3), Side::AddedOnly),
                 (rail(1, 3), Side::Added),
             ],
+            |_, _| true,
         );
         assert_eq!(
             html[2],
@@ -460,6 +489,60 @@ mod tests {
                 r#"<span class="rail add" style="--rail-at: 0ch"></span>"#,
             ]
             .concat()
+        );
+    }
+
+    #[test]
+    fn inline_rails_skip_the_other_sides_lines_and_stand_apart_where_they_meet() {
+        // Inline: a removed block (lines 0 to 4) and an added one (lines 1
+        // to 6) at the same indentation, with the added block's first line
+        // (1) among the removed block's lines and the removed block's last
+        // line (4) among the added one's. Lines 2 and 3 are on both sides.
+        let sides = [(true, false), (false, true), (true, true), (true, true)];
+        let sides = [&sides[..], &[(true, false), (false, true), (false, true)]].concat();
+        let rail = |first, last| Rail {
+            first,
+            last,
+            indent: 4,
+        };
+        let html = rails_html(
+            7,
+            &[(rail(0, 4), Side::Removed), (rail(1, 6), Side::Added)],
+            |k, side| {
+                if side == Side::Removed {
+                    sides[k].0
+                } else {
+                    sides[k].1
+                }
+            },
+        );
+        let del = r#"<span class="rail del beside" style="--rail-at: 4ch"></span>"#;
+        let add = r#"<span class="rail add beside" style="--rail-at: 4ch"></span>"#;
+        assert_eq!(
+            html,
+            [
+                String::new(),
+                String::new(),
+                del.to_string() + add,
+                del.to_string() + add,
+                String::new(),
+                add.to_string(),
+                String::new(),
+            ]
+        );
+        // Without a line in common, neither is beside the other.
+        let html = rails_html(
+            6,
+            &[(rail(0, 2), Side::Removed), (rail(3, 5), Side::Added)],
+            |_, _| true,
+        );
+        assert_eq!(
+            html[1],
+            r#"<span class="rail del" style="--rail-at: 4ch"></span>"#
+        );
+        assert_eq!(
+            html[4],
+            r#"<span class="rail add" style="--rail-at: 4ch"></span>"#
         );
     }
 
