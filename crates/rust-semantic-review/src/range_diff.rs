@@ -265,26 +265,28 @@ pub fn summary(c: &Counts) -> String {
 }
 
 const STYLE: &str = r#"
-:root { color-scheme: light dark; --add: #1a7f37; --del: #cf222e; --add-bg: #dafbe1; --del-bg: #ffebe9; --muted: #59636e; --line: #d1d9e0; }
+:root { color-scheme: light dark; --changed: #9a6700; --add: #1a7f37; --del: #cf222e; --add-bg: #dafbe1; --del-bg: #ffebe9; --muted: #59636e; --line: #d1d9e0; }
 @media (prefers-color-scheme: dark) {
-  :root { --add: #3fb950; --del: #f85149; --add-bg: #12261e; --del-bg: #2d1214; --muted: #9198a1; --line: #3d444d; }
+  :root { --changed: #d29922; --add: #3fb950; --del: #f85149; --add-bg: #12261e; --del-bg: #2d1214; --muted: #9198a1; --line: #3d444d; }
 }
 body { font: 15px/1.5 system-ui, sans-serif; max-width: 70rem; margin: 2rem auto; padding: 0 1rem; }
 h1 { font-size: 1.3rem; }
 a { color: inherit; }
 code, pre { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .legend { color: var(--muted); }
-.legend > span { margin-right: 1rem; }
+.legend > span { margin-right: 1rem; white-space: nowrap; }
 .pair { margin-top: 1rem; padding: .3rem 0; border-top: 1px solid var(--line); }
 .mark { display: inline-block; width: 1.4em; text-align: center; font-weight: bold; border-radius: 3px; }
 .subject { font-weight: 600; }
 .what { color: var(--muted); font-size: .9em; }
 .same .mark { color: var(--muted); }
-.changed .mark { color: #9a6700; }
+.changed .mark { color: var(--changed); }
 .new .mark { color: var(--add); }
 .dropped .mark { color: var(--del); }
 pre { margin: .3rem 0 0; padding: .5rem 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
-pre > span { display: block; min-height: 1.45em; padding: 0 .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A hanging indent keeps the two diff markers in a column of their own
+   when a long line wraps. */
+pre > span { display: block; min-height: 1.45em; padding: 0 .8rem 0 calc(.8rem + 2ch); text-indent: -2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .add { background: var(--add-bg); color: var(--add); }
 .del { background: var(--del-bg); color: var(--del); }
 .hunk { color: var(--muted); }
