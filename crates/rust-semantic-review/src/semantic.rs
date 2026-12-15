@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -127,11 +128,22 @@ pub fn refine(
         let dir = std::fs::canonicalize(dir)?;
         let rel_dir = dir.strip_prefix(&root).unwrap_or(&dir).to_path_buf();
         let started = Instant::now();
+        // What a workspace that has to be loaded again resolved.
+        let mut stale = None;
         let updated = match cache.0.remove(&rel_dir) {
             Some(mut ws) => match ws.update(&root, trust) {
                 Ok(true) => Some(ws),
                 // Dropped before the next load, to not hold both at once.
-                _ => None,
+                // Freeing a large workspace's database takes seconds: on
+                // a thread of its own, it is done while `cargo metadata`
+                // runs for the next load.
+                result => {
+                    if matches!(result, Ok(false)) {
+                        stale = ws.take_stale();
+                    }
+                    std::thread::spawn(move || drop(ws));
+                    None
+                }
             },
             None => None,
         };
@@ -139,15 +151,24 @@ pub fn refine(
         let ws = match updated {
             Some(ws) => ws,
             None => match load(&dir, trust, target_dir, threads) {
-                Ok((host, vfs, folders)) => Workspace {
-                    host,
-                    vfs,
-                    folders,
-                    vfs_root: root.clone(),
-                    current: root.clone(),
-                    affected: None,
-                    resolved: HashMap::new(),
-                },
+                Ok((host, vfs, folders)) => {
+                    let mut ws = Workspace {
+                        host,
+                        vfs,
+                        folders,
+                        vfs_root: root.clone(),
+                        current: root.clone(),
+                        affected: None,
+                        resolved: HashMap::new(),
+                        described: HashMap::new(),
+                    };
+                    if let Some(stale) = stale {
+                        ws.carry_over(stale, |id| {
+                            analysis.items.get(id).map(|i| i.info.file.as_str())
+                        });
+                    }
+                    ws
+                }
                 Err(e) => {
                     let rel = rel_dir.display().to_string();
                     let rel = if rel.is_empty() { ".".to_string() } else { rel };
@@ -247,7 +268,7 @@ pub fn refine(
         };
         let ra = host.analysis();
         let describer = Describer::new(&ra, host.raw_database(), vfs, (paths, depth), &goto_config);
-        describe_externals(&describer, &mut texts, analysis);
+        ws.described = describe_externals(&describer, &mut texts, &ws.described, analysis);
         describe_methods(&describer, ext_methods, analysis);
         stats.load_secs += (loaded - started).as_secs_f64();
         stats.calls_secs += (called - loaded).as_secs_f64();
@@ -396,10 +417,10 @@ impl Resolver<'_> {
         };
         let rel = &item.info.file;
         let file_id = paths.file_id(vfs, rel)?;
-        let text = texts.get(paths.disk, rel)?.to_string();
+        let text = texts.get(paths.disk, rel)?;
         let position = |pos: LineCol| FilePosition {
             file_id,
-            offset: TextSize::from(to_offset(&text, pos) as u32),
+            offset: TextSize::from(text.offset(pos) as u32),
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
             ra.outgoing_calls(&call_config, position(item.name_pos.unwrap()))
@@ -422,8 +443,8 @@ impl Resolver<'_> {
             }
             for range in call.ranges {
                 if range.file_id == file_id {
-                    let start = to_linecol(&text, range.range.start().into());
-                    let end = to_linecol(&text, range.range.end().into());
+                    let start = text.linecol(range.range.start().into());
+                    let end = text.linecol(range.range.end().into());
                     ranges.push((start, end, target.clone(), def_pos(&call.target)));
                 }
             }
@@ -576,13 +597,13 @@ fn field_accesses(
             continue;
         };
         done.insert(ty.clone());
-        let Some(text) = texts.get(paths.disk, &item.info.file).map(str::to_string) else {
+        let Some(text) = texts.get(paths.disk, &item.info.file) else {
             continue;
         };
         for field in item.fields.iter().filter(|f| names.contains(&f.name)) {
             let position = FilePosition {
                 file_id,
-                offset: TextSize::from(to_offset(&text, field.pos) as u32),
+                offset: TextSize::from(text.offset(field.pos) as u32),
             };
             let result = catch_unwind(AssertUnwindSafe(|| ra.find_all_refs(position, &config)));
             let Ok(Ok(Some(results))) = result else {
@@ -598,7 +619,7 @@ fn field_accesses(
                 };
                 let in_file = spans.get(rel.as_str()).map_or(&[][..], Vec::as_slice);
                 for (range, _) in ranges {
-                    let pos = to_linecol(file_text, range.start().into());
+                    let pos = file_text.linecol(range.start().into());
                     // The innermost item around it: a method, not its impl.
                     let user = in_file
                         .iter()
@@ -763,7 +784,16 @@ impl<'a> Describer<'a> {
 /// (the standard library and dependencies): rust-analyzer's hover at one
 /// place that names each of them gives its declaration and docs. Only
 /// what the analyzed code refers to is looked up, not whole crates.
-fn describe_externals(d: &Describer, texts: &mut Texts, analysis: &mut Analysis) {
+///
+/// `kept` has the descriptions that still hold from the previous tree
+/// (see [`Workspace::described`]); returns those of this tree.
+fn describe_externals(
+    d: &Describer,
+    texts: &mut Texts,
+    kept: &Described,
+    analysis: &mut Analysis,
+) -> Described {
+    let mut described = Described::new();
     // One place in the code per external path.
     let mut sites: BTreeMap<String, (String, LineCol)> = BTreeMap::new();
     for item in analysis.items.values() {
@@ -777,26 +807,44 @@ fn describe_externals(d: &Describer, texts: &mut Texts, analysis: &mut Analysis)
         if analysis.externals.contains_key(&path) {
             continue;
         }
-        let Some(file_id) = d.paths.file_id(d.vfs, &rel) else {
+        if let Some((_, _, ext)) = kept.get(&path).filter(|(r, p, _)| *r == rel && *p == pos) {
+            if let Some(ext) = ext {
+                analysis.externals.insert(path.clone(), ext.clone());
+            }
+            described.insert(path, (rel, pos, ext.clone()));
             continue;
-        };
-        let Some(text) = texts.get(d.paths.disk, &rel) else {
-            continue;
-        };
-        let offset = TextSize::from(to_offset(text, pos) as u32);
-        let position = FilePosition { file_id, offset };
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let nav = d.ra.goto_definition(position, d.goto_config).ok()??;
-            let [nav] = nav.info.as_slice() else {
-                return None;
-            };
-            d.describe(nav, d.hover(position)?)
-                .filter(|ext| describes(ext, &path))
-        }));
-        if let Ok(Some(ext)) = result {
-            analysis.externals.insert(path, ext);
         }
+        let ext = describe_external(d, texts, &path, &rel, pos);
+        if let Some(ext) = &ext {
+            analysis.externals.insert(path.clone(), ext.clone());
+        }
+        described.insert(path, (rel, pos, ext));
     }
+    described
+}
+
+/// The description of the item outside the analyzed crates that `path`
+/// names at `pos` in the file `rel`.
+fn describe_external(
+    d: &Describer,
+    texts: &mut Texts,
+    path: &str,
+    rel: &str,
+    pos: LineCol,
+) -> Option<External> {
+    let file_id = d.paths.file_id(d.vfs, rel)?;
+    let text = texts.get(d.paths.disk, rel)?;
+    let offset = TextSize::from(text.offset(pos) as u32);
+    let position = FilePosition { file_id, offset };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let nav = d.ra.goto_definition(position, d.goto_config).ok()??;
+        let [nav] = nav.info.as_slice() else {
+            return None;
+        };
+        d.describe(nav, d.hover(position)?)
+            .filter(|ext| describes(ext, path))
+    }));
+    result.ok()?
 }
 
 /// Describes the methods outside the analyzed crates that method calls
@@ -1150,7 +1198,7 @@ fn target_of(
     let Some(text) = texts.get(paths.disk, &rel) else {
         return Target::Other;
     };
-    let pos = to_linecol(text, start.into());
+    let pos = text.linecol(start.into());
     match by_name_pos.get(&(rel, pos)) {
         Some(id) => Target::Item(id.clone()),
         None => Target::Other,
@@ -1169,6 +1217,15 @@ fn target_of(
 #[derive(Default)]
 pub struct Cache(HashMap<PathBuf, Workspace>);
 
+impl Cache {
+    /// Forgets the workspaces without freeing them, at the end of a run:
+    /// freeing a large workspace's database takes seconds, and the
+    /// process is about to exit.
+    pub fn leak(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.0));
+    }
+}
+
 /// A loaded workspace.
 struct Workspace {
     host: AnalysisHost,
@@ -1183,9 +1240,109 @@ struct Workspace {
     affected: Option<HashSet<Crate>>,
     /// The functions' calls in the previous tree, by item.
     resolved: HashMap<String, Resolved>,
+    /// After [`Workspace::carry_over`], what the previous tree's
+    /// workspace found for the external paths whose site is in a crate
+    /// that is the same in this tree; then what this tree's found.
+    described: Described,
+}
+
+/// What [`describe_externals`] found for each external path: the site it
+/// asked rust-analyzer at (a file and a position) and the description, if
+/// any.
+type Described = HashMap<String, (String, LineCol, Option<External>)>;
+
+/// What a workspace resolved for a tree, kept when the next tree needs a
+/// new load (its project model changed: a manifest, the lock file, …),
+/// for [`Workspace::carry_over`].
+struct Stale {
+    /// The functions' calls, by item.
+    resolved: HashMap<String, Resolved>,
+    /// The files that the calls' `ext_methods` are defined in: their
+    /// paths, relative to the tree (true) or absolute.
+    files: HashMap<ra_ap_vfs::FileId, (bool, PathBuf)>,
+    /// The fingerprints of the crates of each file of the tree (see
+    /// [`file_prints`]).
+    prints: HashMap<String, Vec<u64>>,
+    described: Described,
 }
 
 impl Workspace {
+    /// Takes what the workspace resolved out of it, to keep it without
+    /// the database.
+    fn take_stale(&mut self) -> Option<Stale> {
+        let prints = file_prints(&self.host, &self.vfs, &self.vfs_root)?;
+        let mut files = HashMap::new();
+        for (file, _) in self.resolved.values().flat_map(|r| r.ext_methods.values()) {
+            files.entry(*file).or_insert_with(|| {
+                let path = self.vfs.file_path(*file).to_string();
+                match Path::new(&path).strip_prefix(&self.vfs_root) {
+                    Ok(rel) => (true, rel.to_path_buf()),
+                    Err(_) => (false, PathBuf::from(path)),
+                }
+            });
+        }
+        Some(Stale {
+            resolved: std::mem::take(&mut self.resolved),
+            files,
+            prints,
+            described: std::mem::take(&mut self.described),
+        })
+    }
+
+    /// After a new load: takes over what the previous tree's workspace
+    /// resolved for the functions of the crates that are the same in
+    /// both, down to their dependencies (see [`file_prints`]). They are
+    /// then kept like those of an updated workspace's unaffected crates.
+    /// `file_of` gives the file of an item in this tree.
+    fn carry_over<'a>(&mut self, stale: Stale, file_of: impl Fn(&str) -> Option<&'a str>) {
+        let Some(prints) = file_prints(&self.host, &self.vfs, &self.vfs_root) else {
+            return;
+        };
+        // The stale files in this workspace's file system.
+        let files: HashMap<ra_ap_vfs::FileId, Option<ra_ap_vfs::FileId>> = stale
+            .files
+            .iter()
+            .map(|(old, (in_tree, path))| {
+                let path = if *in_tree {
+                    self.vfs_root.join(path)
+                } else {
+                    path.clone()
+                };
+                let new = vfs_path(&path).and_then(|p| self.vfs.file_id(&p));
+                (*old, new.map(|(id, _)| id))
+            })
+            .collect();
+        for (id, mut resolved) in stale.resolved {
+            let same = file_of(&id).is_some_and(|file| {
+                prints
+                    .get(file)
+                    .is_some_and(|p| stale.prints.get(file) == Some(p))
+            });
+            if !same {
+                continue;
+            }
+            let mut found = true;
+            for (file, _) in resolved.ext_methods.values_mut() {
+                match files.get(file).copied().flatten() {
+                    Some(new) => *file = new,
+                    None => found = false,
+                }
+            }
+            if found {
+                self.resolved.insert(id, resolved);
+            }
+        }
+        let same = |file: &str| {
+            prints
+                .get(file)
+                .is_some_and(|p| stale.prints.get(file) == Some(p))
+        };
+        self.described = stale.described;
+        self.described.retain(|_, (file, ..)| same(file));
+        // No crate of a function taken over is affected by a change.
+        self.affected = Some(HashSet::new());
+    }
+
     /// Gives the workspace the files of the tree `root`. False when that
     /// takes loading it again: when a file changed that the project model
     /// comes from (a manifest, the lock file, Cargo's or the toolchain's
@@ -1264,9 +1421,132 @@ impl Workspace {
             );
         }
         self.affected = Some(affected);
+        // The database still has what the descriptions take: they are
+        // made again.
+        self.described.clear();
         self.current = root.to_path_buf();
         Ok(true)
     }
+}
+
+/// For each Rust file of the tree `root` (by its path in it), the sorted
+/// fingerprints of the crates it is part of. A crate's fingerprint is a
+/// hash of everything that rust-analyzer's analysis of its code depends
+/// on: its files' paths and contents, its edition, `cfg`s, environment
+/// and toolchain, and its dependencies' names and fingerprints. Paths
+/// inside the tree are relative to it, so two checkouts of the same code
+/// give the same fingerprints. A crate outside the tree (of the registry
+/// or the toolchain) is taken to have the contents its path says.
+/// `None` if rust-analyzer fails.
+fn file_prints(host: &AnalysisHost, vfs: &Vfs, root: &Path) -> Option<HashMap<String, Vec<u64>>> {
+    use ra_ap_ide_db::base_db::{SourceDatabase, all_crates};
+    use std::hash::{Hash, Hasher};
+    let db = host.raw_database();
+    let root_str = root.to_str()?.to_string();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let in_tree = |file| {
+            let path = vfs.file_path(file).to_string();
+            Path::new(&path)
+                .strip_prefix(root)
+                .ok()
+                .map(|rel| rel.to_string_lossy().into_owned())
+                .ok_or(path)
+        };
+        // Absolute paths of the tree in the crates' data (the manifest
+        // directory in the environment, …).
+        let norm = |s: String| s.replace(&root_str, "<tree>");
+        let mut done: HashMap<Crate, u64> = HashMap::new();
+        // Dependencies first: a crate's are in `done` when it is hashed.
+        fn order(
+            db: &ra_ap_ide_db::RootDatabase,
+            krate: Crate,
+            seen: &mut HashSet<Crate>,
+            out: &mut Vec<Crate>,
+        ) {
+            if !seen.insert(krate) {
+                return;
+            }
+            for dep in &krate.data(db).dependencies {
+                order(db, dep.crate_id, seen, out);
+            }
+            out.push(krate);
+        }
+        let (mut seen, mut sorted) = (HashSet::new(), Vec::new());
+        for &krate in all_crates(db).iter() {
+            order(db, krate, &mut seen, &mut sorted);
+        }
+        for krate in sorted {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let data = krate.data(db);
+            let source_root = db.file_source_root(data.root_file_id).source_root_id(db);
+            let source_root = db.source_root(source_root).source_root(db);
+            match in_tree(data.root_file_id) {
+                Err(path) if source_root.is_library => path.hash(&mut h),
+                root_file => {
+                    root_file.hash(&mut h);
+                    let mut files: Vec<_> = source_root.iter().map(|f| (in_tree(f), f)).collect();
+                    files.sort();
+                    for (path, file) in files {
+                        path.hash(&mut h);
+                        db.file_text(file).text(db).hash(&mut h);
+                    }
+                }
+            }
+            norm(format!(
+                "{:?} {:?} {:?} {} {:?} {:?} {:?} {:?}",
+                data.edition,
+                data.origin,
+                data.crate_attrs,
+                data.is_proc_macro,
+                data.proc_macro_cwd,
+                krate.cfg_options(db),
+                krate.env(db),
+                krate.workspace_data(db),
+            ))
+            .hash(&mut h);
+            let mut deps: Vec<_> = data
+                .dependencies
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.to_string(),
+                        done.get(&d.crate_id).copied(),
+                        d.is_prelude(),
+                        d.is_sysroot(),
+                    )
+                })
+                .collect();
+            deps.sort();
+            deps.hash(&mut h);
+            done.insert(krate, h.finish());
+        }
+        let ra = host.analysis();
+        let mut out = HashMap::new();
+        for (file, path) in vfs.iter() {
+            let Some(rel) = path
+                .as_path()
+                .and_then(|p| Path::new(p.as_str()).strip_prefix(root).ok())
+            else {
+                continue;
+            };
+            if rel.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let mut prints: Vec<u64> = ra
+                .relevant_crates_for(file)
+                .ok()?
+                .iter()
+                .filter_map(|c| done.get(c).copied())
+                .collect();
+            prints.sort();
+            prints.dedup();
+            if !prints.is_empty() {
+                out.insert(rel.to_string_lossy().into_owned(), prints);
+            }
+        }
+        Some(out)
+    }));
+    result.ok()?
 }
 
 /// Whether a file at `rel` may be a target that Cargo finds by its path:
@@ -1447,14 +1727,70 @@ fn vfs_path(path: &Path) -> Option<VfsPath> {
 
 /// File contents by path relative to the root, read on demand.
 #[derive(Default)]
-struct Texts(HashMap<String, Option<String>>);
+struct Texts(HashMap<String, Option<Rc<Text>>>);
 
 impl Texts {
-    fn get(&mut self, root: &Path, rel: &str) -> Option<&str> {
-        self.0
-            .entry(rel.to_string())
-            .or_insert_with(|| std::fs::read_to_string(root.join(rel)).ok())
-            .as_deref()
+    fn get(&mut self, root: &Path, rel: &str) -> Option<Rc<Text>> {
+        if let Some(text) = self.0.get(rel) {
+            return text.clone();
+        }
+        let text = std::fs::read_to_string(root.join(rel))
+            .ok()
+            .map(|t| Rc::new(Text::new(t)));
+        self.0.insert(rel.to_string(), text.clone());
+        text
+    }
+}
+
+/// A file's contents with the offsets of its lines, to convert between
+/// offsets and lines and columns without reading the file from its start
+/// each time: a function's call sites take a conversion each.
+struct Text {
+    text: String,
+    /// Where each line starts.
+    lines: Vec<usize>,
+}
+
+impl Text {
+    fn new(text: String) -> Self {
+        let lines = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        Text { text, lines }
+    }
+
+    /// As [`to_offset`].
+    fn offset(&self, pos: LineCol) -> usize {
+        let text = self.text.as_str();
+        let line_start = match pos.line.saturating_sub(1) {
+            0 => 0,
+            n => self.lines.get(n).copied().unwrap_or(text.len()),
+        };
+        let line = &text[line_start..];
+        line_start
+            + line
+                .char_indices()
+                .nth(pos.column)
+                .map_or(line.len(), |(i, _)| i)
+    }
+
+    /// As [`to_linecol`].
+    fn linecol(&self, offset: u32) -> LineCol {
+        let offset = (offset as usize).min(self.text.len());
+        // The lines that start at or before the offset; the first does.
+        let line = self.lines.partition_point(|&start| start <= offset);
+        LineCol {
+            line,
+            column: self.text[self.lines[line - 1]..offset].chars().count(),
+        }
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
     }
 }
 
@@ -1462,14 +1798,15 @@ impl Texts {
 /// that only forward to a trait impl, which rust-analyzer's "go to
 /// definition" finds: `into` (`From::from`), `try_into` (`TryFrom`),
 /// `to_string` (`Display::fmt`) and `parse` (`FromStr::from_str`).
-fn forwards(text: &str, pos: LineCol) -> bool {
-    let name: String = text[to_offset(text, pos)..]
+fn forwards(text: &Text, pos: LineCol) -> bool {
+    let name: String = text[text.offset(pos)..]
         .chars()
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .collect();
     matches!(name.as_str(), "into" | "try_into" | "to_string" | "parse")
 }
 
+#[cfg(test)]
 fn to_offset(text: &str, pos: LineCol) -> usize {
     let line_start: usize = text
         .split_inclusive('\n')
@@ -1545,5 +1882,20 @@ mod tests {
             assert_eq!(to_offset(text, lc), offset as usize, "{lc:?}");
         }
         assert_eq!(to_linecol(text, 18), LineCol { line: 3, column: 2 });
+        // The indexed conversions agree, also past the end.
+        for text in [text, "", "a", "a\n", "\n\né"] {
+            let indexed = Text::new(text.to_string());
+            for offset in (0..=text.len() as u32 + 1)
+                .filter(|&o| text.is_char_boundary((o as usize).min(text.len())))
+            {
+                let lc = to_linecol(text, offset);
+                assert_eq!(indexed.linecol(offset), lc, "{text:?} {offset}");
+                assert_eq!(indexed.offset(lc), to_offset(text, lc), "{text:?} {lc:?}");
+            }
+            for (line, column) in [(0, 0), (1, 9), (2, 0), (7, 3)] {
+                let lc = LineCol { line, column };
+                assert_eq!(indexed.offset(lc), to_offset(text, lc), "{text:?} {lc:?}");
+            }
+        }
     }
 }

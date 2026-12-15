@@ -2139,10 +2139,14 @@ pub fn used_by_html(gs: &Graphs, id: &str, attr: &str) -> String {
 /// the types and constants, or the changed tests and test helpers that
 /// reach it.
 /// On hover over a box of a graph's sketch or a function in its Calls
-/// list, marks both.
+/// list, marks both, and in the sketch the lines of its calls and the
+/// boxes at their other ends.
 pub fn sketch_hover(el: &Element) {
     for h in crate::dom::query_all(".sk-hot") {
         crate::dom::toggle_class(&h, "sk-hot", false);
+    }
+    for h in crate::dom::query_all(".sk-linked") {
+        crate::dom::toggle_class(&h, "sk-linked", false);
     }
     let Some(on) = crate::dom::closest(el, ".cg-sketch [data-id], .cgraph .cg-tree a.ref[data-id]")
     else {
@@ -2157,12 +2161,30 @@ pub fn sketch_hover(el: &Element) {
     if graph.query_selector(".cg-sketch").ok().flatten().is_none() {
         return;
     }
-    for x in crate::dom::query_all_in(
-        &graph.into(),
-        ".cg-sketch [data-id], .cg-tree a.ref[data-id]",
-    ) {
+    let graph: web_sys::Node = graph.into();
+    let mut n = None;
+    for x in crate::dom::query_all_in(&graph, ".cg-sketch [data-id], .cg-tree a.ref[data-id]") {
         if crate::dom::data(&x, "id").as_deref() == Some(id.as_str()) {
             crate::dom::toggle_class(&x, "sk-hot", true);
+            n = n.or(crate::dom::data(&x, "n"));
+        }
+    }
+    let Some(n) = n else { return };
+    let mut linked = Vec::new();
+    for line in crate::dom::query_all_in(&graph, ".cg-sketch path[data-a]") {
+        let (a, b) = (crate::dom::data(&line, "a"), crate::dom::data(&line, "b"));
+        if a.as_ref() == Some(&n) || b.as_ref() == Some(&n) {
+            crate::dom::toggle_class(&line, "sk-hot", true);
+            // Drawn last, over the gray lines that share its lane.
+            if let Some(parent) = line.parent_node() {
+                let _ = parent.append_child(&line);
+            }
+            linked.extend(if a.as_ref() == Some(&n) { b } else { a });
+        }
+    }
+    for x in crate::dom::query_all_in(&graph, ".cg-sketch .sk-card[data-n]") {
+        if crate::dom::data(&x, "n").is_some_and(|m| m != n && linked.contains(&m)) {
+            crate::dom::toggle_class(&x, "sk-linked", true);
         }
     }
 }

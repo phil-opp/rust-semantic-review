@@ -1297,7 +1297,7 @@ thread_local! {
 
 /// With the mouse over a card (or none), shows its connectors in front and
 /// dims the others, so that they can be followed where many run side by
-/// side.
+/// side, and outlines the cards they connect it to.
 pub(super) fn hover(h: Hover) {
     let changed = HOVERED.with(|cur| {
         let changed = *cur.borrow() != h;
@@ -1325,6 +1325,8 @@ fn show_hovered(h: &Hover) {
         .map(|g| g.to_string())
         .collect();
     let mut any = false;
+    // The cards at the other end of the hovered card's connectors.
+    let mut linked = Vec::new();
     for el in dom::query_all("#edges .conn") {
         let (a, b) = (dom::data(&el, "a"), dom::data(&el, "b"));
         let hot = if button {
@@ -1335,15 +1337,22 @@ fn show_hovered(h: &Hover) {
         } else {
             card.is_some() && (a == card || b == card)
         };
+        if hot && !button {
+            linked.extend(if a == card { b } else { a });
+        }
         any |= hot;
         dom::toggle_class(&el, "hot", hot);
     }
     dom::toggle_class(&edges, "focus", any);
     for el in dom::query_all("#cards .card") {
-        let opened = dom::data(&el, "gid")
+        let gid = dom::data(&el, "gid");
+        let opened = gid
+            .as_ref()
             .and_then(|g| g.parse::<u32>().ok())
             .is_some_and(|g| h.opened.contains(&g));
         dom::toggle_class(&el, "opened-hover", opened);
+        let link = gid.is_some_and(|g| linked.contains(&g) && Some(&g) != card.as_ref());
+        dom::toggle_class(&el, "linked-hover", link);
     }
 }
 
