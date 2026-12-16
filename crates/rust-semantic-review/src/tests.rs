@@ -2933,10 +2933,12 @@ fn crate_lines_changed(it: &model::Item) -> Vec<String> {
 }
 
 /// The analysis of `to` with the workspace loaded for `from` and then
-/// given `to`'s files, and how many workspaces were updated instead of
-/// loaded.
+/// given `to`'s files, and the statistics of that analysis.
 #[cfg(feature = "semantic")]
-fn analyze_semantic_after(from: &Path, to: &Path) -> (crate::analyze::Analysis, usize) {
+fn analyze_semantic_after(
+    from: &Path,
+    to: &Path,
+) -> (crate::analyze::Analysis, crate::semantic::Stats) {
     let mut cache = Default::default();
     let mut refine = |dir: &Path| {
         let mut analysis = Analyzer::run(dir, &crate::source::find_crates(dir));
@@ -2951,7 +2953,7 @@ fn analyze_semantic_after(from: &Path, to: &Path) -> (crate::analyze::Analysis, 
             &mut analysis,
         )
         .unwrap();
-        (analysis, stats.updated)
+        (analysis, stats)
     };
     refine(from);
     refine(to)
@@ -2966,8 +2968,11 @@ fn updated_workspace_matches_a_fresh_load() {
     let json = |a: &crate::analyze::Analysis| serde_json::to_value(a).unwrap();
     for (from, to) in [("base", "head"), ("head", "base")] {
         let (from, to) = (fixture(from), fixture(to));
-        let (updated, n) = analyze_semantic_after(&from, &to);
-        assert_eq!(n, 1, "the workspace is updated, not loaded again");
+        let (updated, stats) = analyze_semantic_after(&from, &to);
+        assert_eq!(
+            stats.updated, 1,
+            "the workspace is updated, not loaded again"
+        );
         assert_eq!(json(&updated), json(&analyze_semantic(&to)));
     }
 }
@@ -2980,8 +2985,8 @@ fn added_target_loads_the_workspace_again() {
     let lib = ("src/lib.rs", "pub fn f() {}\n");
     let base = write_crate(&[lib]);
     let head = write_crate(&[lib, ("tests/it.rs", "#[test]\nfn t() {\n    t::f();\n}\n")]);
-    let (updated, n) = analyze_semantic_after(base.path(), head.path());
-    assert_eq!(n, 0);
+    let (updated, stats) = analyze_semantic_after(base.path(), head.path());
+    assert_eq!(stats.updated, 0);
     assert!(
         updated.items["test:it::t"]
             .info
@@ -2989,6 +2994,39 @@ fn added_target_loads_the_workspace_again() {
             .iter()
             .any(|c| c.to == "t::f")
     );
+}
+
+/// An updated workspace keeps the descriptions of external items named
+/// in crates that no change can affect, and describes the others again:
+/// here `b` changed, so the description asked in `b` is made again and
+/// the one asked in `c` is kept. Either way they are those of a fresh
+/// load.
+#[cfg(feature = "semantic")]
+#[test]
+fn updated_workspace_keeps_the_descriptions_of_unaffected_crates() {
+    let c = (
+        "c/src/lib.rs",
+        "pub fn larger(x: u32, y: u32) -> u32 { std::cmp::max(x, y) }\n",
+    );
+    let b = |extra: &str| {
+        format!(
+            "pub fn total() -> u32 {{ std::cmp::min(a::length().get(), local()) }}\n\
+             fn local() -> u32 {{ 2 }}\n{extra}"
+        )
+    };
+    let base = write_workspace(&[c, ("b/src/lib.rs", &b(""))]);
+    let head = write_workspace(&[c, ("b/src/lib.rs", &b("fn more() {}\n"))]);
+    let (analysis, stats) = analyze_semantic_after(base.path(), head.path());
+    assert_eq!(
+        stats.updated, 1,
+        "the workspace is updated, not loaded again"
+    );
+    assert_eq!(stats.kept_descriptions, 1);
+    let json = |a: &crate::analyze::Analysis| serde_json::to_value(a).unwrap();
+    assert_eq!(json(&analysis), json(&analyze_semantic(head.path())));
+    for path in ["std::cmp::max", "std::cmp::min"] {
+        assert!(analysis.externals.contains_key(path), "{path} is described");
+    }
 }
 
 /// Writes a workspace of three crates: `b` depends on `a`, `c` on
