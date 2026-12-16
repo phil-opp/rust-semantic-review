@@ -1322,9 +1322,13 @@ body:not(.reviewing) .card-rv:has(.rvc.open) { display: none; }
 .pr-desc { margin: 12px 0 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
 .pr-desc > summary { cursor: pointer; padding: 6px 12px; font-weight: 600; }
 .pr-desc > .docs { padding: 0 16px 8px; border-top: 1px solid var(--border); max-height: 480px; overflow: auto; }
-/* The range diff of the PR's commits (range_diff.rs). */
-.rd > .rd-body { padding: 0 12px 10px; border-top: 1px solid var(--border); }
-.rd-range { margin: 8px 0; }
+/* The range diff of the PR's commits (range_diff.rs): the overview's line
+   that leads to it, and its view. */
+.rd-link { display: block; padding: 6px 12px; color: inherit; text-decoration: none; }
+.rd-link:hover { border-color: var(--link); }
+.rd-go { float: right; color: var(--link); }
+.page .rd-h { margin: 16px 0 6px; }
+.rd-range { margin: 0 0 12px; }
 .rd-list { list-style: none; margin: 0; padding: 0; }
 .rd-pair { padding: 5px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .rd-mark { display: inline-block; width: 1.4em; font-weight: 700; text-align: center; }

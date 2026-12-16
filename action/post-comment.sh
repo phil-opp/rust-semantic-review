@@ -12,7 +12,7 @@
 # previous comment (empty without one), HEAD, SINCE (the `since:` line of
 # the tool, empty without `--since`), RANGE_DIFF_COUNTS (the tool's
 # `range-diff:` counts of the range diff since the previous comment's
-# commit, which is on the page's overview; empty without a rebase, merge
+# commit, which is a view of the page; empty without a rebase, merge
 # or force push), PREVIOUS (the previous comment's
 # commit), PREVIOUS_ID, PREVIOUS_NODE_ID and PREVIOUS_STATE (see
 # previous-comment.sh), RETENTION_DAYS, RUN_URL and RUN_ID (the run that
@@ -29,16 +29,16 @@ page_link() {
 PAGE=$(page_link "$URL" "$ARTIFACT_ID")
 SINCE_PAGE=
 if [ -n "$SINCE_URL" ]; then SINCE_PAGE=$(page_link "$SINCE_URL" "$SINCE_ARTIFACT_ID"); fi
-# The range diff is on the page's overview (`#/overview/range-diff`). Left
+# The range diff is a view of the page (`#/range-diff`). Left
 # out if its counts are malformed (see range-diff.jq).
 RANGE_DIFF_URL=
 RANGE_DIFF_SUMMARY=
 if [ -n "${RANGE_DIFF_COUNTS:-}" ]; then
   if RANGE_DIFF_SUMMARY=$(jq -r -f "$(dirname "$0")/range-diff.jq" <<< "$RANGE_DIFF_COUNTS" 2>/dev/null); then
     if [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
-      RANGE_DIFF_URL="$URL#~$ARTIFACT_ID/overview/range-diff"
+      RANGE_DIFF_URL="$URL#~$ARTIFACT_ID/range-diff"
     else
-      RANGE_DIFF_URL="$URL#/overview/range-diff"
+      RANGE_DIFF_URL="$URL#/range-diff"
     fi
   else
     echo "::warning::The range diff's counts are malformed: the range diff is not linked."

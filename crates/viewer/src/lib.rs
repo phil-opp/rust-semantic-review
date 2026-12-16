@@ -62,6 +62,10 @@ pub enum View {
     Canvas,
     Calls,
     Space,
+    /// The range diff of the PR's commits alone (see `range_diff.rs`),
+    /// which has no button of its own: the PR comment and the overview
+    /// link it.
+    RangeDiff,
 }
 
 impl View {
@@ -72,6 +76,7 @@ impl View {
             View::Canvas => "canvas",
             View::Calls => "calls",
             View::Space => "space",
+            View::RangeDiff => "range-diff",
         }
     }
 
@@ -82,6 +87,7 @@ impl View {
             View::Canvas,
             View::Calls,
             View::Space,
+            View::RangeDiff,
         ]
         .into_iter()
         .find(|v| v.name() == name)
@@ -269,6 +275,7 @@ pub fn set_view_at(app: &mut App, view: View, anchor: Option<nav::Anchor>) {
         View::Canvas => canvas::render(app),
         View::Calls => calls::render(app),
         View::Space => space::show(app),
+        View::RangeDiff => range_diff::show(app),
     }
     pages::render_sidebar(app);
     pages::sync_header_title();
@@ -1903,12 +1910,6 @@ fn anchor_el(view: View, anchor: &nav::Anchor) -> Option<Element> {
     let sec = dom::by_id(&format!("view-{}", view.name()))?;
     match anchor {
         nav::Anchor::Item(id) => item_row_in(&sec, id),
-        // Opened, since it is linked to be read (the PR comment links it).
-        nav::Anchor::RangeDiff => {
-            let el = dom::by_id(range_diff::ID)?;
-            let _ = el.set_attribute("open", "");
-            Some(el)
-        }
         nav::Anchor::File(path) => {
             let sec: web_sys::Node = sec.into();
             dom::query_all_in(&sec, ".ientry.file[data-file]")

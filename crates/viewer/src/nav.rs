@@ -52,9 +52,6 @@ pub enum Anchor {
     Item(String),
     /// A changed file's entry on the overview, by its path.
     File(String),
-    /// The range diff of the PR's commits on the overview (see
-    /// `range_diff.rs`), which the PR comment links.
-    RangeDiff,
 }
 
 /// The anchor of the page that the app shows, with the page it is on.
@@ -92,6 +89,8 @@ pub enum Route {
     /// The call view, focused on an item.
     Calls(Option<String>),
     Space,
+    /// The range diff of the PR's commits (see `range_diff.rs`).
+    RangeDiff,
 }
 
 impl Route {
@@ -100,7 +99,6 @@ impl Route {
             None => String::new(),
             Some(Anchor::Item(id)) => format!("/item/{}", enc(id)),
             Some(Anchor::File(path)) => format!("/file/{}", enc(path)),
-            Some(Anchor::RangeDiff) => "/range-diff".to_string(),
         };
         match self {
             Route::Overview(None) => "#/".to_string(),
@@ -122,6 +120,7 @@ impl Route {
             Route::Calls(None) => "#/calls".to_string(),
             Route::Calls(Some(id)) => format!("#/calls/{}", enc(id)),
             Route::Space => "#/structure".to_string(),
+            Route::RangeDiff => "#/range-diff".to_string(),
         }
     }
 
@@ -140,11 +139,14 @@ impl Route {
         let anchor = |i: usize| match parts.get(i).copied() {
             Some("item") => arg(i + 1).map(Anchor::Item),
             Some("file") => arg(i + 1).map(Anchor::File),
-            Some("range-diff") => Some(Anchor::RangeDiff),
             _ => None,
         };
         let route = match parts[0] {
+            // Where comments from before the range diff had a view of its
+            // own linked it.
+            "overview" if parts.get(1) == Some(&"range-diff") => Route::RangeDiff,
             "overview" => Route::Overview(anchor(1)),
+            "range-diff" => Route::RangeDiff,
             "module" => match arg(1) {
                 Some(m) => Route::Module(m, anchor(2)),
                 None => Route::Overview(None),
@@ -182,6 +184,7 @@ impl Route {
             Route::Overview(_) => Some("view-overview"),
             Route::Module(..) => Some("view-module"),
             Route::Calls(_) => Some("view-calls"),
+            Route::RangeDiff => Some("view-range-diff"),
             Route::Canvas(_) | Route::CanvasAt(..) | Route::Space => None,
         }
     }
@@ -390,6 +393,7 @@ fn route_of(app: &App) -> Route {
         },
         View::Calls => Route::Calls(app.s.calls.focus.clone()),
         View::Space => Route::Space,
+        View::RangeDiff => Route::RangeDiff,
     }
 }
 
@@ -522,6 +526,7 @@ pub fn update_view_links(app: &App) {
             }
             Some(View::Calls) => Route::Calls(app.s.calls.focus.clone()),
             Some(View::Space) => Route::Space,
+            Some(View::RangeDiff) => Route::RangeDiff,
             None => continue,
         };
         let _ = b.set_attribute("href", &link(&route));
@@ -676,6 +681,7 @@ fn show(app: &mut App, wanted: Route, first: bool) {
             crate::set_view(app, View::Calls);
         }
         Route::Space => crate::set_view(app, View::Space),
+        Route::RangeDiff => crate::set_view(app, View::RangeDiff),
     }
     SHOWING.set(false);
     restore_scroll(&route);
@@ -758,14 +764,10 @@ mod tests {
             parse("#/overview/file/README.md"),
             Route::Overview(Some(Anchor::File("README.md".into())))
         );
-        assert_eq!(
-            parse("#/overview/range-diff"),
-            Route::Overview(Some(Anchor::RangeDiff))
-        );
-        assert_eq!(
-            Route::Overview(Some(Anchor::RangeDiff)).hash(),
-            "#/overview/range-diff"
-        );
+        assert_eq!(parse("#/range-diff"), Route::RangeDiff);
+        assert_eq!(Route::RangeDiff.hash(), "#/range-diff");
+        // As comments linked it before it had a view of its own.
+        assert_eq!(parse("#/overview/range-diff"), Route::RangeDiff);
         assert_eq!(
             parse("#/module/demo%3A%3Aast"),
             Route::Module("demo::ast".into(), None)
@@ -883,6 +885,7 @@ mod tests {
             Route::CanvasAt(OnCanvas::Impact("demo::eval".into()), "demo::a".into()),
             Route::Calls(Some("demo::eval".into())),
             Route::Space,
+            Route::RangeDiff,
         ];
         for r in routes {
             assert_eq!(Route::parse(&r.hash(), decode), r, "{}", r.hash());

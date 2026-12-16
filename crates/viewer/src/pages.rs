@@ -15,7 +15,8 @@ fn modules_shown(app: &App) -> bool {
 
 /// Whether the sidebar shows: it lists the changed modules and files.
 pub fn sidebar_shown(app: &App) -> bool {
-    modules_shown(app) || !app.d.out.files.is_empty()
+    // The range diff is about commits, which the sidebar doesn't list.
+    app.s.view != crate::View::RangeDiff && (modules_shown(app) || !app.d.out.files.is_empty())
 }
 
 /// Every changed file, with its status and line counts. A Rust file whose

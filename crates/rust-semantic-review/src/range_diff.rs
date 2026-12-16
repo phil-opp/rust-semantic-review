@@ -1,7 +1,7 @@
 //! The range diff of a pull request's commits after a rebase, a merge of
 //! the base branch or a force push (`pr --since`): `git range-diff` between
-//! the commits an earlier page showed and the current ones, for the page's
-//! overview (see the viewer's `range_diff.rs`). It shows which commits are
+//! the commits an earlier page showed and the current ones, for a view of
+//! the page (see the viewer's `range_diff.rs`). It shows which commits are
 //! unchanged, changed (with the diff of their diffs and of their messages),
 //! new or dropped.
 

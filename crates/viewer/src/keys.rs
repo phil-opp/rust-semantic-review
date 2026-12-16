@@ -119,7 +119,7 @@ fn section(app: &App) -> Option<Element> {
         View::Overview | View::Module | View::Canvas | View::Calls => {
             dom::by_id(&format!("view-{}", app.s.view.name()))
         }
-        View::Space => None,
+        View::Space | View::RangeDiff => None,
     }
 }
 

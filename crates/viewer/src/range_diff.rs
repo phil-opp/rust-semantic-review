@@ -1,14 +1,13 @@
 //! The range diff of the PR's commits since an earlier commit of the PR,
-//! after a rebase, a merge of the base branch or a force push: a folded box
-//! on the overview, below the PR's description. The PR comment links it
-//! (`#/overview/range-diff`), and the box opens when it is linked.
+//! after a rebase, a merge of the base branch or a force push: a view of
+//! its own (`#/range-diff`), which the PR comment links, so that it shows
+//! nothing else. The overview links it with a line below the PR's
+//! description.
 
 use crate::code::esc;
 use crate::data::Data;
+use crate::{App, dom};
 use model::{CommitChange, CommitPair, RangeDiff};
-
-/// The box's element id, which the route's anchor names.
-pub const ID: &str = "range-diff";
 
 /// A changed commit's diff starts open up to this many lines.
 const OPEN_LINES: usize = 60;
@@ -41,9 +40,31 @@ fn summary(pairs: &[CommitPair]) -> String {
         .join(", ")
 }
 
+/// The overview's line that leads to the range diff, with its summary.
 pub fn overview_html(d: &Data) -> String {
-    let Some((repo, rd)) = range_diff(d) else {
+    let Some((_, rd)) = range_diff(d) else {
         return String::new();
+    };
+    format!(
+        r#"<a class="pr-desc rd-link"{}><b>Range diff</b> <span class="dim">since {} · {}</span> <span class="rd-go">Show ▸</span></a>"#,
+        crate::nav::href(&crate::nav::Route::RangeDiff),
+        esc(rd.old_head.get(..7).unwrap_or(&rd.old_head)),
+        summary(&rd.pairs),
+    )
+}
+
+/// Shows the range diff view.
+pub fn show(app: &App) {
+    dom::set_html("view-range-diff", &page_html(&app.d));
+}
+
+fn page_html(d: &Data) -> String {
+    let Some((repo, rd)) = range_diff(d) else {
+        return format!(
+            r#"<h1>{}</h1><p class="dim">This page has no range diff: the PR wasn't rebased, merged or force-pushed since the previous page. <a{}>Overview ▸</a></p>"#,
+            d.heading_html(),
+            crate::nav::href(&crate::nav::Route::Overview(None))
+        );
     };
     let commit = |id: &str| {
         format!(
@@ -86,12 +107,9 @@ pub fn overview_html(d: &Data) -> String {
             )
         })
         .collect();
-    let changed = rd.pairs.iter().any(|p| p.change != CommitChange::Unchanged);
     format!(
-        r#"<details id="{ID}" class="pr-desc rd"{}><summary>Range diff <span class="dim">since {} · {}</span> {}</summary><div class="rd-body"><p class="rd-range dim">The PR's commits up to {} (on {}) and up to {} (on {}), as <code>git range-diff</code> pairs them. Merge commits are left out.</p><ul class="rd-list">{rows}</ul></div></details>"#,
-        // Open when a commit changed; a plain rebase only lists commits
-        // that stayed the same.
-        if changed { " open" } else { "" },
+        r#"<h1>{}</h1><h2 class="rd-h">Range diff <span class="h-note">since {} · {}</span> {}</h2><p class="rd-range dim">The PR's commits up to {} (on {}) and up to {} (on {}), as <code>git range-diff</code> pairs them. Merge commits are left out. <a{}>All changes ▸</a></p><ul class="rd-list">{rows}</ul>"#,
+        d.heading_html(),
         esc(rd.old_head.get(..7).unwrap_or(&rd.old_head)),
         summary(&rd.pairs),
         crate::help::html(
@@ -101,6 +119,7 @@ pub fn overview_html(d: &Data) -> String {
         commit(&rd.old_base),
         commit(&rd.new_head),
         commit(&rd.new_base),
+        crate::nav::href(&crate::nav::Route::Overview(None)),
     )
 }
 

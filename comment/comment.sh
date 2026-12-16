@@ -133,7 +133,7 @@ case "$SINCE" in
   *) SINCE= ;;
 esac
 
-# The counts of the range diff on the page's overview, since the previous
+# The counts of the range diff (a view of the page), since the previous
 # comment's commit, which must be the one the analysis started from, like
 # the page of the changes since then. They are checked when its summary is
 # made (see action/range-diff.jq).

@@ -34,7 +34,7 @@ inputs:
       since the previous comment's commit; a push that only merges the base
       branch or rebases onto it updates the previous comment. After a
       rebase, a merge or a force push, the comment also links the range
-      diff of the PR's commits (`git range-diff`) on the page's overview. If the token
+      diff of the PR's commits (`git range-diff`), a view of the page. If the token
       can't comment (on PRs from forks and by Dependabot it is read-only),
       the data for the comment is uploaded as the
       `rust-semantic-review-comment` artifact instead, and a workflow
@@ -381,7 +381,7 @@ runs:
         reused=$(sed -n 's/^since-analysis: //p' "$dir/stdout" | tail -n1)
         # The counts of the range diff since the previous comment's commit,
         # after a rebase, a merge or a force push (empty otherwise). The
-        # range diff itself is on the page's overview.
+        # range diff itself is a view of the page.
         range_diff=$(sed -n 's/^range-diff: //p' "$dir/stdout" | tail -n1)
         if [ -n "$reused" ]; then echo "::notice::The previous run's analysis of $prev: $reused"; fi
 

@@ -123,7 +123,7 @@ enum Input {
         /// `-since` added to the name, if the PR changed since then. Prints
         /// `since: changes`, `since: none` or `since: unavailable (reason)`
         /// on stdout. After a rebase, a merge of the base branch or a force
-        /// push, the pages' overview also shows the range diff of the PR's
+        /// push, the pages also have a view of the range diff of the PR's
         /// commits since then (`git range-diff`), and `range-diff: ` and its
         /// counts as JSON are printed on stdout.
         #[arg(long, conflicts_with = "base")]
@@ -358,7 +358,7 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    // On the overview of the pages (see the viewer's `range_diff.rs`).
+    // A view of the pages (see the viewer's `range_diff.rs`).
     if let Some(rd) = checkout.pr.as_ref().and_then(|pr| pr.range_diff.as_ref()) {
         let counts = range_diff::counts(rd);
         eprintln!(
