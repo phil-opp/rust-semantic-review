@@ -404,7 +404,9 @@ impl Data {
     /// On a `stage` page: the changes to imports that the item depends on,
     /// which are staged with it: how many, and their diffs under one
     /// heading, per file. Shown inside the item's source, which they fold
-    /// with.
+    /// with, each file's folded on its own: the source's summary already
+    /// counts them, and their lines would push the item's own code apart
+    /// from what comes after it.
     pub fn imports_html(&self, it: &Item) -> (usize, String) {
         let mut count = 0;
         let mut html = String::new();
@@ -439,7 +441,7 @@ impl Data {
                 .flat_map(|imp| imp.lines.iter().cloned())
                 .collect();
             html.push_str(&format!(
-                r#"<div class="src-imports"><div class="export">Imports staged with it{also} · <span class="dim">{}</span></div>{}</div>"#,
+                r#"<details class="src-imports"><summary>Imports staged with it{also} · <span class="dim">{}</span></summary>{}</details>"#,
                 esc(&f.path),
                 crate::files::diff_html(self, &lines, "rust", &Default::default())
             ));
