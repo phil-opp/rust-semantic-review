@@ -32,7 +32,10 @@ inputs:
       breaking changes, if any. Every push that changes
       the PR gets a new comment, which also links a page of the changes
       since the previous comment's commit; a push that only merges the base
-      branch or rebases onto it updates the previous comment. If the token
+      branch or rebases onto it updates the previous comment. When the
+      PR's merge base moved, the comment names the old and new one, and
+      after a rebase it also links the range diff of the PR's commits
+      (`git range-diff`) as a page of its own. If the token
       can't comment (on PRs from forks and by Dependabot it is read-only),
       the data for the comment is uploaded as the
       `rust-semantic-review-comment` artifact instead, and a workflow
@@ -148,6 +151,12 @@ outputs:
       URL of the uploaded page of the changes since the previous Rust Semantic
       Review comment's commit; empty if there is none.
     value: ${{ steps.upload-since.outputs.artifact-url }}
+  range-diff-url:
+    description: >-
+      URL of the uploaded range diff of the PR's commits since the previous
+      Rust Semantic Review comment's commit, after a rebase; empty if there
+      is none.
+    value: ${{ steps.upload-range-diff.outputs.artifact-url }}
 
 runs:
   using: composite
@@ -377,6 +386,13 @@ runs:
         "$TOOL" pr "$REPO#$PR" -o "$page" --json "$dir/analysis.json" "${args[@]}" "${advisories[@]}" "${trusted[@]}" > "$dir/stdout"
         since=$(sed -n 's/^since: //p' "$dir/stdout" | tail -n1)
         reused=$(sed -n 's/^since-analysis: //p' "$dir/stdout" | tail -n1)
+        # The counts of the range diff since the previous comment's commit,
+        # after a rebase, a merge or a force push (empty otherwise).
+        range_diff=$(sed -n 's/^range-diff: //p' "$dir/stdout" | tail -n1)
+        # `rebase|merge OLD NEW` when the merge base moved since then, and
+        # how many files conflicted with the base branch's changes.
+        base_change=$(sed -n 's/^base-change: //p' "$dir/stdout" | tail -n1)
+        since_conflicted=$(sed -n 's/^since-conflicted: //p' "$dir/stdout" | tail -n1)
         if [ -n "$reused" ]; then echo "::notice::The previous run's analysis of $prev: $reused"; fi
 
         # A short summary for the comment (see action/counts.jq).
@@ -393,7 +409,10 @@ runs:
           jq -n --argjson pr "$PR" --arg head "$head" --arg previous "$prev" --arg since "$since" \
             --slurpfile counts "$dir/counts.json" \
             --argjson since_counts "$(cat "$dir/since-counts.json" 2>/dev/null || echo null)" \
-            '{version: 1, $pr, $head, $previous, $since, counts: $counts[0], $since_counts}' \
+            --argjson range_diff "${range_diff:-null}" \
+            --arg base_change "$base_change" --arg since_conflicted "$since_conflicted" \
+            '{version: 1, $pr, $head, $previous, $since, counts: $counts[0], $since_counts, $range_diff,
+              $base_change, $since_conflicted}' \
             > "$dir/comment/rust-semantic-review-comment.json"
         fi
         {
@@ -407,6 +426,12 @@ runs:
           if [ "$since" = "changes" ]; then
             echo "since-page=${page%.html}-since.html"
             echo "since-summary=$(summarize "$dir/since-counts.json")"
+          fi
+          echo "base-change=$base_change"
+          echo "since-conflicted=$since_conflicted"
+          if [ -n "$range_diff" ]; then
+            echo "range-diff-page=${page%.html}-range-diff.html"
+            echo "range-diff-counts=$range_diff"
           fi
           if [ -f "$dir/previous-id" ]; then
             echo "previous-id=$(cat "$dir/previous-id")"
@@ -438,6 +463,14 @@ runs:
       uses: actions/upload-artifact@v7
       with:
         path: ${{ steps.run.outputs.since-page }}
+        archive: false
+        retention-days: ${{ inputs.retention-days }}
+    - name: Upload the range diff since the last comment
+      id: upload-range-diff
+      if: steps.run.outputs.range-diff-page != ''
+      uses: actions/upload-artifact@v7
+      with:
+        path: ${{ steps.run.outputs.range-diff-page }}
         archive: false
         retention-days: ${{ inputs.retention-days }}
     - name: Upload the analysis for the next run
@@ -474,6 +507,11 @@ runs:
         SINCE_ARTIFACT_ID: ${{ steps.upload-since.outputs.artifact-id }}
         RETENTION_DAYS: ${{ inputs.retention-days }}
         SINCE_SUMMARY: ${{ steps.run.outputs.since-summary }}
+        RANGE_DIFF_URL: ${{ steps.upload-range-diff.outputs.artifact-url }}
+        RANGE_DIFF_ARTIFACT_ID: ${{ steps.upload-range-diff.outputs.artifact-id }}
+        RANGE_DIFF_COUNTS: ${{ steps.run.outputs.range-diff-counts }}
+        BASE_CHANGE: ${{ steps.run.outputs.base-change }}
+        SINCE_CONFLICTED: ${{ steps.run.outputs.since-conflicted }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         RUN_ID: ${{ github.run_id }}
       run: '"$GITHUB_ACTION_PATH/action/post-comment.sh"'

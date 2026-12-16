@@ -65,6 +65,9 @@ if ! jq -e '
   and (.since | type == "string")
   and (.counts | type == "object")
   and (.since_counts | . == null or type == "object")
+  and (.range_diff | . == null or type == "object")
+  and (.base_change | . == null or type == "string")
+  and (.since_conflicted | . == null or type == "string")
 ' "$dir/data.json" > /dev/null; then
   echo "::error::The rust-semantic-review-comment artifact is malformed."
   exit 1
@@ -132,8 +135,36 @@ case "$SINCE" in
   *) SINCE= ;;
 esac
 
+# The range diff since the previous comment's commit, which must be the
+# one the analysis started from, like the page of the changes since then.
+# Its counts are checked when its summary is made (see
+# action/range-diff.jq).
+RANGE_DIFF_URL=
+RANGE_DIFF_ARTIFACT_ID=
+RANGE_DIFF_COUNTS=
+if [ -n "$PREVIOUS" ] && [ "$(jq -r '.previous' "$dir/data.json")" = "$PREVIOUS" ] \
+  && [ "$(jq '.range_diff' "$dir/data.json")" != null ]; then
+  range_diff_page=$(artifact "rust-semantic-review-$PR-${HEAD:0:7}-range-diff.html")
+  if [ -n "$range_diff_page" ]; then
+    RANGE_DIFF_ARTIFACT_ID=$(jq -r '.id' <<< "$range_diff_page")
+    RANGE_DIFF_URL="$SERVER/$REPO/actions/runs/$RUN_ID/artifacts/$RANGE_DIFF_ARTIFACT_ID"
+    RANGE_DIFF_COUNTS=$(jq -c '.range_diff' "$dir/data.json")
+  fi
+fi
+
+# How the merge base moved and how many files conflicted, since the same
+# commit. post-comment.sh checks their form.
+BASE_CHANGE=
+SINCE_CONFLICTED=
+if [ -n "$PREVIOUS" ] && [ "$(jq -r '.previous' "$dir/data.json")" = "$PREVIOUS" ]; then
+  BASE_CHANGE=$(jq -r '.base_change // ""' "$dir/data.json")
+  if [ "$SINCE" = changes ]; then SINCE_CONFLICTED=$(jq -r '.since_conflicted // ""' "$dir/data.json"); fi
+fi
+
 COMMENT_ONLY=true POST=true RETENTION_DAYS='' \
   URL=$URL ARTIFACT_ID=$ARTIFACT_ID SUMMARY=$SUMMARY COUNTS=$COUNTS \
   SINCE=$SINCE SINCE_URL=$SINCE_URL SINCE_ARTIFACT_ID=$SINCE_ARTIFACT_ID SINCE_SUMMARY=$SINCE_SUMMARY \
+  RANGE_DIFF_URL=$RANGE_DIFF_URL RANGE_DIFF_ARTIFACT_ID=$RANGE_DIFF_ARTIFACT_ID RANGE_DIFF_COUNTS=$RANGE_DIFF_COUNTS \
+  BASE_CHANGE=$BASE_CHANGE SINCE_CONFLICTED=$SINCE_CONFLICTED \
   PREVIOUS=$PREVIOUS PREVIOUS_ID=$PREVIOUS_ID PREVIOUS_NODE_ID=$PREVIOUS_NODE_ID PREVIOUS_STATE=$PREVIOUS_STATE \
   "$GITHUB_ACTION_PATH/../action/post-comment.sh"

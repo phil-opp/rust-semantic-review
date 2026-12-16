@@ -16,6 +16,7 @@ mod parts;
 #[cfg(feature = "semantic")]
 mod public_api;
 mod python;
+mod range_diff;
 mod reformat;
 mod reuse;
 #[cfg(feature = "semantic")]
@@ -121,7 +122,12 @@ enum Input {
         /// changed in between. It goes next to `--out` (and `--json`), with
         /// `-since` added to the name, if the PR changed since then. Prints
         /// `since: changes`, `since: none` or `since: unavailable (reason)`
-        /// on stdout.
+        /// on stdout, then `since-conflicted: N` if N files conflicted (see
+        /// the docs). When the PR's merge base moved since then, it prints
+        /// `base-change: rebase|merge OLD NEW`. After a rebase, it also
+        /// writes the range diff of the PR's commits since then (`git
+        /// range-diff`), with `-range-diff` added to the name, and prints
+        /// `range-diff: ` and its counts as JSON.
         #[arg(long, conflicts_with = "base")]
         since: Option<String>,
         /// Also save the analysis of the head here, so that a later run
@@ -341,6 +347,9 @@ fn main() -> Result<()> {
                     .as_deref(),
             )?;
             println!("since: changes");
+            if !s.conflicted.is_empty() {
+                println!("since-conflicted: {}", s.conflicted.len());
+            }
         }
         (Some(source::Since::Nothing), _) => {
             eprintln!("nothing changed since the given commit but the base branch");
@@ -353,6 +362,24 @@ fn main() -> Result<()> {
             println!("since: unavailable ({why})");
         }
         _ => {}
+    }
+    // One line, for the PR comment: `rebase OLD NEW` or `merge OLD NEW`.
+    if let Some(c) = &checkout.base_change {
+        let kind = if c.rebased { "rebase" } else { "merge" };
+        println!("base-change: {kind} {} {}", c.old, c.new);
+    }
+    if let Some(rd) = &checkout.range_diff {
+        let out = with_suffix(&cli.out, "-range-diff");
+        std::fs::write(&out, range_diff::page(rd))
+            .with_context(|| format!("could not write {}", out.display()))?;
+        let counts = range_diff::counts(&rd.text);
+        eprintln!(
+            "range diff since {}: {} ({})",
+            &rd.old_head[..rd.old_head.len().min(10)],
+            range_diff::summary(&counts),
+            out.display()
+        );
+        println!("range-diff: {}", serde_json::to_string(&counts)?);
     }
     // The first page: for `stage`, it links the page of the staged changes.
     if cli.open || (!cli.no_open && browser::wanted_by_default()) {
@@ -509,6 +536,7 @@ fn analyze_all(
                 base_commit: s.commit.clone(),
                 custom_base: true,
                 since: Some(s.commit.clone()),
+                conflicted: s.conflicted.clone(),
                 ..pr
             });
             let since_compare = |since_base| {

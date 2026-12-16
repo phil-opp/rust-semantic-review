@@ -976,6 +976,11 @@ impl Data {
 const SINCE_TIP: &str = "Only what the PR changed since this earlier commit. \
 What its base branch changed in between, through a merge or a rebase, is left out.";
 
+/// What the files listed as conflicted on such a page mean.
+const CONFLICTED_TIP: &str = "The base branch's changes in between conflicted with the PR's \
+in these files. Their diffs take the base branch's side of each conflict, \
+so they include how the PR resolved it.";
+
 /// The tag of a test function, for item rows, cards and compact lists.
 pub fn test_tag() -> &'static str {
     r#"<span class="st st-test st-testfn" title="A test function: marked #[test], or with a test attribute such as #[tokio::test]">test</span>"#
@@ -1051,8 +1056,21 @@ impl Data {
                 commit(&pr.base_rev, what)
             )
         };
+        let conflicted = if pr.conflicted.is_empty() {
+            String::new()
+        } else {
+            let files = pr
+                .conflicted
+                .iter()
+                .map(|f| format!("<code>{}</code>", esc(f)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                r#"<span class="pm-k" title="{CONFLICTED_TIP}">conflicted</span><span class="pm-v" title="{CONFLICTED_TIP}">{files}</span>"#
+            )
+        };
         format!(
-            r#"<div class="pm-pr"><a href="{repo_url}" target="_blank" rel="noopener">github.com/{}</a></div><div class="pm-revs">{base}{head}</div>"#,
+            r#"<div class="pm-pr"><a href="{repo_url}" target="_blank" rel="noopener">github.com/{}</a></div><div class="pm-revs">{base}{head}{conflicted}</div>"#,
             esc(&pr.repo),
         )
     }
@@ -2772,6 +2790,27 @@ mod tests {
         assert!(html.contains("<code>2704086310</code>"), "{html}");
         assert!(
             html.contains(r#"<code class="pm-ref">fix-parser</code>"#),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_since_page_lists_the_conflicted_files() {
+        let pr = PrMeta {
+            repo: "o/r".to_string(),
+            base_rev: "6a1039ba07".to_string(),
+            since: Some("6a1039ba07".to_string()),
+            ..Default::default()
+        };
+        let html = data(pr.clone()).compared_html();
+        assert!(!html.contains("conflicted"), "{html}");
+        let html = data(PrMeta {
+            conflicted: vec!["src/a.rs".to_string(), "b<c>.rs".to_string()],
+            ..pr
+        })
+        .compared_html();
+        assert!(
+            html.contains(r#"<code>src/a.rs</code>, <code>b&lt;c&gt;.rs</code>"#),
             "{html}"
         );
     }

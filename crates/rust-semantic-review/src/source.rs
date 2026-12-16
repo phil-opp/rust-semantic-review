@@ -86,6 +86,11 @@ pub struct Checkout {
     pub git: Option<GitRange>,
     /// What changed since an earlier commit of the PR (`pr --since`).
     pub since: Option<Since>,
+    /// How the PR's merge base moved since that earlier commit.
+    pub base_change: Option<BaseChange>,
+    /// The range diff of the PR's commits since that earlier commit, after
+    /// a rebase.
+    pub range_diff: Option<crate::range_diff::RangeDiff>,
     /// The git tree of the head, for PRs: an analysis of it can be reused
     /// for any commit with the same tree (see [`crate::reuse`]).
     pub head_tree: Option<String>,
@@ -149,6 +154,8 @@ impl Checkout {
             files,
             git: None,
             since: None,
+            base_change: None,
+            range_diff: None,
             head_tree: None,
             stage: None,
             staged: None,
@@ -244,6 +251,8 @@ impl Checkout {
                 prefix,
             }),
             since: None,
+            base_change: None,
+            range_diff: None,
             head_tree: None,
             stage: None,
             staged: None,
@@ -360,21 +369,48 @@ impl Checkout {
         }
         let files = crate::files::changed_files(&base_dir, &head_dir, &[]);
         let head_tree = git_output(&git_dir, &["rev-parse", &format!("{head_rev}^{{tree}}")])?;
-        let since = since.map(|rev| {
+        let since_changes = since.map(|rev| {
             let dir = temp.path().join("since");
             let branch = format!("origin/{base_ref}");
             match since_checkout(&git_dir, &dir, rev, &branch, &base_rev, &head_rev) {
-                Ok(Some((prev, label, tree))) => Since::Changes(SinceChanges {
+                Ok(Some(c)) => Since::Changes(SinceChanges {
                     files: crate::files::changed_files(&dir, &head_dir, &[]),
                     dir,
-                    commit: prev,
-                    label,
-                    tree,
+                    commit: c.commit,
+                    label: c.label,
+                    tree: c.tree,
+                    conflicted: c.conflicted,
                 }),
                 Ok(None) => Since::Nothing,
                 Err(e) => Since::Unavailable(format!("{e:#}")),
             }
         });
+        // After `since_checkout`, which fetches the earlier commit if a
+        // force push took it off every branch.
+        let base_change = since.and_then(|rev| {
+            let branch = format!("origin/{base_ref}");
+            let prev = rev_parse(&git_dir, rev).ok()?;
+            let old = git_output(&git_dir, &["merge-base", &branch, &prev]).ok()?;
+            let kept = git_output(&git_dir, &["merge-base", "--is-ancestor", &prev, &head_rev]);
+            (old != base_rev).then(|| BaseChange {
+                old,
+                new: base_rev.clone(),
+                rebased: kept.is_err(),
+            })
+        });
+        let range_diff = since.and_then(|rev| {
+            let branch = format!("origin/{base_ref}");
+            let repo = format!("{owner}/{repo}");
+            let prev = rev_parse(&git_dir, rev).ok()?;
+            crate::range_diff::compute(
+                &git_dir, &repo, number, &prev, &branch, &base_rev, &head_rev,
+            )
+            .unwrap_or_else(|e| {
+                eprintln!("warning: no range diff since {}: {e:#}", short(rev));
+                None
+            })
+        });
+        let since = since_changes;
         sanitize(&base_dir, trust)?;
         sanitize(&head_dir, trust)?;
         if let Some(Since::Changes(s)) = &since {
@@ -409,6 +445,7 @@ impl Checkout {
                 head_commit: head_rev.clone(),
                 custom_base: base.is_some(),
                 since: None,
+                conflicted: Vec::new(),
                 threads,
                 saved_marks,
             }),
@@ -422,6 +459,8 @@ impl Checkout {
                 prefix: String::new(),
             }),
             since,
+            base_change,
+            range_diff,
             head_tree: Some(head_tree),
             stage: None,
             staged: None,
@@ -438,6 +477,18 @@ pub struct Staged {
     pub files: Vec<model::ChangedFile>,
     pub stage: model::StageMeta,
     pub title: String,
+}
+
+/// How a PR's merge base with its base branch moved since an earlier
+/// commit of the PR.
+pub struct BaseChange {
+    /// The earlier commit's merge base, in full.
+    pub old: String,
+    /// The head's merge base, in full.
+    pub new: String,
+    /// Rebased: the earlier commit is no longer in the PR's history. Else
+    /// the PR merged its base branch.
+    pub rebased: bool,
 }
 
 /// What changed in a pull request since an earlier commit of it, such as
@@ -464,12 +515,23 @@ pub struct SinceChanges {
     pub files: Vec<model::ChangedFile>,
     /// The git tree that `dir` holds.
     pub tree: String,
+    /// The files that conflicted when the base branch's changes were
+    /// replayed on the earlier commit, and took the base branch's side
+    /// (see [`favor_base`]): their diff includes the PR's resolution.
+    pub conflicted: Vec<String>,
+}
+
+/// What [`since_checkout`] checked out, as in [`SinceChanges`].
+struct SinceCheckout {
+    commit: String,
+    label: String,
+    tree: String,
+    conflicted: Vec<String>,
 }
 
 /// Checks out what the PR's `head` is compared with to show its changes
-/// since `rev`, an earlier commit of the PR, at `dir`. Returns the commit
-/// in full, a label and the checked out tree, or `None` when nothing
-/// changed but the base branch.
+/// since `rev`, an earlier commit of the PR, at `dir`. Returns `None` when
+/// nothing changed but the base branch.
 ///
 /// A plain diff from `rev` would also show every change the base branch
 /// got in between, once the PR merged it or was rebased onto it. So the
@@ -489,7 +551,7 @@ fn since_checkout(
     branch: &str,
     base: &str,
     head: &str,
-) -> Result<Option<(String, String, String)>> {
+) -> Result<Option<SinceCheckout>> {
     // After a force push, the earlier commit is on no branch any more, but
     // GitHub still serves it by its full id.
     let prev = match rev_parse(git_dir, rev) {
@@ -620,7 +682,12 @@ fn since_checkout(
             &commit,
         ],
     )?;
-    Ok(Some((prev, label, tree)))
+    Ok(Some(SinceCheckout {
+        commit: prev,
+        label,
+        tree,
+        conflicted: favored,
+    }))
 }
 
 /// The Cargo files of `tree`, the earlier commit `prev` with the base
@@ -1576,17 +1643,24 @@ mod tests {
             let dir = dirs.path().join(n.get().to_string());
             since_checkout(r, &dir, prev, "main", &base, &head)
                 .unwrap()
-                .map(|(commit, label, tree)| {
-                    assert_eq!(commit, prev);
-                    // The tree that is checked out at `dir`.
-                    assert_eq!(
-                        tree,
-                        git_output(&dir, &["rev-parse", "HEAD^{tree}"]).unwrap()
-                    );
-                    let files = crate::files::changed_files(&dir, &r.join("."), &[".git"]);
-                    let paths: Vec<String> = files.into_iter().map(|f| f.path).collect();
-                    (paths, label)
-                })
+                .map(
+                    |SinceCheckout {
+                         commit,
+                         label,
+                         tree,
+                         ..
+                     }| {
+                        assert_eq!(commit, prev);
+                        // The tree that is checked out at `dir`.
+                        assert_eq!(
+                            tree,
+                            git_output(&dir, &["rev-parse", "HEAD^{tree}"]).unwrap()
+                        );
+                        let files = crate::files::changed_files(&dir, &r.join("."), &[".git"]);
+                        let paths: Vec<String> = files.into_iter().map(|f| f.path).collect();
+                        (paths, label)
+                    },
+                )
         };
         git(&["init", "-q", "-b", "main"]);
         write("a.txt", "a\n");
@@ -1754,10 +1828,15 @@ mod tests {
         let head = commit("pr, rebased");
         let base = git(&["merge-base", "main", &head]);
         let dir = dirs.path().join("since");
-        let (commit, label, _) = since_checkout(r, &dir, &before, "main", &base, &head)
+        let SinceCheckout {
+            commit,
+            label,
+            conflicted,
+            ..
+        } = since_checkout(r, &dir, &before, "main", &base, &head)
             .unwrap()
             .unwrap();
-        assert_eq!(commit, before);
+        assert_eq!((commit, conflicted), (before, vec!["a.txt".to_string()]));
         assert!(
             label.ends_with(
                 "; a.txt conflicted (its diff includes how the PR resolved the conflict)"

@@ -981,6 +981,12 @@ pub struct PrMeta {
     /// that commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
+    /// On a page of the changes since an earlier commit: the files where
+    /// the base branch's changes in between conflicted with the PR's, after
+    /// a rebase. The base branch's side of each conflicting hunk was taken,
+    /// so their diff includes how the PR resolved the conflict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicted: Vec<String>,
     /// The PR's review threads on GitHub when the page was built, open and
     /// resolved, in the order GitHub lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
