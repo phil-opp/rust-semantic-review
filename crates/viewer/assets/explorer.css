@@ -890,10 +890,9 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .ln .wc.ti { background: color-mix(in srgb, var(--added) 28%, transparent); border-radius: 2px; }
 .ln .wc.td { background: color-mix(in srgb, var(--removed) 28%, transparent); text-decoration: line-through 1.5px var(--removed); border-radius: 2px; }
 /* Moved lines (code that went to or came from another place, e.g. an
-   extracted helper) keep the look of removed or added lines. A note on
-   the right of a block's first line says where they went, and a rule
-   along the notes of all its lines (empty after the first) shows how many
-   lines it is about. */
+   extracted helper) keep the look of removed or added lines. A note above
+   a block's first line says where they went, and a rule along the
+   block's left edge shows how many lines it is about. */
 /* Unsafe code: hazard stripes, the same in both themes, so that it looks
    like nothing else on the page. */
 .src .ln.uns, .sbs .ln.uns { background-image: var(--hazard); background-size: 5px 100%; background-repeat: no-repeat; }
@@ -927,13 +926,31 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .api-fold > summary { cursor: pointer; color: var(--link); width: fit-content; }
 .api-allowed { color: var(--muted); border: 1px dashed var(--border); }
 .api-why.api-allowed { border: none; padding: 0 0 0 18px; display: block; cursor: auto; font: 13px var(--sans); color: var(--muted); }
-/* The notes stay in view when long lines are scrolled sideways. */
-.mv-note { float: right; position: sticky; right: 0; margin-left: 16px; padding-right: 6px; border-right: 3px solid var(--moved);
-  color: var(--moved); }
-/* The note's own font (the code's) sets its height to the row's, so that
-   the rules of a block's rows meet; only its text is smaller. */
-.mv-t { font: 12px var(--sans); }
-.mv-cont::before { content: "\200b"; }
+/* A moved block's note has a line of its own above the block's first row,
+   so that it never covers code, and a rule runs down the block's left
+   edge, beside the note, so that it reads "these lines were moved to …".
+   Its hooks tell adjacent blocks apart. */
+.ln:has(> .mv-note) { position: relative; }
+.ln:has(> .mv-note:not(.mv-cont)), .sbs .no:has(+ .ln > .mv-note:not(.mv-cont)) { padding-top: 1lh; }
+.mv-note { position: absolute; top: 0; bottom: 0; left: 0; padding-left: 10px; color: var(--moved); }
+.mv-note::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; box-sizing: border-box;
+  border-left: 3px solid var(--moved); }
+/* Like a block rail, the rule is a slight "[": hooks at the top of the
+   note and at the end of the block's last line. */
+.mv-note:not(.mv-cont)::before { top: 3px; border-top: 2px solid var(--moved); border-top-left-radius: 3px; }
+.mv-last::before { bottom: 3px; border-bottom: 2px solid var(--moved); border-bottom-left-radius: 3px; }
+/* Side by side, the rule goes between the line number and the sign. */
+.sbs .mv-note { padding-left: 4px; }
+.sbs .mv-note::before { left: -4px; width: 5px; }
+/* Overlapping the row above keeps the rule whole at fractional zoom. */
+.mv-cont::before { top: -1px; }
+/* A long note is cut off where the row ends, like a long line. */
+.mv-note:not(.mv-cont) { right: 0; z-index: 1; }
+.mv-t { display: block; overflow: hidden; text-overflow: ellipsis; font: 12px var(--sans); }
+/* Brace rails start below the note's line, or pass under its text. */
+.ln:has(> .mv-note:not(.mv-cont)) > .rail.first { top: calc(1lh + 4px); }
+.ln.del > .mv-note .mv-t { background: var(--removed-bg); }
+.ln.add > .mv-note .mv-t { background: var(--added-bg); }
 .d-mv { color: var(--moved); }
 /* A line whose text is the same but whose names refer to other items
    (e.g. after an import changed) is shown once, with a "~", a light tint
