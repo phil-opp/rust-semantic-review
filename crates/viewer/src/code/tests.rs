@@ -19,6 +19,7 @@ fn empty() -> Data {
             commits: Vec::new(),
             versions: Default::default(),
             version_changes: Vec::new(),
+            semver_lint_changes: Vec::new(),
             targets: Default::default(),
             run_url: None,
             stage: None,

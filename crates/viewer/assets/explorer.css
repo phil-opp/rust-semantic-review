@@ -905,6 +905,14 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .unsafe-box.gone { border-color: var(--border); }
 .unsafe-box h2 { margin-top: 4px; }
 .unsafe-sign { display: inline-block; color: #111111; background: var(--unsafe); border-radius: 3px; padding: 0 5px; font-size: .9em; }
+/* Breaking public API changes and relaxed SemVer checks (pages.rs). */
+.breaking-box { margin: 12px 0 20px; padding: 10px 14px; border: 1px solid var(--removed); border-left-width: 4px; border-radius: 6px; background: var(--panel); }
+.breaking-box h2, .page .breaking-box h2 { margin: 0 0 6px; }
+.breaking-sign { color: var(--removed); }
+.breaking-box .api-list { margin: 0; }
+.breaking-relaxed { margin: 6px 0 2px; }
+.breaking-relaxed ul { margin: 2px 0 0; padding-left: 20px; }
+.breaking-relaxed li { margin: 3px 0; overflow-wrap: anywhere; }
 /* New package versions, which can trigger a release (see release.rs). */
 .release-box { --muted: light-dark(#59636e, #b1b8c0); margin: 12px 0 20px; padding: 10px 14px; border: 1px solid var(--changed); border-left-width: 4px; border-radius: 6px; background: var(--changed-bg); }
 .release-box h2, .page .release-box h2 { margin: 0 0 6px; }

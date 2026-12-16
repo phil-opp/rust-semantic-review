@@ -744,6 +744,10 @@ pub struct Meta {
     /// (libraries and binaries), in manifest order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub version_changes: Vec<VersionChange>,
+    /// cargo-semver-checks lints whose setting in a `Cargo.toml` the PR
+    /// relaxes, so that the check lets breaking changes through.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub semver_lint_changes: Vec<SemverLintChange>,
     /// Each crate's Cargo target, by crate id (`core`, `bin:tool`,
     /// `example:demo`): which package and manifest it comes from.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -881,6 +885,25 @@ pub struct CrateVersion {
     /// it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_breaking_head: bool,
+}
+
+/// A cargo-semver-checks lint that a manifest relaxes in the head: under
+/// `[package.metadata.cargo-semver-checks.lints]` or
+/// `[workspace.metadata.cargo-semver-checks.lints]`, its level is lower
+/// than in the base (`deny`, then `warn`, then `allow`; an unset lint counts
+/// as `deny`), or its `required-update` is now `minor`.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct SemverLintChange {
+    /// The manifest, relative to the analyzed directory, e.g.
+    /// `crates/core/Cargo.toml`.
+    pub manifest: String,
+    /// `package` or `workspace`.
+    pub table: String,
+    pub lint: String,
+    /// The setting in the base, as written in TOML, if it had one.
+    pub base: Option<String>,
+    /// The setting in the head, as written in TOML.
+    pub head: String,
 }
 
 /// A package whose `version` differs between the base and the head. On

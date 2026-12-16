@@ -624,7 +624,8 @@ fn group_status(module: &Item) -> Option<Status> {
 pub fn render_overview(app: &App) {
     let d = &app.d;
     // Sections without changes are left out. Without any Rust change, only
-    // the analysis warnings remain, and only if no sidebar shows them.
+    // the relaxed SemVer checks and the analysis warnings remain, the
+    // latter only if no sidebar shows them.
     // The diffs of the tests that reach no graph come last, after the
     // changed files, which are usually more important.
     let (rust_html, tests_html) = if !d.rust_changed() {
@@ -633,9 +634,12 @@ pub fn render_overview(app: &App) {
         } else {
             warnings_html(d)
         };
-        (warnings, String::new())
+        // A PR that only relaxes the SemVer checks still shows that.
+        (breaking_html(d) + &warnings, String::new())
     } else {
-        let unsafe_html = crate::unsafety::overview_html(d);
+        // Breaking changes and relaxed SemVer checks right after the
+        // unsafe code: both need a reviewer's decision, not just a read.
+        let unsafe_html = crate::unsafety::overview_html(d) + &breaking_html(d);
         let semver = semver_summary(d);
         let public = if semver.is_empty() {
             String::new()
@@ -833,6 +837,145 @@ fn semver_summary(d: &Data) -> String {
     )
 }
 
+/// A public API change by its public path, with its label and first
+/// reason, linked to the item.
+fn api_line(d: &Data, it: &Item) -> String {
+    let path = d
+        .public_path(it)
+        .map(str::to_string)
+        .unwrap_or_else(|| d.display_name(it));
+    let why = it
+        .api
+        .as_ref()
+        .and_then(|a| a.reasons.first())
+        .map(|r| format!(r#" <span class="dim">{}</span>"#, crate::code::note_html(r)))
+        .unwrap_or_default();
+    // An impl's name already says "impl".
+    let kind = if it.info.kind == Kind::Impl {
+        String::new()
+    } else {
+        format!(r#"<span class="kind">{}</span>"#, it.info.kind.label())
+    };
+    format!(
+        r#"<li>{} {kind}<a data-goto-item="{}"{}><code>{}</code></a>{why}</li>"#,
+        d.api_badge(it),
+        esc(&it.info.id),
+        crate::nav::row_href(&it.info.id),
+        crate::review::item_tag(&it.info.id, &path),
+    )
+}
+
+/// Breaking changes shown in the box at the top before the rest is folded.
+const SHOWN_BREAKING: usize = 5;
+
+/// The box at the top of the overview for breaking public API changes in
+/// crates that follow SemVer, and for the PR's changes to the settings that
+/// let breaking changes through: `allow-breaking-changes`, and
+/// cargo-semver-checks lints set to a lower level. The full list stays in
+/// the public API changes below.
+fn breaking_html(d: &Data) -> String {
+    let mut items: Vec<&Item> = d
+        .items()
+        .filter(|it| d.in_public_api(it) && d.breaks(it))
+        .collect();
+    items.sort_by(|a, b| d.reading_order(a, b));
+    let mut allowed: Vec<&str> = d
+        .out
+        .meta
+        .versions
+        .iter()
+        .filter(|(_, v)| v.allow_breaking_head && !v.allow_breaking)
+        .map(|(n, _)| n.as_str())
+        .collect();
+    allowed.sort();
+    let lints = &d.out.meta.semver_lint_changes;
+    if items.is_empty() && allowed.is_empty() && lints.is_empty() {
+        return String::new();
+    }
+    let mut crates: Vec<&str> = items
+        .iter()
+        .map(|it| it.info.id.split("::").next().unwrap_or(&it.info.id))
+        .collect();
+    crates.dedup();
+    crates.sort();
+    crates.dedup();
+    let n = items.len();
+    let summary = match n {
+        0 => "none, but the PR relaxes the checks".to_string(),
+        _ => format!(
+            "{n} in {}",
+            crates
+                .iter()
+                .map(|c| format!("<code>{}</code>", esc(c)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let head: String = items
+        .iter()
+        .take(SHOWN_BREAKING)
+        .map(|it| api_line(d, it))
+        .collect();
+    let mut list = if head.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<ul class="api-list">{head}</ul>"#)
+    };
+    if n > SHOWN_BREAKING {
+        let rest: String = items
+            .iter()
+            .skip(SHOWN_BREAKING)
+            .map(|it| api_line(d, it))
+            .collect();
+        list.push_str(&format!(
+            r#"<details class="api-fold"><summary>{} more</summary><ul class="api-list">{rest}</ul></details>"#,
+            n - SHOWN_BREAKING
+        ));
+    }
+    let mut relaxed: Vec<String> = allowed
+        .iter()
+        .map(|c| {
+            format!(
+                r#"<li>allows breaking changes in <code>{}</code> (<code>allow-breaking-changes</code>), from the next PR on</li>"#,
+                esc(c)
+            )
+        })
+        .collect();
+    relaxed.extend(lints.iter().map(|l| {
+        let was = match &l.base {
+            Some(b) => format!("was <code>{}</code>", esc(b)),
+            None => "was not set".to_string(),
+        };
+        format!(
+            r#"<li>sets cargo-semver-checks lint <code>{}</code> to <code>{}</code> in <a data-goto-file="{}"{}><code>{}</code></a>{} <span class="dim">({was})</span></li>"#,
+            esc(&l.lint),
+            esc(&l.head),
+            esc(&l.manifest),
+            crate::nav::file_href(&l.manifest),
+            esc(&l.manifest),
+            if l.table == "workspace" {
+                " for the whole workspace"
+            } else {
+                ""
+            },
+        )
+    }));
+    let relaxed = if relaxed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="breaking-relaxed">This PR lets breaking changes through:<ul>{}</ul></div>"#,
+            relaxed.join("")
+        )
+    };
+    format!(
+        r#"<section class="breaking-box"><h2><span class="breaking-sign">⚠</span> Breaking changes <span class="h-note">{summary}</span> {}</h2>{list}{relaxed}</section>"#,
+        crate::help::html(
+            "Changes to the public API that need a major version bump (minor before 1.0) by Cargo's SemVer rules, in crates that don't allow breaking changes. Also the PR's own changes to the settings that let breaking changes through: allow-breaking-changes under [package.metadata.rust-semantic-review], and cargo-semver-checks lints set to warn or allow, or to a minor required update. All public API changes are listed under Public API changes below."
+        ),
+    )
+}
+
 /// Public API changes shown before the rest of their group is folded.
 const SHOWN_CHANGES: usize = 10;
 
@@ -856,31 +999,7 @@ fn changes_list(d: &Data) -> String {
         _ => 2,
     };
     items.sort_by_key(|it| group(it));
-    let line = |it: &&Item| {
-        let path = d
-            .public_path(it)
-            .map(str::to_string)
-            .unwrap_or_else(|| d.display_name(it));
-        let why = it
-            .api
-            .as_ref()
-            .and_then(|a| a.reasons.first())
-            .map(|r| format!(r#" <span class="dim">{}</span>"#, crate::code::note_html(r)))
-            .unwrap_or_default();
-        // An impl's name already says "impl".
-        let kind = if it.info.kind == Kind::Impl {
-            String::new()
-        } else {
-            format!(r#"<span class="kind">{}</span>"#, it.info.kind.label())
-        };
-        format!(
-            r#"<li>{} {kind}<a data-goto-item="{}"{}><code>{}</code></a>{why}</li>"#,
-            d.api_badge(it),
-            esc(&it.info.id),
-            crate::nav::row_href(&it.info.id),
-            crate::review::item_tag(&it.info.id, &path),
-        )
-    };
+    let line = |it: &&Item| api_line(d, it);
     let mut html = String::new();
     for g in 0..4 {
         let of: Vec<&&Item> = items.iter().filter(|it| group(it) == g).collect();
@@ -1295,6 +1414,57 @@ mod tests {
         assert!(head.contains("Vec&lt;u8&gt;"), "{html}");
         assert!(folded.contains("2 unchanged implementations"), "{html}");
         assert!(folded.find("File") < folded.find("Socket"), "{html}");
+    }
+
+    /// A PR that relaxes the SemVer checks gets the breaking-changes box,
+    /// even without a breaking change; without either, there is no box.
+    #[test]
+    fn relaxed_semver_checks_get_the_breaking_box() {
+        use model::{CrateVersion, Meta, Output, SemverLintChange};
+        let page = |meta: Meta| {
+            let d = crate::data::Data::new(Output {
+                meta,
+                crates: vec!["c".into()],
+                items: Default::default(),
+                externals: Default::default(),
+                files: Vec::new(),
+                warnings: Vec::new(),
+                semver_checks: None,
+            });
+            super::breaking_html(&d)
+        };
+        assert_eq!(page(Meta::default()), "");
+        let mut meta = Meta::default();
+        meta.versions.insert(
+            "c".into(),
+            CrateVersion {
+                allow_breaking_head: true,
+                ..Default::default()
+            },
+        );
+        meta.semver_lint_changes.push(SemverLintChange {
+            manifest: "c/Cargo.toml".into(),
+            table: "package".into(),
+            lint: "struct_marked_non_exhaustive".into(),
+            base: None,
+            head: "\"allow\"".into(),
+        });
+        let html = page(meta);
+        assert!(
+            html.contains("none, but the PR relaxes the checks"),
+            "{html}"
+        );
+        assert!(
+            html.contains("allows breaking changes in <code>c</code>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                "<code>struct_marked_non_exhaustive</code> to <code>&quot;allow&quot;</code>"
+            ),
+            "{html}"
+        );
+        assert!(html.contains("was not set"), "{html}");
     }
 
     #[test]

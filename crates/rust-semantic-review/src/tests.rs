@@ -23,6 +23,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             commits: Vec::new(),
             versions: Default::default(),
             version_changes: Vec::new(),
+            semver_lint_changes: Vec::new(),
             targets: Default::default(),
             run_url: None,
             stage: None,
@@ -2671,6 +2672,50 @@ fn libraries_with_the_same_name_are_both_analyzed() {
     let start = &out.items["dora_cli_api_python::start"].info;
     assert!(start.calls.iter().any(|c| c.to == "dora_cli::run"));
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+}
+
+#[test]
+fn relaxed_semver_checks_lints_are_found() {
+    let tree = |lints: &str| {
+        let dir = write_crate(&[("src/lib.rs", "")]);
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"t\"\nversion = \"0.1.0\"\n\
+                 [package.metadata.cargo-semver-checks.lints]\nworkspace = true\n{lints}"
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let base = tree("kept = \"warn\"\nraised = \"warn\"\nlowered = \"warn\"\n");
+    let head = tree(
+        "kept = \"warn\"\nraised = \"deny\"\nlowered = \"allow\"\n\
+         new = { level = \"warn\" }\nnew_deny = \"deny\"\n\
+         minor = { level = \"deny\", required-update = \"minor\" }\n",
+    );
+    let changes = crate::source::semver_lint_changes(base.path(), head.path());
+    let found: Vec<(&str, Option<&str>, &str)> = changes
+        .iter()
+        .map(|c| (c.lint.as_str(), c.base.as_deref(), c.head.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("lowered", Some("\"warn\""), "\"allow\""),
+            (
+                "minor",
+                None,
+                "{ level = \"deny\", required-update = \"minor\" }"
+            ),
+            ("new", None, "{ level = \"warn\" }"),
+        ]
+    );
+    assert!(
+        changes
+            .iter()
+            .all(|c| c.manifest == "Cargo.toml" && c.table == "package")
+    );
 }
 
 #[test]
