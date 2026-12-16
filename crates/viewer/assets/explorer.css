@@ -1322,6 +1322,30 @@ body:not(.reviewing) .card-rv:has(.rvc.open) { display: none; }
 .pr-desc { margin: 12px 0 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
 .pr-desc > summary { cursor: pointer; padding: 6px 12px; font-weight: 600; }
 .pr-desc > .docs { padding: 0 16px 8px; border-top: 1px solid var(--border); max-height: 480px; overflow: auto; }
+/* The range diff of the PR's commits (range_diff.rs). */
+.rd > .rd-body { padding: 0 12px 10px; border-top: 1px solid var(--border); }
+.rd-range { margin: 8px 0; }
+.rd-list { list-style: none; margin: 0; padding: 0; }
+.rd-pair { padding: 5px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.rd-mark { display: inline-block; width: 1.4em; font-weight: 700; text-align: center; }
+.rd-same .rd-mark, .rd-what { color: var(--muted); }
+.rd-changed .rd-mark { color: var(--changed); }
+.rd-new .rd-mark { color: var(--added); }
+.rd-dropped .rd-mark { color: var(--removed); }
+.rd-ids { white-space: nowrap; margin-right: 4px; }
+.rd-none { color: var(--muted); }
+.rd-subj { font-weight: 600; }
+.rd-what { font-size: 12px; }
+.rd-diff { margin: 6px 0 2px 1.4em; }
+.rd-diff > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.rd-diff > pre { margin: 4px 0 0; padding: 6px 0; border: 1px solid var(--border); border-radius: 6px; font: var(--code-size)/1.45 var(--code-font); max-height: 480px; overflow: auto; }
+/* A hanging indent keeps the two diff markers in a column of their own
+   when a long line wraps. */
+.rd-diff > pre > span { display: block; min-height: 1.45em; padding: 0 10px 0 calc(10px + 2ch); text-indent: -2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rd-add { background: var(--added-bg); color: var(--added); }
+.rd-del { background: var(--removed-bg); color: var(--removed); }
+.rd-hunk { color: var(--muted); }
+.rd-head { font-weight: 600; }
 .rv-since { border: 1px solid var(--changed); color: var(--changed); background: var(--bg); }
 .rv-since:hover { background: var(--changed-bg); }
 .since-intro { margin: 0 0 8px; }

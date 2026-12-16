@@ -669,6 +669,7 @@ pub fn render_overview(app: &App) {
         {}
         {}
         {}
+        {}
         {}"#,
         d.heading_html(),
         match d.compared_html() {
@@ -680,6 +681,7 @@ pub fn render_overview(app: &App) {
         // details, before anything else.
         crate::release::overview_html(d),
         description_html(d),
+        crate::range_diff::overview_html(d),
         crate::threads::overview_html(d),
         crate::files::manifests_html(d),
         rust_html,

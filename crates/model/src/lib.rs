@@ -990,6 +990,53 @@ pub struct PrMeta {
     /// built after new commits can offer them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saved_marks: Vec<SavedMarks>,
+    /// The range diff of the PR's commits since an earlier commit of the
+    /// PR (`pr --since`), after a rebase, a merge of the base branch or a
+    /// force push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_diff: Option<RangeDiff>,
+}
+
+/// `git range-diff` between the PR's commits up to an earlier commit and
+/// those up to the head, each from its merge base with the base branch.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct RangeDiff {
+    /// The earlier commit's merge base and the earlier commit, in full.
+    pub old_base: String,
+    pub old_head: String,
+    /// The head's merge base and the head, in full.
+    pub new_base: String,
+    pub new_head: String,
+    /// The commits as `git range-diff` pairs them, in its order.
+    pub pairs: Vec<CommitPair>,
+}
+
+/// A commit before and after, as `git range-diff` pairs them.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CommitPair {
+    /// The earlier commit, in full; `None` for a new commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    /// The current commit, in full; `None` for a dropped commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
+    pub change: CommitChange,
+    /// The subject line (the earlier commit's, if both exist).
+    pub subject: String,
+    /// For a changed commit: the diff of the two commits' diffs and
+    /// messages, as `git range-diff` prints it without its indentation
+    /// (its own `-`, `+` or ` ` first, then the commits' lines).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CommitChange {
+    Unchanged,
+    Changed,
+    New,
+    Dropped,
 }
 
 /// Review marks saved in a review of the PR.

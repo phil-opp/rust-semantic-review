@@ -10,7 +10,10 @@
 # numbers for the page, for the list of breaking changes), SINCE_URL,
 # SINCE_ARTIFACT_ID and SINCE_SUMMARY of the page of the changes since the
 # previous comment (empty without one), HEAD, SINCE (the `since:` line of
-# the tool, empty without `--since`), PREVIOUS (the previous comment's
+# the tool, empty without `--since`), RANGE_DIFF_COUNTS (the tool's
+# `range-diff:` counts of the range diff since the previous comment's
+# commit, which is on the page's overview; empty without a rebase, merge
+# or force push), PREVIOUS (the previous comment's
 # commit), PREVIOUS_ID, PREVIOUS_NODE_ID and PREVIOUS_STATE (see
 # previous-comment.sh), RETENTION_DAYS, RUN_URL and RUN_ID (the run that
 # analyzed HEAD, whose saved analysis the next run can reuse, see
@@ -26,6 +29,22 @@ page_link() {
 PAGE=$(page_link "$URL" "$ARTIFACT_ID")
 SINCE_PAGE=
 if [ -n "$SINCE_URL" ]; then SINCE_PAGE=$(page_link "$SINCE_URL" "$SINCE_ARTIFACT_ID"); fi
+# The range diff is on the page's overview (`#/overview/range-diff`). Left
+# out if its counts are malformed (see range-diff.jq).
+RANGE_DIFF_URL=
+RANGE_DIFF_SUMMARY=
+if [ -n "${RANGE_DIFF_COUNTS:-}" ]; then
+  if RANGE_DIFF_SUMMARY=$(jq -r -f "$(dirname "$0")/range-diff.jq" <<< "$RANGE_DIFF_COUNTS" 2>/dev/null); then
+    if [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+      RANGE_DIFF_URL="$URL#~$ARTIFACT_ID/overview/range-diff"
+    else
+      RANGE_DIFF_URL="$URL#/overview/range-diff"
+    fi
+  else
+    echo "::warning::The range diff's counts are malformed: the range diff is not linked."
+    RANGE_DIFF_SUMMARY=
+  fi
+fi
 
 # The breaking changes, with links into the page (see breaking.jq).
 breaking=$(jq -r --arg url "$URL" --arg id "$ARTIFACT_ID" -f "$(dirname "$0")/breaking.jq" <<< "${COUNTS:-null}")
@@ -39,6 +58,10 @@ versions=$(jq -r -f "$(dirname "$0")/versions.jq" <<< "${COUNTS:-null}")
   if [ -n "$SINCE_URL" ]; then
     echo
     echo "[Changes since ${PREVIOUS:0:7}]($SINCE_PAGE): $SINCE_SUMMARY"
+  fi
+  if [ -n "$RANGE_DIFF_URL" ]; then
+    echo
+    echo "[Range diff since ${PREVIOUS:0:7}]($RANGE_DIFF_URL): $RANGE_DIFF_SUMMARY."
   fi
   if [ -n "$versions" ]; then
     echo
@@ -93,6 +116,16 @@ MAX_HISTORY=10
 patch=
 fresh=1
 history='[]'
+# The range diff of this push. A re-run keeps the previous comment's, which
+# is of the same push.
+range_diff=
+if [ -n "$RANGE_DIFF_URL" ]; then
+  range_diff=$(jq -nc --arg from "$PREVIOUS" --arg to "$HEAD" --arg url "$RANGE_DIFF_URL" \
+    --arg summary "$RANGE_DIFF_SUMMARY" --arg expires "$expires" \
+    '{$from, $to, $url, $summary} + (if $expires != "" then {$expires} else {} end)')
+elif [ -n "$PREVIOUS_ID" ] && [ "$PREVIOUS" = "$HEAD" ]; then
+  range_diff=$(jq -c --arg head "$HEAD" '.range_diff | select(type == "object" and .to == $head)' <<< "$PREVIOUS_STATE")
+fi
 if [ -n "$PREVIOUS_ID" ] && { [ "$SINCE" = "none" ] || [ "$PREVIOUS" = "$HEAD" ]; }; then
   patch=1
   fresh=
@@ -111,7 +144,7 @@ else
     # latest $MAX_HISTORY whose pages are still there. A comment from before
     # the page was saved in the state has no link to list.
     history=$(jq -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson max "$MAX_HISTORY" '
-      ([{head, page, since} | with_entries(select(.value != null))
+      ([{head, page, since, range_diff} | with_entries(select(.value != null))
         | select((.head | type) == "string" and (.page.url? | type) == "string")]
        + (.history | if type == "array" then . else [] end))
       | map(select((.page.expires // "9999") > $now)) | .[:$max]' <<< "$PREVIOUS_STATE")
@@ -120,9 +153,10 @@ fi
 page=$(jq -nc --arg url "$PAGE" --arg summary "$SUMMARY" --arg expires "$expires" \
   '{$url, $summary} + (if $expires != "" then {$expires} else {} end)')
 state=$(jq -nc --arg head "$HEAD" --arg run "${RUN_ID:-}" --argjson page "$page" \
-  --argjson since "${since:-null}" --argjson history "$history" \
+  --argjson since "${since:-null}" --argjson range_diff "${range_diff:-null}" --argjson history "$history" \
   '{$head} + (if $run != "" then {run: ($run | tonumber)} else {} end) + {$page}
    + (if $since then {$since} else {} end)
+   + (if $range_diff then {$range_diff} else {} end)
    + (if ($history | length) > 0 then {$history} else {} end)')
 # Commit hashes are written out in full and not as code, so that GitHub
 # links them (shown shortened).
@@ -151,6 +185,14 @@ elif [ -n "$fresh" ] && [[ "$SINCE" == unavailable* ]]; then
   body="$body
 - The changes since $PREVIOUS, the previous comment's commit, could not be shown ${SINCE#unavailable }."
 fi
+if [ -n "$range_diff" ]; then
+  body="$body
+- **[Range diff]($(jq -r '.url' <<< "$range_diff"))** of the commits since $(jq -r '.from' <<< "$range_diff"): $(jq -r '.summary' <<< "$range_diff")."
+  range_diff_expires=$(jq -r '.expires // ""' <<< "$range_diff")
+  if [ -n "$range_diff_expires" ] && { [ -z "$expires" ] || [[ "$range_diff_expires" < "$expires" ]]; }; then
+    expires=$range_diff_expires
+  fi
+fi
 # For the whole PR, not only the changes since the previous comment: the
 # questions are whether merging it releases a new version and whether it
 # breaks the API.
@@ -174,7 +216,8 @@ fi
 earlier=$(jq -r '.[]
   | "- Up to \(.head): [all changes](\(.page.url))"
     + (if .page.summary then ": \(.page.summary)" else "." end)
-    + (if .since.url then " [Changes since \(.since.from // "" | .[:7])](\(.since.url))." else "" end)' <<< "$history")
+    + (if .since.url then " [Changes since \(.since.from // "" | .[:7])](\(.since.url))." else "" end)
+    + (if .range_diff.url then " [Range diff since \(.range_diff.from // "" | .[:7])](\(.range_diff.url))." else "" end)' <<< "$history")
 if [ -n "$earlier" ]; then
   body="$body
 

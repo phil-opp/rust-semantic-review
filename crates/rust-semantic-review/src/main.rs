@@ -16,6 +16,7 @@ mod parts;
 #[cfg(feature = "semantic")]
 mod public_api;
 mod python;
+mod range_diff;
 mod reformat;
 mod reuse;
 #[cfg(feature = "semantic")]
@@ -121,7 +122,10 @@ enum Input {
         /// changed in between. It goes next to `--out` (and `--json`), with
         /// `-since` added to the name, if the PR changed since then. Prints
         /// `since: changes`, `since: none` or `since: unavailable (reason)`
-        /// on stdout.
+        /// on stdout. After a rebase, a merge of the base branch or a force
+        /// push, the pages' overview also shows the range diff of the PR's
+        /// commits since then (`git range-diff`), and `range-diff: ` and its
+        /// counts as JSON are printed on stdout.
         #[arg(long, conflicts_with = "base")]
         since: Option<String>,
         /// Also save the analysis of the head here, so that a later run
@@ -353,6 +357,16 @@ fn main() -> Result<()> {
             println!("since: unavailable ({why})");
         }
         _ => {}
+    }
+    // On the overview of the pages (see the viewer's `range_diff.rs`).
+    if let Some(rd) = checkout.pr.as_ref().and_then(|pr| pr.range_diff.as_ref()) {
+        let counts = range_diff::counts(rd);
+        eprintln!(
+            "range diff since {}: {}",
+            &rd.old_head[..rd.old_head.len().min(10)],
+            range_diff::summary(&counts)
+        );
+        println!("range-diff: {}", serde_json::to_string(&counts)?);
     }
     // The first page: for `stage`, it links the page of the staged changes.
     if cli.open || (!cli.no_open && browser::wanted_by_default()) {

@@ -52,6 +52,9 @@ pub enum Anchor {
     Item(String),
     /// A changed file's entry on the overview, by its path.
     File(String),
+    /// The range diff of the PR's commits on the overview (see
+    /// `range_diff.rs`), which the PR comment links.
+    RangeDiff,
 }
 
 /// The anchor of the page that the app shows, with the page it is on.
@@ -97,6 +100,7 @@ impl Route {
             None => String::new(),
             Some(Anchor::Item(id)) => format!("/item/{}", enc(id)),
             Some(Anchor::File(path)) => format!("/file/{}", enc(path)),
+            Some(Anchor::RangeDiff) => "/range-diff".to_string(),
         };
         match self {
             Route::Overview(None) => "#/".to_string(),
@@ -136,6 +140,7 @@ impl Route {
         let anchor = |i: usize| match parts.get(i).copied() {
             Some("item") => arg(i + 1).map(Anchor::Item),
             Some("file") => arg(i + 1).map(Anchor::File),
+            Some("range-diff") => Some(Anchor::RangeDiff),
             _ => None,
         };
         let route = match parts[0] {
@@ -752,6 +757,14 @@ mod tests {
         assert_eq!(
             parse("#/overview/file/README.md"),
             Route::Overview(Some(Anchor::File("README.md".into())))
+        );
+        assert_eq!(
+            parse("#/overview/range-diff"),
+            Route::Overview(Some(Anchor::RangeDiff))
+        );
+        assert_eq!(
+            Route::Overview(Some(Anchor::RangeDiff)).hash(),
+            "#/overview/range-diff"
         );
         assert_eq!(
             parse("#/module/demo%3A%3Aast"),
