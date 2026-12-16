@@ -44,7 +44,7 @@ jobs:
 
 | Input | Default | |
 |---|---|---|
-| `comment` | `true` | Post a comment that links the page (and a page of the changes since the previous comment, plus a link to the range diff of the commits on the page after a rebase or force push) and lists the PR's new package versions and breaking changes. Where the token can't (PRs from forks), a second workflow can post it, see below. |
+| `comment` | `true` | Post a comment that links the page (and a page of the changes since the previous comment, plus a range diff of the commits after a rebase) and lists the PR's new package versions and breaking changes. Where the token can't (PRs from forks), a second workflow can post it, see below. |
 | `update-comment` | `false` | Keep one comment per PR and update it on every push, instead of a new comment per push. Nobody is notified of an update. Earlier pushes' pages are listed in a folded section. |
 | `syntax-only` | `false` | Skip rust-analyzer: faster, but method calls stay unresolved. |
 | `trust-project-code` | `auto` | Run the PR's build scripts and proc macros, so calls into generated code resolve. `auto`: on under `pull_request`, off when another event analyzes a PR. Refused under `pull_request_target`. |

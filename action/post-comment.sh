@@ -10,10 +10,14 @@
 # numbers for the page, for the list of breaking changes), SINCE_URL,
 # SINCE_ARTIFACT_ID and SINCE_SUMMARY of the page of the changes since the
 # previous comment (empty without one), HEAD, SINCE (the `since:` line of
-# the tool, empty without `--since`), RANGE_DIFF_COUNTS (the tool's
-# `range-diff:` counts of the range diff since the previous comment's
-# commit, which is on the page's overview; empty without a rebase, merge
-# or force push), PREVIOUS (the previous comment's
+# the tool, empty without `--since`), RANGE_DIFF_URL, RANGE_DIFF_ARTIFACT_ID
+# and RANGE_DIFF_COUNTS (the tool's `range-diff:` counts) of the range diff
+# since the previous comment's commit (empty without a rebase), BASE_CHANGE
+# (the tool's `base-change:` line, `rebase|merge OLD NEW`, empty if the
+# merge base didn't move), SINCE_CONFLICTED (the tool's `since-conflicted:`
+# count, empty if none), and of the range diff
+# since the previous comment's commit (empty without a rebase, merge or
+# force push), PREVIOUS (the previous comment's
 # commit), PREVIOUS_ID, PREVIOUS_NODE_ID and PREVIOUS_STATE (see
 # previous-comment.sh), RETENTION_DAYS, RUN_URL and RUN_ID (the run that
 # analyzed HEAD, whose saved analysis the next run can reuse, see
@@ -29,22 +33,23 @@ page_link() {
 PAGE=$(page_link "$URL" "$ARTIFACT_ID")
 SINCE_PAGE=
 if [ -n "$SINCE_URL" ]; then SINCE_PAGE=$(page_link "$SINCE_URL" "$SINCE_ARTIFACT_ID"); fi
-# The range diff is on the page's overview (`#/overview/range-diff`). Left
-# out if its counts are malformed (see range-diff.jq).
-RANGE_DIFF_URL=
+# The range diff is a plain page, without permalinks. Left out if its
+# counts are malformed (see range-diff.jq).
 RANGE_DIFF_SUMMARY=
-if [ -n "${RANGE_DIFF_COUNTS:-}" ]; then
-  if RANGE_DIFF_SUMMARY=$(jq -r -f "$(dirname "$0")/range-diff.jq" <<< "$RANGE_DIFF_COUNTS" 2>/dev/null); then
-    if [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
-      RANGE_DIFF_URL="$URL#~$ARTIFACT_ID/overview/range-diff"
-    else
-      RANGE_DIFF_URL="$URL#/overview/range-diff"
-    fi
-  else
-    echo "::warning::The range diff's counts are malformed: the range diff is not linked."
-    RANGE_DIFF_SUMMARY=
-  fi
+if [ -n "${RANGE_DIFF_URL:-}" ]; then
+  RANGE_DIFF_SUMMARY=$(jq -r -f "$(dirname "$0")/range-diff.jq" <<< "${RANGE_DIFF_COUNTS:-null}" 2>/dev/null) \
+    || { echo "::warning::The range diff's counts are malformed: the range diff is not linked."; RANGE_DIFF_SUMMARY=; }
 fi
+if [ -z "$RANGE_DIFF_SUMMARY" ]; then RANGE_DIFF_URL=; fi
+# How the merge base moved, if it did. Anything but the expected form is
+# dropped (the comment-only action reads it from an artifact).
+base_change=
+if [[ "${BASE_CHANGE:-}" =~ ^(rebase|merge)\ ([0-9a-f]{40})\ ([0-9a-f]{40})$ ]]; then
+  base_change=$(jq -nc --arg kind "${BASH_REMATCH[1]}" --arg old "${BASH_REMATCH[2]}" --arg new "${BASH_REMATCH[3]}" \
+    '{$kind, $old, $new}')
+fi
+conflicted=0
+if [[ "${SINCE_CONFLICTED:-}" =~ ^[0-9]{1,6}$ ]]; then conflicted=$SINCE_CONFLICTED; fi
 
 # The breaking changes, with links into the page (see breaking.jq).
 breaking=$(jq -r --arg url "$URL" --arg id "$ARTIFACT_ID" -f "$(dirname "$0")/breaking.jq" <<< "${COUNTS:-null}")
@@ -121,10 +126,15 @@ history='[]'
 range_diff=
 if [ -n "$RANGE_DIFF_URL" ]; then
   range_diff=$(jq -nc --arg from "$PREVIOUS" --arg to "$HEAD" --arg url "$RANGE_DIFF_URL" \
-    --arg summary "$RANGE_DIFF_SUMMARY" --arg expires "$expires" \
+    --arg summary "$RANGE_DIFF_SUMMARY" --arg expires "$(expiry "${RANGE_DIFF_ARTIFACT_ID:-}")" \
     '{$from, $to, $url, $summary} + (if $expires != "" then {$expires} else {} end)')
 elif [ -n "$PREVIOUS_ID" ] && [ "$PREVIOUS" = "$HEAD" ]; then
   range_diff=$(jq -c --arg head "$HEAD" '.range_diff | select(type == "object" and .to == $head)' <<< "$PREVIOUS_STATE")
+fi
+# Likewise the move of the merge base.
+if [ -z "$base_change" ] && [ -n "$PREVIOUS_ID" ] && [ "$PREVIOUS" = "$HEAD" ]; then
+  base_change=$(jq -c '.base_change | select(type == "object" and (.kind | IN("rebase", "merge"))
+    and (.old | test("^[0-9a-f]{40}$")) and (.new | test("^[0-9a-f]{40}$")))' <<< "$PREVIOUS_STATE" 2>/dev/null || true)
 fi
 if [ -n "$PREVIOUS_ID" ] && { [ "$SINCE" = "none" ] || [ "$PREVIOUS" = "$HEAD" ]; }; then
   patch=1
@@ -136,7 +146,9 @@ else
   if [ "$SINCE" = "changes" ]; then
     since=$(jq -nc --arg from "$PREVIOUS" --arg to "$HEAD" --arg url "$SINCE_PAGE" \
       --arg summary "$SINCE_SUMMARY" --arg expires "$(expiry "$SINCE_ARTIFACT_ID")" \
-      '{$from, $to, $url, $summary} + (if $expires != "" then {$expires} else {} end)')
+      --argjson conflicted "$conflicted" \
+      '{$from, $to, $url, $summary} + (if $expires != "" then {$expires} else {} end)
+       + (if $conflicted > 0 then {$conflicted} else {} end)')
   fi
   if [ "${UPDATE_COMMENT:-}" = true ] && [ -n "$PREVIOUS_ID" ]; then
     patch=1
@@ -153,10 +165,12 @@ fi
 page=$(jq -nc --arg url "$PAGE" --arg summary "$SUMMARY" --arg expires "$expires" \
   '{$url, $summary} + (if $expires != "" then {$expires} else {} end)')
 state=$(jq -nc --arg head "$HEAD" --arg run "${RUN_ID:-}" --argjson page "$page" \
-  --argjson since "${since:-null}" --argjson range_diff "${range_diff:-null}" --argjson history "$history" \
+  --argjson since "${since:-null}" --argjson range_diff "${range_diff:-null}" \
+  --argjson base_change "${base_change:-null}" --argjson history "$history" \
   '{$head} + (if $run != "" then {run: ($run | tonumber)} else {} end) + {$page}
    + (if $since then {$since} else {} end)
    + (if $range_diff then {$range_diff} else {} end)
+   + (if $base_change then {$base_change} else {} end)
    + (if ($history | length) > 0 then {$history} else {} end)')
 # Commit hashes are written out in full and not as code, so that GitHub
 # links them (shown shortened).
@@ -175,6 +189,13 @@ if [ -n "$since" ]; then
   if [ "$to" != "$HEAD" ]; then upto=" up to $to"; fi
   body="$body
 - **[Changes since]($(jq -r '.url' <<< "$since"))** $from ($previous_is)$upto: $(jq -r '.summary' <<< "$since")"
+  # Files where the base branch's changes conflicted with the PR's, after a
+  # rebase: their diff includes how the PR resolved the conflict.
+  n=$(jq -r '.conflicted // 0 | if type == "number" and . >= 0 and . == floor then . else 0 end' <<< "$since")
+  if [ "$n" -gt 0 ]; then
+    if [ "$n" = 1 ]; then what="1 file"; else what="$n files"; fi
+    body="$body $what conflicted with the base branch's changes; the diff includes how the PR resolved the conflicts."
+  fi
   footer="$footer \"Changes since\" leaves out what the base branch brought in."
   # The links expire with the earlier of the two artifacts.
   since_expires=$(jq -r '.expires // ""' <<< "$since")
@@ -193,6 +214,31 @@ if [ -n "$range_diff" ]; then
     expires=$range_diff_expires
   fi
 fi
+# How the merge base moved since the previous comment's commit.
+moved=
+if [ -n "$base_change" ]; then
+  old_base=$(jq -r '.old' <<< "$base_change")
+  new_base=$(jq -r '.new' <<< "$base_change")
+  case $(jq -r '.kind' <<< "$base_change") in
+    rebase) moved="was rebased from $old_base onto $new_base" ;;
+    *) moved="merged the base branch, from $old_base up to $new_base" ;;
+  esac
+fi
+if [ -z "$fresh" ] && [ "$PREVIOUS" != "$HEAD" ]; then
+  if [ -n "$moved" ]; then
+    body="$body
+
+Updated for $HEAD, which only $moved."
+  else
+    body="$body
+
+Updated for $HEAD, which only merged the base branch or was rebased onto it."
+  fi
+elif [ -n "$moved" ]; then
+  body="$body
+
+Since the previous comment's commit, the PR $moved."
+fi
 # For the whole PR, not only the changes since the previous comment: the
 # questions are whether merging it releases a new version and whether it
 # breaks the API.
@@ -205,11 +251,6 @@ if [ -n "$breaking" ]; then
   body="$body
 
 $breaking"
-fi
-if [ -z "$fresh" ] && [ "$PREVIOUS" != "$HEAD" ]; then
-  body="$body
-
-Updated for $HEAD, which only merged the base branch or was rebased onto it."
 fi
 # The pages of the pushes before this one (with UPDATE_COMMENT), folded.
 # Commits are shortened in a link's text, where GitHub doesn't do it.

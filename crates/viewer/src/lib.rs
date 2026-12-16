@@ -30,7 +30,6 @@ mod nav;
 mod outline;
 mod pages;
 mod post;
-mod range_diff;
 mod release;
 mod review;
 mod route;
@@ -1903,12 +1902,6 @@ fn anchor_el(view: View, anchor: &nav::Anchor) -> Option<Element> {
     let sec = dom::by_id(&format!("view-{}", view.name()))?;
     match anchor {
         nav::Anchor::Item(id) => item_row_in(&sec, id),
-        // Opened, since it is linked to be read (the PR comment links it).
-        nav::Anchor::RangeDiff => {
-            let el = dom::by_id(range_diff::ID)?;
-            let _ = el.set_attribute("open", "");
-            Some(el)
-        }
         nav::Anchor::File(path) => {
             let sec: web_sys::Node = sec.into();
             dom::query_all_in(&sec, ".ientry.file[data-file]")
