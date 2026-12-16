@@ -270,6 +270,8 @@ fn main() -> Result<()> {
         loaded: Default::default(),
     };
     let (mut output, mut since) = analyze_all(&checkout, &how);
+    #[cfg(feature = "semantic")]
+    how.loaded.borrow_mut().leak();
     match advisories::open(cli.advisory_db.as_deref()) {
         Ok(Some(db)) => {
             for o in std::iter::once(&mut output).chain(since.as_mut()) {

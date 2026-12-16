@@ -404,7 +404,9 @@ impl Data {
     /// On a `stage` page: the changes to imports that the item depends on,
     /// which are staged with it: how many, and their diffs under one
     /// heading, per file. Shown inside the item's source, which they fold
-    /// with.
+    /// with, each file's folded on its own: the source's summary already
+    /// counts them, and their lines would push the item's own code apart
+    /// from what comes after it.
     pub fn imports_html(&self, it: &Item) -> (usize, String) {
         let mut count = 0;
         let mut html = String::new();
@@ -439,7 +441,7 @@ impl Data {
                 .flat_map(|imp| imp.lines.iter().cloned())
                 .collect();
             html.push_str(&format!(
-                r#"<div class="src-imports"><div class="export">Imports staged with it{also} · <span class="dim">{}</span></div>{}</div>"#,
+                r#"<details class="src-imports"><summary>Imports staged with it{also} · <span class="dim">{}</span></summary>{}</details>"#,
                 esc(&f.path),
                 crate::files::diff_html(self, &lines, "rust", &Default::default())
             ));
@@ -1531,15 +1533,21 @@ impl Data {
                 .iter()
                 .find(|m| m.side == side && (m.start..m.start + m.len).contains(&(i as u32)))
         };
-        // What the first line of a moved block says: where it went or came
-        // from. The other lines get an empty note, for the rule along the
-        // block's notes.
+        // What the first line of a moved block says, on a line of its own
+        // above the line: where the block went or came from. The other
+        // lines get an empty note, for the rule along the block, which
+        // ends in a hook on the last one.
         let moved_note = |side: char, i: usize| -> String {
             let Some(m) = moved(side, i) else {
                 return String::new();
             };
+            let last = if (m.start + m.len) as usize == i + 1 {
+                " mv-last"
+            } else {
+                ""
+            };
             if m.start as usize != i {
-                return r#"<span class="mv-note mv-cont"></span>"#.to_string();
+                return format!(r#"<span class="mv-note mv-cont{last}"></span>"#);
             }
             let dir = match side {
                 '-' => "moved to",
@@ -1558,7 +1566,9 @@ impl Data {
                 ),
                 _ => format!("line {}", m.other_line),
             };
-            format!(r#"<span class="mv-note"><span class="mv-t">{dir} {target}</span></span>"#)
+            format!(
+                r#"<span class="mv-note{last}"><span class="mv-t">{dir} {target}</span></span>"#
+            )
         };
         // Changed lines with their changed words marked. Moved lines are
         // shown whole.

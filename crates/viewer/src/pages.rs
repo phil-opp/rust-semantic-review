@@ -649,10 +649,15 @@ pub fn render_overview(app: &App) {
         };
         let gs = crate::graphs::graphs(d);
         let (listing, tests) = crate::listing::overview_html(d, &gs);
-        (
-            unsafe_html + &crate::graphs::overview_html(d, &gs) + &public + &listing,
-            tests,
-        )
+        // The summary and the public API changes in a panel of their own,
+        // apart from the diffs that follow.
+        let summary = crate::graphs::overview_html(d, &gs) + &public;
+        let summary = if summary.is_empty() {
+            summary
+        } else {
+            format!(r#"<div class="ov-summary">{summary}</div>"#)
+        };
+        (unsafe_html + &summary + &listing, tests)
     };
     let html = format!(
         r#"<h1>{}</h1>

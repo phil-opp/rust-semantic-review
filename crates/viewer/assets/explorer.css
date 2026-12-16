@@ -48,6 +48,12 @@
   --highlight: light-dark(#ffe48a, #6b5a12);
   --reviewed: light-dark(#0b7285, #4fc3d6);
   --reviewed-bg: light-dark(#e3f4f7, #12343a);
+  /* The overview's summary, and the start of each call graph's diffs,
+     which repeats the graph's summary: a blue tint, apart from the white
+     cards of the diffs. */
+  --summary-bg: light-dark(#e9f1fb, #172231);
+  --summary-border: light-dark(#b8cce6, #2f4561);
+  --summary-accent: light-dark(#3b6fb0, #6fa8e8);
   --unsafe: #ffd33d;
   --hazard: repeating-linear-gradient(-45deg, #f2c200 0 6px, #111111 6px 12px);
   --shadow: 0 1px 2px light-dark(rgba(31, 35, 40, 0.06), rgba(1, 4, 9, 0.6)),
@@ -680,7 +686,15 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .card.cs-unchanged { border-top: 4px solid var(--border); opacity: .93; }
 .card.context .card-b { font-size: 13px; }
 .card.flash { animation: flash 1s ease-out; }
-.card.hover-target, .card.opened-hover { outline: 3px solid var(--highlight); }
+/* `#cards` so that these win over the outline of a reviewed card. */
+#cards .card.hover-target, #cards .card.opened-hover { outline: 3px solid var(--highlight); }
+/* The cards connected to the card under the mouse (`hover` in
+   canvas/edges.rs), in the link color so that they differ from the yellow
+   outline of a card a name or button points at, and dashed so that they
+   differ from the solid one of the card under review (`.rv-cur`), which
+   keeps that one unless the reviewed outline hides it. The
+   outline keeps its width on screen, so that it still shows zoomed out. */
+#cards .card.linked-hover:not(.reviewing .rv-cur:not(:has(.card-rv .rvc.done))) { outline: calc(2.5px / var(--k, 1)) dashed var(--link); outline-offset: calc(2px / var(--k, 1)); }
 @keyframes flash { from { box-shadow: 0 0 0 6px var(--highlight); } to { box-shadow: var(--shadow); } }
 .card-tabs { display: flex; gap: 2px; padding: 4px 4px 0; background: var(--panel); border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .card-tab { font: 12px var(--mono); padding: 3px 8px; border: 1px solid transparent; border-bottom: none; border-radius: 5px 5px 0 0; cursor: pointer; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
@@ -765,8 +779,10 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .hidden-note { font-size: 12px; color: var(--private); border: 1px dashed var(--border); border-radius: 4px; padding: 3px 8px; }
 .src summary { cursor: pointer; font-size: 13.5px; margin: 6px 0 2px; }
 .src summary b { font-weight: 600; }
-/* On a `stage` page: the imports an item brings along, after its source. */
-.src-imports { margin-top: 10px; }
+/* On a `stage` page: the imports an item brings along, after its source,
+   folded. */
+.src-imports { margin-top: 8px; }
+.src .src-imports > summary { font-size: 13px; margin: 0; }
 .src pre { margin: 4px 0 0; background: var(--bg-code); border-radius: 6px; overflow-x: auto; padding: 4px 0; }
 .src .ln { display: block; padding: 0 8px 0 4px; white-space: pre; }
 .src .ln::before { content: attr(data-t); display: inline-block; width: 14px; color: var(--muted); }
@@ -876,10 +892,9 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .ln .wc.ti { background: color-mix(in srgb, var(--added) 28%, transparent); border-radius: 2px; }
 .ln .wc.td { background: color-mix(in srgb, var(--removed) 28%, transparent); text-decoration: line-through 1.5px var(--removed); border-radius: 2px; }
 /* Moved lines (code that went to or came from another place, e.g. an
-   extracted helper) keep the look of removed or added lines. A note on
-   the right of a block's first line says where they went, and a rule
-   along the notes of all its lines (empty after the first) shows how many
-   lines it is about. */
+   extracted helper) keep the look of removed or added lines. A note above
+   a block's first line says where they went, and a rule along the
+   block's left edge shows how many lines it is about. */
 /* Unsafe code: hazard stripes, the same in both themes, so that it looks
    like nothing else on the page. */
 .src .ln.uns, .sbs .ln.uns { background-image: var(--hazard); background-size: 5px 100%; background-repeat: no-repeat; }
@@ -913,13 +928,31 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .api-fold > summary { cursor: pointer; color: var(--link); width: fit-content; }
 .api-allowed { color: var(--muted); border: 1px dashed var(--border); }
 .api-why.api-allowed { border: none; padding: 0 0 0 18px; display: block; cursor: auto; font: 13px var(--sans); color: var(--muted); }
-/* The notes stay in view when long lines are scrolled sideways. */
-.mv-note { float: right; position: sticky; right: 0; margin-left: 16px; padding-right: 6px; border-right: 3px solid var(--moved);
-  color: var(--moved); }
-/* The note's own font (the code's) sets its height to the row's, so that
-   the rules of a block's rows meet; only its text is smaller. */
-.mv-t { font: 12px var(--sans); }
-.mv-cont::before { content: "\200b"; }
+/* A moved block's note has a line of its own above the block's first row,
+   so that it never covers code, and a rule runs down the block's left
+   edge, beside the note, so that it reads "these lines were moved to …".
+   Its hooks tell adjacent blocks apart. */
+.ln:has(> .mv-note) { position: relative; }
+.ln:has(> .mv-note:not(.mv-cont)), .sbs .no:has(+ .ln > .mv-note:not(.mv-cont)) { padding-top: 1lh; }
+.mv-note { position: absolute; top: 0; bottom: 0; left: 0; padding-left: 10px; color: var(--moved); }
+.mv-note::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; box-sizing: border-box;
+  border-left: 3px solid var(--moved); }
+/* Like a block rail, the rule is a slight "[": hooks at the top of the
+   note and at the end of the block's last line. */
+.mv-note:not(.mv-cont)::before { top: 3px; border-top: 2px solid var(--moved); border-top-left-radius: 3px; }
+.mv-last::before { bottom: 3px; border-bottom: 2px solid var(--moved); border-bottom-left-radius: 3px; }
+/* Side by side, the rule goes between the line number and the sign. */
+.sbs .mv-note { padding-left: 4px; }
+.sbs .mv-note::before { left: -4px; width: 5px; }
+/* Overlapping the row above keeps the rule whole at fractional zoom. */
+.mv-cont::before { top: -1px; }
+/* A long note is cut off where the row ends, like a long line. */
+.mv-note:not(.mv-cont) { right: 0; z-index: 1; }
+.mv-t { display: block; overflow: hidden; text-overflow: ellipsis; font: 12px var(--sans); }
+/* Brace rails start below the note's line, or pass under its text. */
+.ln:has(> .mv-note:not(.mv-cont)) > .rail.first { top: calc(1lh + 4px); }
+.ln.del > .mv-note .mv-t { background: var(--removed-bg); }
+.ln.add > .mv-note .mv-t { background: var(--added-bg); }
 .d-mv { color: var(--moved); }
 /* A line whose text is the same but whose names refer to other items
    (e.g. after an import changed) is shown once, with a "~", a light tint
@@ -1683,22 +1716,38 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    it, its heading kept in view while its items scroll past (at the top
    of the page's padding, which sticky positioning leaves out). The card
    stays inside the page's column, below the section's h2. */
-.cgi { --cgi-pad: 12px; margin: 0 0 32px; padding: 0 var(--cgi-pad) 2px; border: 1px solid var(--border); border-radius: 10px;
+.cgi { --cgi-pad: 12px; margin: 0 0 48px; padding: 0 var(--cgi-pad) 2px; border: 1px solid var(--border); border-radius: 10px;
   background: var(--bg); }
 /* A row body that is rendered once it comes near the view. */
 .irow > .lazy-body { grid-column: 1 / -1; min-height: 48px; }
+/* A graph's heading and the call tree under it start its section in the
+   summary's tint, with a bar on top, so that the start of the next graph
+   stands out among the white cards of the diffs. */
 .cgi-h { position: sticky; top: -22px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
-  margin: 0 calc(-1 * var(--cgi-pad)); padding: 8px var(--cgi-pad); border-radius: 9px 9px 0 0;
-  background: var(--bg); border-bottom: 1px solid var(--border); }
+  margin: -1px calc(-1 * var(--cgi-pad)) 0; padding: 10px var(--cgi-pad); border-radius: 10px 10px 0 0;
+  background: var(--summary-bg); border-top: 3px solid var(--summary-accent); border-bottom: 1px solid var(--summary-border); }
 /* The graph's structure, as part of the heading, but scrolling away. */
 .cgi-h:has(+ .cgi-sum) { border-bottom-color: transparent; }
-.irow.cgraph.cgi-sum { margin: 0 calc(-1 * var(--cgi-pad)) 12px; padding: 0 var(--cgi-pad) 10px; border: none; border-bottom: 1px solid var(--border); border-radius: 0;
-  background: var(--bg); }
+.irow.cgraph.cgi-sum { margin: 0 calc(-1 * var(--cgi-pad)) 12px; padding: 0 var(--cgi-pad) 10px; border: none; border-bottom: 1px solid var(--summary-border); border-radius: 0;
+  background: var(--summary-bg); }
 /* Links on the heading's gray: the light theme's link color falls below
    the WCAG AA contrast ratio there ("3 more" of a long call tree). */
 .cgi-h, .irow.cgraph.cgi-sum { --link: light-dark(#225380, #6fb3f2); }
-.cgi-title { font: 600 15px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
-.cgi-title code { font: 600 15px var(--mono); }
+.cgi-title { font: 600 17px var(--sans); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.cgi-title code { font: 600 17px var(--mono); }
+/* A graph's number, the same in its summary and on its diffs. */
+/* Wide enough for two digits, so that names after graphs 9 and 10 line up. */
+.gnum { display: inline-block; min-width: 28px; height: 22px; padding: 0 6px; box-sizing: border-box; border-radius: 11px;
+  background: var(--text); color: var(--bg); font: 600 12.5px/22px var(--sans); text-align: center; }
+.cgi-title .gnum { align-self: center; }
+.cgi-of { font: 400 13px var(--sans); color: var(--muted); }
+/* The summary by call graph and the public API changes, in a panel of
+   their own above the diffs. */
+.ov-summary { margin: 8px -16px 40px; padding: 4px 16px 16px; border: 1px solid var(--summary-border); border-radius: 12px;
+  background: var(--summary-bg); --link: light-dark(#225380, #6fb3f2); }
+.ov-summary > h2:first-child { margin-top: 12px; }
+.ov-summary .cg-pkg { background: light-dark(#dde8f5, #1d2a3b); border-color: var(--summary-border); }
+.ov-summary .cg-pkg .irow.cgraph, .ov-summary .cg-extra { --link: light-dark(#0969da, #58a6ff); }
 .cgi-acts { display: flex; gap: 4px; }
 /* In review mode, a card whose items are all reviewed starts folded. */
 .cgi-toggle { display: none; }
@@ -1707,7 +1756,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi-open .cgi-toggle .cgi-hide { display: inline; }
 .reviewing .cgi-done:not(.cgi-open) > :not(.cgi-h) { display: none; }
 .reviewing .cgi-done:not(.cgi-open) { padding-bottom: 0; }
-.reviewing .cgi-done:not(.cgi-open) > .cgi-h { border-bottom: none; border-radius: 9px; }
+.reviewing .cgi-done:not(.cgi-open) > .cgi-h { border-bottom: none; border-radius: 10px 10px 9px 9px; }
 .cgi-title .cgi-mod code, .cgraph .cg-roots .cgi-mod code { font: 400 14px var(--mono); color: var(--muted); }
 /* A list entry's module, after its name: quieter than the name. */
 .cg-facts .cgi-mod code { color: var(--muted); }
@@ -1736,6 +1785,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cgi .irow:has(> .iacts) > .ihead, .cgi .irow > .iacts { top: calc(var(--cgi-h, 41px) - 22px); }
 @media (max-width: 760px) {
   .cgi { --cgi-pad: 6px; }
+  .ov-summary { margin-inline: -6px; padding-inline: 6px; }
   .cgi-h { top: -14px; }
   .cgi .irow > .iacts { top: calc(var(--cgi-h, 41px) - 14px); }
 }
@@ -1826,15 +1876,24 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-sketch svg { display: block; overflow: visible; }
 .cg-sketch .sk-call { fill: none; stroke: var(--muted); stroke-width: 1.25px; vector-effect: non-scaling-stroke; }
 .cg-sketch .sk-via { stroke-dasharray: 2 2; }
-.cg-sketch .sk-card rect { fill: var(--bg); stroke: var(--border); stroke-width: 1px; vector-effect: non-scaling-stroke; }
-.cg-sketch .sk-card .sk-head { fill: var(--bg-alt); stroke: none; }
-.cg-sketch .sk-added rect { fill: var(--added-bg); stroke: var(--added); }
+/* A box is its body, its head band, and over both its frame, so that the
+   head doesn't cover the frame's top edge. */
+.cg-sketch .sk-card rect { fill: var(--bg); stroke: none; }
+.cg-sketch .sk-card .sk-head { fill: var(--bg-alt); }
+.cg-sketch .sk-card .sk-frame { fill: none; stroke: var(--border); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.cg-sketch .sk-added rect { fill: var(--added-bg); }
 .cg-sketch .sk-added .sk-head { fill: color-mix(in srgb, var(--added) 35%, var(--added-bg)); }
-.cg-sketch .sk-changed rect { stroke: var(--changed); }
+.cg-sketch .sk-added .sk-frame { stroke: var(--added); }
 .cg-sketch .sk-changed .sk-head { fill: color-mix(in srgb, var(--changed) 30%, var(--bg)); }
-.cg-sketch .sk-removed rect { fill: var(--removed-bg); stroke: var(--removed); stroke-dasharray: 3 2; }
+.cg-sketch .sk-changed .sk-frame { stroke: var(--changed); }
+.cg-sketch .sk-removed rect { fill: var(--removed-bg); }
 .cg-sketch .sk-removed .sk-head { fill: color-mix(in srgb, var(--removed) 30%, var(--removed-bg)); }
-.cg-sketch .sk-card.sk-hot rect:not(.sk-head) { stroke: var(--link); stroke-width: 2.5px; }
+.cg-sketch .sk-removed .sk-frame { stroke: var(--removed); stroke-dasharray: 3 2; }
+.cg-sketch .sk-card.sk-hot .sk-frame { stroke: var(--link); stroke-width: 2.5px; }
+/* As on the canvas: the boxes the hovered one calls or is called by get a
+   dashed outline, and the lines between them stand out. */
+.cg-sketch .sk-card.sk-linked .sk-frame { stroke: var(--link); stroke-width: 2px; stroke-dasharray: 4 3; }
+.cg-sketch .sk-call.sk-hot { stroke: var(--link); stroke-width: 2px; }
 .cg-tree a.ref.sk-hot code { background: var(--highlight); border-radius: 3px; }
 .cgraph.cgf-shut > .cg-sketch, .reviewing .cgraph.cgf-done:not(.cgf-open) > .cg-sketch { display: none; }
 @media (max-width: 760px) {
@@ -1883,8 +1942,13 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ol-nm[data-kind="fn"], .ol-nm[data-kind="method"], .ol-nm[data-kind="trait_method"] { color: var(--fn); }
 .ol-nm[data-kind="struct"], .ol-nm[data-kind="enum"], .ol-nm[data-kind="union"], .ol-nm[data-kind="type_alias"] { color: var(--type); }
 .ol-nm[data-kind="trait"] { color: var(--trait); }
+/* `Type::` of a method in the type color and its trait muted, as in the
+   overview's graphs (`.cgraph a.ref .cf-owner`). The trait stays on one
+   line, so a long name wraps between the parts rather than inside it. */
+.ol-nm .cf-owner { color: var(--type); }
+.ol-nm .cf-trait { color: var(--muted); white-space: nowrap; }
 /* No card yet: gray italics, not a kind color. */
-.ol-row.off .ol-nm { color: var(--muted); font-style: italic; }
+.ol-row.off .ol-nm, .ol-row.off .ol-nm .cf-owner { color: var(--muted); font-style: italic; }
 .ol-row .badge { flex: none; }
 .ol-unch { flex: none; font-size: 11px; color: var(--muted); }
 .ol-row .cnt { flex: none; font-size: 12px; }

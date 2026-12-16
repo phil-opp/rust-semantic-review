@@ -1572,7 +1572,13 @@ fn moved_blocks_have_a_note_on_each_line() {
     assert_eq!(html.matches("moved to line 7").count(), 1, "{html}");
     assert_eq!(
         html.matches(r#"class="mv-note mv-cont""#).count(),
-        2,
+        1,
+        "{html}"
+    );
+    // The last line's note ends the rule in a hook.
+    assert_eq!(
+        html.matches(r#"class="mv-note mv-cont mv-last""#).count(),
+        1,
         "{html}"
     );
     // Removed lines that nothing lives on of are faded, moved or not.

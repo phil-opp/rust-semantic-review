@@ -135,17 +135,48 @@ pub fn apply(ctx: &Ctx, analysis: &mut Analysis, done: &mut BTreeSet<String>) {
         }
         // rust-analyzer's type layer needs the database attached to the
         // thread. If it fails, the crate keeps the syntactic results.
-        let saved = analysis.items.clone();
+        // What `apply_crate` changes: whether the crate's items are public
+        // and by which paths, and the re-exports it adds. Saving only
+        // that, instead of all items of all crates for each crate, keeps
+        // this linear in the number of items.
+        let in_crate = in_crate(crate_id);
+        let saved: Vec<(String, bool, Vec<String>)> = analysis
+            .items
+            .iter()
+            .filter(|(id, _)| in_crate(id))
+            .map(|(id, i)| (id.clone(), i.info.public, i.info.public_paths.clone()))
+            .collect();
         let result = catch_unwind(AssertUnwindSafe(|| {
             hir::attach_db(db, || apply_crate(ctx, analysis, krate, crate_id))
         }));
         if result.is_err() {
-            analysis.items = saved;
+            let mut saved: HashMap<String, (bool, Vec<String>)> = saved
+                .into_iter()
+                .map(|(id, public, paths)| (id, (public, paths)))
+                .collect();
+            analysis.items.retain(|id, item| {
+                if !in_crate(id) {
+                    return true;
+                }
+                // An item that wasn't there is a re-export just added.
+                let Some((public, paths)) = saved.remove(id) else {
+                    return false;
+                };
+                (item.info.public, item.info.public_paths) = (public, paths);
+                true
+            });
             analysis.warnings.push(format!(
                 "rust-analyzer failed to determine the public API of {crate_id}; it follows the syntax only"
             ));
         }
     }
+}
+
+/// Whether an id is of an item of the crate `crate_id` (or the crate).
+fn in_crate(crate_id: &str) -> impl Fn(&str) -> bool {
+    let prefix = format!("{crate_id}::");
+    let crate_id = crate_id.to_string();
+    move |id| id == crate_id || id.starts_with(&prefix)
 }
 
 fn apply_crate(ctx: &Ctx, analysis: &mut Analysis, krate: hir::Crate, crate_id: &str) {
@@ -292,7 +323,7 @@ fn apply_crate(ctx: &Ctx, analysis: &mut Analysis, krate: hir::Crate, crate_id: 
             paths.entry(id).or_default().extend(p);
         }
     }
-    let in_crate = |id: &str| id == crate_id || id.starts_with(&format!("{crate_id}::"));
+    let in_crate = in_crate(crate_id);
     let module_level = |i: &ItemInfo| i.parent.is_none() && i.kind != Kind::Impl;
     let ids: Vec<String> = analysis
         .items

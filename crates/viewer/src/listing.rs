@@ -536,8 +536,22 @@ fn graph_head(d: &Data, i: usize, gs: &Graphs, g: &Graph) -> String {
             crate::nav::href(&crate::nav::Route::Calls(Some(r.clone()))),
         )
     });
+    // With one graph, the summary leaves the graph out (see
+    // `graphs::overview_html`): no number, and nothing to go back to.
+    let (number, summary) = if n == 1 {
+        (String::new(), String::new())
+    } else {
+        (
+            format!(
+                r#"<span class="gnum" title="Graph {number} of {n}">{number}</span><span class="cgi-of">of {n}</span> "#
+            ),
+            format!(
+                r#"<a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>"#
+            ),
+        )
+    };
     format!(
-        r#"<span class="cgi-title"><span class="dim">Graph {number} of {n}</span> {roots}{more}{place}</span><span class="grow"></span><span class="cgi-acts"><a class="btn" data-cgraph-summary="{i}" title="The graph's summary above">▴ Summary</a>{canvas}{calls}</span>"#
+        r#"<span class="cgi-title">{number}{roots}{more}{place}</span><span class="grow"></span><span class="cgi-acts">{summary}{canvas}{calls}</span>"#
     )
 }
 
