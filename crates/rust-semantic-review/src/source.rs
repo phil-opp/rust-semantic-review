@@ -360,7 +360,7 @@ impl Checkout {
         }
         let files = crate::files::changed_files(&base_dir, &head_dir, &[]);
         let head_tree = git_output(&git_dir, &["rev-parse", &format!("{head_rev}^{{tree}}")])?;
-        let since_changes = since.map(|rev| {
+        let since = since.map(|rev| {
             let dir = temp.path().join("since");
             let branch = format!("origin/{base_ref}");
             match since_checkout(&git_dir, &dir, rev, &branch, &base_rev, &head_rev) {
@@ -375,18 +375,6 @@ impl Checkout {
                 Err(e) => Since::Unavailable(format!("{e:#}")),
             }
         });
-        // After `since_checkout`, which fetches the earlier commit if a
-        // force push took it off every branch.
-        let range_diff = since.and_then(|rev| {
-            let branch = format!("origin/{base_ref}");
-            let prev = rev_parse(&git_dir, rev).ok()?;
-            crate::range_diff::compute(&git_dir, &prev, &branch, &base_rev, &head_rev)
-                .unwrap_or_else(|e| {
-                    eprintln!("warning: no range diff since {}: {e:#}", short(rev));
-                    None
-                })
-        });
-        let since = since_changes;
         sanitize(&base_dir, trust)?;
         sanitize(&head_dir, trust)?;
         if let Some(Since::Changes(s)) = &since {
@@ -423,7 +411,6 @@ impl Checkout {
                 since: None,
                 threads,
                 saved_marks,
-                range_diff,
             }),
             // The PR identifies the project.
             project: None,

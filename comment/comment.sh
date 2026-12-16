@@ -65,7 +65,6 @@ if ! jq -e '
   and (.since | type == "string")
   and (.counts | type == "object")
   and (.since_counts | . == null or type == "object")
-  and (.range_diff | . == null or type == "object")
 ' "$dir/data.json" > /dev/null; then
   echo "::error::The rust-semantic-review-comment artifact is malformed."
   exit 1
@@ -133,18 +132,8 @@ case "$SINCE" in
   *) SINCE= ;;
 esac
 
-# The counts of the range diff on the page's overview, since the previous
-# comment's commit, which must be the one the analysis started from, like
-# the page of the changes since then. They are checked when its summary is
-# made (see action/range-diff.jq).
-RANGE_DIFF_COUNTS=
-if [ -n "$PREVIOUS" ] && [ "$(jq -r '.previous' "$dir/data.json")" = "$PREVIOUS" ]; then
-  RANGE_DIFF_COUNTS=$(jq -c '.range_diff // empty' "$dir/data.json")
-fi
-
 COMMENT_ONLY=true POST=true RETENTION_DAYS='' \
   URL=$URL ARTIFACT_ID=$ARTIFACT_ID SUMMARY=$SUMMARY COUNTS=$COUNTS \
   SINCE=$SINCE SINCE_URL=$SINCE_URL SINCE_ARTIFACT_ID=$SINCE_ARTIFACT_ID SINCE_SUMMARY=$SINCE_SUMMARY \
-  RANGE_DIFF_COUNTS=$RANGE_DIFF_COUNTS \
   PREVIOUS=$PREVIOUS PREVIOUS_ID=$PREVIOUS_ID PREVIOUS_NODE_ID=$PREVIOUS_NODE_ID PREVIOUS_STATE=$PREVIOUS_STATE \
   "$GITHUB_ACTION_PATH/../action/post-comment.sh"

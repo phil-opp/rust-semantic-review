@@ -32,9 +32,7 @@ inputs:
       breaking changes, if any. Every push that changes
       the PR gets a new comment, which also links a page of the changes
       since the previous comment's commit; a push that only merges the base
-      branch or rebases onto it updates the previous comment. After a
-      rebase, a merge or a force push, the comment also links the range
-      diff of the PR's commits (`git range-diff`) on the page's overview. If the token
+      branch or rebases onto it updates the previous comment. If the token
       can't comment (on PRs from forks and by Dependabot it is read-only),
       the data for the comment is uploaded as the
       `rust-semantic-review-comment` artifact instead, and a workflow
@@ -379,10 +377,6 @@ runs:
         "$TOOL" pr "$REPO#$PR" -o "$page" --json "$dir/analysis.json" "${args[@]}" "${advisories[@]}" "${trusted[@]}" > "$dir/stdout"
         since=$(sed -n 's/^since: //p' "$dir/stdout" | tail -n1)
         reused=$(sed -n 's/^since-analysis: //p' "$dir/stdout" | tail -n1)
-        # The counts of the range diff since the previous comment's commit,
-        # after a rebase, a merge or a force push (empty otherwise). The
-        # range diff itself is on the page's overview.
-        range_diff=$(sed -n 's/^range-diff: //p' "$dir/stdout" | tail -n1)
         if [ -n "$reused" ]; then echo "::notice::The previous run's analysis of $prev: $reused"; fi
 
         # A short summary for the comment (see action/counts.jq).
@@ -399,8 +393,7 @@ runs:
           jq -n --argjson pr "$PR" --arg head "$head" --arg previous "$prev" --arg since "$since" \
             --slurpfile counts "$dir/counts.json" \
             --argjson since_counts "$(cat "$dir/since-counts.json" 2>/dev/null || echo null)" \
-            --argjson range_diff "${range_diff:-null}" \
-            '{version: 1, $pr, $head, $previous, $since, counts: $counts[0], $since_counts, $range_diff}' \
+            '{version: 1, $pr, $head, $previous, $since, counts: $counts[0], $since_counts}' \
             > "$dir/comment/rust-semantic-review-comment.json"
         fi
         {
@@ -415,7 +408,6 @@ runs:
             echo "since-page=${page%.html}-since.html"
             echo "since-summary=$(summarize "$dir/since-counts.json")"
           fi
-          if [ -n "$range_diff" ]; then echo "range-diff-counts=$range_diff"; fi
           if [ -f "$dir/previous-id" ]; then
             echo "previous-id=$(cat "$dir/previous-id")"
             echo "previous-node-id=$(cat "$dir/previous-node-id")"
@@ -482,7 +474,6 @@ runs:
         SINCE_ARTIFACT_ID: ${{ steps.upload-since.outputs.artifact-id }}
         RETENTION_DAYS: ${{ inputs.retention-days }}
         SINCE_SUMMARY: ${{ steps.run.outputs.since-summary }}
-        RANGE_DIFF_COUNTS: ${{ steps.run.outputs.range-diff-counts }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         RUN_ID: ${{ github.run_id }}
       run: '"$GITHUB_ACTION_PATH/action/post-comment.sh"'
