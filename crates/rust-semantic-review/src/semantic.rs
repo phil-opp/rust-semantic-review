@@ -61,6 +61,9 @@ pub struct Stats {
     /// Functions whose calls were taken from the previous tree, as nothing
     /// that changed can change them.
     pub kept: usize,
+    /// Descriptions of external items taken from the previous tree, as
+    /// nothing that changed can change them.
+    pub kept_descriptions: usize,
     /// Seconds spent loading (or updating) the workspaces, resolving the calls, and
     /// determining the public API and describing external items.
     pub load_secs: f64,
@@ -268,6 +271,7 @@ pub fn refine(
         };
         let ra = host.analysis();
         let describer = Describer::new(&ra, host.raw_database(), vfs, (paths, depth), &goto_config);
+        stats.kept_descriptions += ws.described.len();
         ws.described = describe_externals(&describer, &mut texts, &ws.described, analysis);
         describe_methods(&describer, ext_methods, analysis);
         stats.load_secs += (loaded - started).as_secs_f64();
@@ -1420,10 +1424,23 @@ impl Workspace {
                     .map_err(|_| anyhow::anyhow!("cancelled"))?,
             );
         }
+        // A description asked in a file of crates that no change can
+        // affect still holds. The others are made again: after a new
+        // load whose calls were all kept (see `carry_over`), nothing has
+        // made rust-analyzer infer the bodies they are asked in, so
+        // making all of them again takes nearly as long as resolving
+        // the calls.
+        let paths = Paths {
+            vfs: &self.vfs_root,
+            disk: root,
+        };
+        self.described.retain(|_, (file, ..)| {
+            paths
+                .file_id(&self.vfs, file)
+                .and_then(|f| ra.relevant_crates_for(f).ok())
+                .is_some_and(|c| !c.is_empty() && c.iter().all(|c| !affected.contains(c)))
+        });
         self.affected = Some(affected);
-        // The database still has what the descriptions take: they are
-        // made again.
-        self.described.clear();
         self.current = root.to_path_buf();
         Ok(true)
     }
