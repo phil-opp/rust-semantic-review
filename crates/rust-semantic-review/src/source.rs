@@ -1510,6 +1510,92 @@ pub fn crate_versions(base: &Path, head: &Path) -> BTreeMap<String, model::Crate
     versions
 }
 
+/// The cargo-semver-checks lints that the head's manifests relax compared
+/// with the base's (see [`model::SemverLintChange`]), by manifest path,
+/// table and lint name.
+pub fn semver_lint_changes(base: &Path, head: &Path) -> Vec<model::SemverLintChange> {
+    type Key = (String, &'static str, String);
+    let settings = |root: &Path| -> BTreeMap<Key, toml::Value> {
+        let mut manifests = Vec::new();
+        walk_manifests(root, &mut manifests, 0);
+        let mut out = BTreeMap::new();
+        for m in manifests {
+            let Some(table) = std::fs::read_to_string(&m)
+                .ok()
+                .and_then(|t| t.parse::<toml::Table>().ok())
+            else {
+                continue;
+            };
+            let rel = m.strip_prefix(root).map_or_else(
+                |_| "Cargo.toml".into(),
+                |p| p.to_string_lossy().replace('\\', "/"),
+            );
+            for scope in ["package", "workspace"] {
+                let Some(lints) = table
+                    .get(scope)
+                    .and_then(|t| t.get("metadata"))
+                    .and_then(|t| t.get("cargo-semver-checks"))
+                    .and_then(|t| t.get("lints"))
+                    .and_then(|t| t.as_table())
+                else {
+                    continue;
+                };
+                for (lint, value) in lints {
+                    // `workspace = true` takes the workspace's lints.
+                    if lint == "workspace" && value.is_bool() {
+                        continue;
+                    }
+                    out.insert((rel.clone(), scope, lint.clone()), value.clone());
+                }
+            }
+        }
+        out
+    };
+    // `deny` 2, `warn` 1, `allow` 0; unset: the lint's default.
+    let level = |lint: &str, v: Option<&toml::Value>| -> u8 {
+        let level = match v {
+            Some(toml::Value::String(s)) => Some(s.as_str()),
+            Some(toml::Value::Table(t)) => t.get("level").and_then(|l| l.as_str()),
+            _ => None,
+        };
+        match level {
+            Some("allow") => 0,
+            Some("warn") => 1,
+            Some(_) => 2,
+            None if crate::semver_lint_defaults::WARN.contains(&lint) => 1,
+            None => 2,
+        }
+    };
+    // Whether the lint requires a major update (unset: its default).
+    let major = |lint: &str, v: Option<&toml::Value>| match v
+        .and_then(|v| v.get("required-update"))
+        .and_then(|u| u.as_str())
+    {
+        Some(u) => u == "major",
+        None => !crate::semver_lint_defaults::MINOR.contains(&lint),
+    };
+    let old = settings(base);
+    settings(head)
+        .into_iter()
+        .filter_map(|(key, new)| {
+            let was = old.get(&key);
+            let lint = key.2.as_str();
+            // Only a lint that finds breaking changes can let them through:
+            // by now requiring a minor update, or by a lower level.
+            let relaxed = major(lint, was)
+                && (!major(lint, Some(&new)) || level(lint, Some(&new)) < level(lint, was));
+            let (manifest, table, lint) = key;
+            relaxed.then(|| model::SemverLintChange {
+                manifest,
+                table: table.to_string(),
+                lint,
+                base: was.map(toml::Value::to_string),
+                head: new.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// A package's targets other than the library: those declared in the
 /// manifest (`[[bin]]`, `[[test]]`, …, `package.build`) and those Cargo
 /// finds by convention (`src/main.rs`, `src/bin/`, `build.rs`,
