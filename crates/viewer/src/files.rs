@@ -2974,13 +2974,13 @@ mod tests {
         // line.
         assert_eq!(codes[1], "fn f() {");
         assert_eq!(codes[2], r#"    if a <b class="br" data-br="o1-0">{</b>"#);
-        assert_eq!(codes[3], rail("del", 4) + "        g();");
+        assert_eq!(codes[3], rail("del first last", 4) + "        g();");
         assert_eq!(codes[4], r#"    <b class="br" data-br="o1-0">}</b>"#);
         assert_eq!(codes[5], "    g();");
         // The next hunk has ids of its own. Its block is only added, with
         // no removed line in it, so its rail is the lighter kind.
         assert_eq!(codes[8], r#"fn h() <b class="br" data-br="n2-0">{</b>"#);
-        assert_eq!(codes[9], rail("add only", 0) + "    h2();");
+        assert_eq!(codes[9], rail("add only first last", 0) + "    h2();");
         assert_eq!(codes[10], r#"<b class="br" data-br="n2-0">}</b>"#);
     }
 

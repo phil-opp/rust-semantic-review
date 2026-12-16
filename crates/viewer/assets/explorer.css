@@ -951,6 +951,7 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .mv-t { display: block; overflow: hidden; text-overflow: ellipsis; font: 12px var(--sans); }
 /* Block rails start below the note's line, or would pass under its text. */
 .ln:has(> .mv-note:not(.mv-cont)) > .rail { top: 1lh; }
+.ln:has(> .mv-note:not(.mv-cont)) > .rail.first { top: calc(1lh + 3px); }
 .ln.del > .mv-note .mv-t { background: var(--removed-bg); }
 .ln.add > .mv-note .mv-t { background: var(--added-bg); }
 .d-mv { color: var(--moved); }
@@ -1004,18 +1005,20 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
    it, the two of them (see `code::brackets`). */
 b.br { font-weight: inherit; }
 .ln b.br.br-on { outline: 1.5px solid var(--text); outline-offset: 0; border-radius: 2px; background: var(--highlight); }
-/* The rail of a block that was removed or added as a whole: a line down
-   the lines inside it, below the first character of its opening line, like
-   an indent guide. It stays off the opening and closing lines, so that it
-   doesn't look like part of their indentation (see `code::brackets`). A
-   removed and an added rail that share lines, as where an inline diff
-   shows a block's old and new version around the lines they share, stand
-   apart, the removed one left, so that neither covers the other. */
+/* The rail of a block that was removed or added as a whole: a bracket
+   around the lines inside it, below the first character of its opening
+   line. It stays off the opening and closing lines, so that it doesn't
+   look like part of their indentation (see `code::brackets`). A removed
+   and an added rail that share lines, as where an inline diff shows a
+   block's old and new version around the lines they share, stand apart:
+   the removed one moves left, far enough that its ends don't reach the
+   added one. */
 .ln:has(> .rail) { position: relative; }
-.ln > .rail { position: absolute; top: 0; bottom: 0; width: 0; margin-left: calc(var(--rail-at) + 2px); border-left: 2px solid var(--added); pointer-events: none; }
+.ln > .rail { position: absolute; top: 0; bottom: 0; width: 6px; box-sizing: border-box; margin-left: calc(var(--rail-at) + 2px); border: 0 solid var(--added); border-left-width: 2px; pointer-events: none; }
 .ln > .rail.del { border-color: var(--removed); }
-.ln > .rail.del.beside { margin-left: calc(var(--rail-at) - 1px); }
-.ln > .rail.add.beside { margin-left: calc(var(--rail-at) + 4px); }
+.ln > .rail.del.beside { margin-left: calc(var(--rail-at) - 8px); }
+.ln > .rail.first { top: 3px; border-top-width: 2px; border-top-left-radius: 3px; }
+.ln > .rail.last { bottom: 3px; border-bottom-width: 2px; border-bottom-left-radius: 3px; }
 /* In code that is only added, with no removed line in the block, the rail
    adds less than the indentation already shows: it is lighter, and lighter
    still inside another such block. */

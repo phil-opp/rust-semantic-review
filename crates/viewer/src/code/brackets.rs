@@ -12,8 +12,8 @@
 //! both braces on changed lines and at least one of them marked (or on a
 //! line that changed as a whole, or after a marked keyword that says what
 //! kind of block it is, as an `if` that became a `let … else`), also gets
-//! a rail: a line down its inner lines, below the first character of its
-//! opening line, so that it can be seen which lines it held without looking
+//! a rail: a bracket around its inner lines, below the first character of
+//! its opening line, so that it can be seen which lines it held without looking
 //! for its `}`. The rail stays off the opening and closing lines: drawn
 //! beside their text, it would look like part of their indentation, so
 //! that a line between two blocks at the same indentation would seem to be
@@ -187,7 +187,8 @@ pub enum Side {
 /// The rails of the lines of a diff as shown: for each line, the HTML that
 /// goes before its code. `rails` are the rails of the two sides, with each
 /// first and last line as an index into the lines shown, and their side.
-/// A rail is drawn on the lines between its first and last line only, so a
+/// A rail is drawn on the lines between its first and last line only, as
+/// a bracket with its ends on the `first` and `last` of them, so a
 /// block with no line inside it gets none, and only on those of them that
 /// `on_side` says are lines of its side: in an inline diff, a removed
 /// block's rail skips the added lines shown among its lines, which aren't
@@ -221,9 +222,10 @@ pub fn rails_html(
                 && o.indent == r.indent
                 && l.iter().any(|k| lines[i].contains(k))
         });
-        for &k in &lines[i] {
-            out[k].push_str(&format!(
-                r#"<span class="rail {}{}{}" style="--rail-at: {}ch"></span>"#,
+        let (top, end) = (lines[i].first(), lines[i].last());
+        for k in &lines[i] {
+            out[*k].push_str(&format!(
+                r#"<span class="rail {}{}{}{}{}" style="--rail-at: {}ch"></span>"#,
                 match side {
                     Side::Removed => "del",
                     Side::Added => "add",
@@ -231,6 +233,8 @@ pub fn rails_html(
                 },
                 if inner { " inner" } else { "" },
                 if beside { " beside" } else { "" },
+                if Some(k) == top { " first" } else { "" },
+                if Some(k) == end { " last" } else { "" },
                 r.indent
             ));
         }
@@ -445,7 +449,7 @@ mod tests {
             html,
             [
                 "",
-                r#"<span class="rail del" style="--rail-at: 4ch"></span>"#,
+                r#"<span class="rail del first last" style="--rail-at: 4ch"></span>"#,
                 "",
             ]
         );
@@ -485,8 +489,8 @@ mod tests {
             html[2],
             [
                 r#"<span class="rail add only" style="--rail-at: 0ch"></span>"#,
-                r#"<span class="rail add only inner" style="--rail-at: 0ch"></span>"#,
-                r#"<span class="rail add" style="--rail-at: 0ch"></span>"#,
+                r#"<span class="rail add only inner first last" style="--rail-at: 0ch"></span>"#,
+                r#"<span class="rail add first last" style="--rail-at: 0ch"></span>"#,
             ]
             .concat()
         );
@@ -516,17 +520,17 @@ mod tests {
                 }
             },
         );
-        let del = r#"<span class="rail del beside" style="--rail-at: 4ch"></span>"#;
-        let add = r#"<span class="rail add beside" style="--rail-at: 4ch"></span>"#;
+        let span =
+            |class: &str| format!(r#"<span class="rail {class}" style="--rail-at: 4ch"></span>"#);
         assert_eq!(
             html,
             [
                 String::new(),
                 String::new(),
-                del.to_string() + add,
-                del.to_string() + add,
+                span("del beside first") + &span("add beside first"),
+                span("del beside last") + &span("add beside"),
                 String::new(),
-                add.to_string(),
+                span("add beside last"),
                 String::new(),
             ]
         );
@@ -536,14 +540,8 @@ mod tests {
             &[(rail(0, 2), Side::Removed), (rail(3, 5), Side::Added)],
             |_, _| true,
         );
-        assert_eq!(
-            html[1],
-            r#"<span class="rail del" style="--rail-at: 4ch"></span>"#
-        );
-        assert_eq!(
-            html[4],
-            r#"<span class="rail add" style="--rail-at: 4ch"></span>"#
-        );
+        assert_eq!(html[1], span("del first last"));
+        assert_eq!(html[4], span("add first last"));
     }
 
     #[test]

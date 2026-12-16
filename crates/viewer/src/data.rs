@@ -1955,22 +1955,26 @@ impl Data {
                 by_row(&old_pairs, &old_row, true),
                 by_row(&new_pairs, &new_row, false),
             );
+            // A rail skips the other side's lines, and side by side the
+            // gaps that line its lines up with the other side's;
+            // reformatted lines, shown inline only in their new form, are
+            // on both sides.
+            let on_side = |r: usize, side: Side| match rows[r] {
+                (o, Some(b)) if side == Side::Removed && !split => {
+                    o.is_some() || rf_new.contains_key(&b)
+                }
+                (o, n) => if side == Side::Removed { o } else { n }.is_some(),
+            };
+            use crate::code::brackets::rails_html;
             if split {
                 (
-                    crate::code::brackets::rails_html(rows.len(), &o, |_, _| true),
-                    crate::code::brackets::rails_html(rows.len(), &n, |_, _| true),
+                    rails_html(rows.len(), &o, on_side),
+                    rails_html(rows.len(), &n, on_side),
                 )
             } else {
                 let both: Vec<_> = o.into_iter().chain(n).collect();
                 (
-                    // A rail skips the other side's lines; reformatted
-                    // lines, shown only in their new form, are on both.
-                    crate::code::brackets::rails_html(rows.len(), &both, |r, side| match rows[r] {
-                        (o, Some(b)) if side == Side::Removed => {
-                            o.is_some() || rf_new.contains_key(&b)
-                        }
-                        (o, n) => if side == Side::Removed { o } else { n }.is_some(),
-                    }),
+                    rails_html(rows.len(), &both, on_side),
                     vec![String::new(); rows.len()],
                 )
             }
