@@ -22,7 +22,7 @@ By default the analyzed code is never built or run. See [docs/features.md](docs/
 
 ## GitHub Action
 
-Builds the page for every pull request and links it in a comment. If the PR breaks the public API, the comment also lists the first five breaking changes, each linked to its place on the page. If it changes the version of a package that may be published (or of the root package), which triggers a release on some projects, the comment says so too:
+Builds the page for every pull request and links it in a comment. If the PR breaks the public API, the comment also lists its breaking changes (up to 100), grouped by reason and each linked to its place on the page, with long groups folded. If it changes the version of a package that may be published (or of the root package), which triggers a release on some projects, the comment says so too:
 
 ```yaml
 # .github/workflows/rust-semantic-review.yml

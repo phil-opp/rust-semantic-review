@@ -7,7 +7,7 @@
 # without cargo-semver-checks, "error" if it could not check the PR, else
 # the number of its findings.
 #
-# `breaking` lists the first breaking changes (see action/breaking.jq), as
+# `breaking` lists the first 100 breaking changes (see action/breaking.jq), as
 # the page's list of breaking changes has them: changed items of the public
 # API whose change is breaking, in crates that don't allow breaking changes,
 # then cargo-semver-checks' breaking findings that match no item.
@@ -53,7 +53,7 @@ def is_test: (.test // false) or (.test_only // false) or (.id // "" | startswit
              elif .semver_checks.error != null then "error"
              else .semver_checks.findings | length
              end),
-    breaking: $breaking[:5],
+    breaking: $breaking[:100],
     breaking_total: ($breaking | length),
     versions: $versions_changed[:20],
     versions_total: ($versions_changed | length)
