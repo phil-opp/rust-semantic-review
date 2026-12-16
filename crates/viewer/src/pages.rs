@@ -971,7 +971,7 @@ fn breaking_html(d: &Data) -> String {
     format!(
         r#"<section class="breaking-box"><h2><span class="breaking-sign">⚠</span> Breaking changes <span class="h-note">{summary}</span> {}</h2>{list}{relaxed}</section>"#,
         crate::help::html(
-            "Changes to the public API that need a major version bump (minor before 1.0) by Cargo's SemVer rules, in crates that don't allow breaking changes. Also the PR's own changes to the settings that let breaking changes through: allow-breaking-changes under [package.metadata.rust-semantic-review], and cargo-semver-checks lints set to warn or allow, or to a minor required update. All public API changes are listed under Public API changes below."
+            "Changes to the public API that need a major version bump (minor before 1.0) by Cargo's SemVer rules, in crates that don't allow breaking changes. Also the PR's own changes to the settings that let breaking changes through: allow-breaking-changes under [package.metadata.rust-semantic-review], and cargo-semver-checks lints that require a major update set to a lower level than before (or than their default), or to a minor required update. All public API changes are listed under Public API changes below."
         ),
     )
 }

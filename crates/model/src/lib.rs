@@ -890,8 +890,9 @@ pub struct CrateVersion {
 /// A cargo-semver-checks lint that a manifest relaxes in the head: under
 /// `[package.metadata.cargo-semver-checks.lints]` or
 /// `[workspace.metadata.cargo-semver-checks.lints]`, its level is lower
-/// than in the base (`deny`, then `warn`, then `allow`; an unset lint counts
-/// as `deny`), or its `required-update` is now `minor`.
+/// than in the base (`deny`, then `warn`, then `allow`; an unset lint has
+/// its default), or its `required-update` is now `minor`. Only lints that
+/// require a major update in the base count.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct SemverLintChange {
     /// The manifest, relative to the analyzed directory, e.g.

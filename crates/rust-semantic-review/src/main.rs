@@ -23,6 +23,7 @@ mod reuse;
 mod semantic;
 mod semver;
 mod semver_checks;
+mod semver_lint_defaults;
 mod sigdiff;
 mod source;
 mod stage;

@@ -1421,9 +1421,8 @@ pub fn semver_lint_changes(base: &Path, head: &Path) -> Vec<model::SemverLintCha
         }
         out
     };
-    // `deny` 2, `warn` 1, `allow` 0. Unset counts as `deny`, cargo-semver-checks'
-    // level for most lints.
-    let level = |v: Option<&toml::Value>| -> u8 {
+    // `deny` 2, `warn` 1, `allow` 0; unset: the lint's default.
+    let level = |lint: &str, v: Option<&toml::Value>| -> u8 {
         let level = match v {
             Some(toml::Value::String(s)) => Some(s.as_str()),
             Some(toml::Value::Table(t)) => t.get("level").and_then(|l| l.as_str()),
@@ -1432,20 +1431,29 @@ pub fn semver_lint_changes(base: &Path, head: &Path) -> Vec<model::SemverLintCha
         match level {
             Some("allow") => 0,
             Some("warn") => 1,
-            _ => 2,
+            Some(_) => 2,
+            None if crate::semver_lint_defaults::WARN.contains(&lint) => 1,
+            None => 2,
         }
     };
-    let minor = |v: Option<&toml::Value>| {
-        v.and_then(|v| v.get("required-update"))
-            .and_then(|u| u.as_str())
-            == Some("minor")
+    // Whether the lint requires a major update (unset: its default).
+    let major = |lint: &str, v: Option<&toml::Value>| match v
+        .and_then(|v| v.get("required-update"))
+        .and_then(|u| u.as_str())
+    {
+        Some(u) => u == "major",
+        None => !crate::semver_lint_defaults::MINOR.contains(&lint),
     };
     let old = settings(base);
     settings(head)
         .into_iter()
         .filter_map(|(key, new)| {
             let was = old.get(&key);
-            let relaxed = level(Some(&new)) < level(was) || (minor(Some(&new)) && !minor(was));
+            let lint = key.2.as_str();
+            // Only a lint that finds breaking changes can let them through:
+            // by now requiring a minor update, or by a lower level.
+            let relaxed = major(lint, was)
+                && (!major(lint, Some(&new)) || level(lint, Some(&new)) < level(lint, was));
             let (manifest, table, lint) = key;
             relaxed.then(|| model::SemverLintChange {
                 manifest,

@@ -2692,13 +2692,21 @@ fn relaxed_semver_checks_lints_are_found() {
     let head = tree(
         "kept = \"warn\"\nraised = \"deny\"\nlowered = \"allow\"\n\
          new = { level = \"warn\" }\nnew_deny = \"deny\"\n\
-         minor = { level = \"deny\", required-update = \"minor\" }\n",
+         minor = { level = \"deny\", required-update = \"minor\" }\n\
+         partial_ord_struct_fields_reordered = \"warn\"\n\
+         function_now_const = \"warn\"\n\
+         enum_must_use_added = { required-update = \"minor\" }\n\
+         partial_ord_enum_variants_reordered = \"allow\"\n",
     );
     let changes = crate::source::semver_lint_changes(base.path(), head.path());
     let found: Vec<(&str, Option<&str>, &str)> = changes
         .iter()
         .map(|c| (c.lint.as_str(), c.base.as_deref(), c.head.as_str()))
         .collect();
+    // Lints with other defaults (`partial_ord_struct_fields_reordered`
+    // warns, `function_now_const` and `enum_must_use_added` require a
+    // minor update) relax nothing, but a default-warn lint set to `allow`
+    // does.
     assert_eq!(
         found,
         [
@@ -2709,6 +2717,7 @@ fn relaxed_semver_checks_lints_are_found() {
                 "{ level = \"deny\", required-update = \"minor\" }"
             ),
             ("new", None, "{ level = \"warn\" }"),
+            ("partial_ord_enum_variants_reordered", None, "\"allow\""),
         ]
     );
     assert!(
