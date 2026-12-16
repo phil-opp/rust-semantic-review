@@ -489,6 +489,12 @@ pub struct SinceChanges {
 /// base branch's changes since `rev`'s merge base (up to `base`, the PR's
 /// merge base now) are applied to `rev` first, with `git merge-tree`, and
 /// the head is compared with the result.
+///
+/// Where those changes conflict with the PR's, a merge of the PR settles
+/// them (see [`resolve_as_merged`]). Without one, as after a rebase, the
+/// conflicting hunks take the base branch's side (see [`favor_base`]): the
+/// comparison then shows how the PR resolved them, and the label names
+/// those files.
 fn since_checkout(
     git_dir: &Path,
     dir: &Path,
@@ -510,6 +516,8 @@ fn since_checkout(
     };
     let tree_of = |rev: &str| git_output(git_dir, &["rev-parse", &format!("{rev}^{{tree}}")]);
     let old_base = git_output(git_dir, &["merge-base", branch, &prev])?;
+    // Files whose conflicts took the base branch's side.
+    let mut favored: Vec<String> = Vec::new();
     let tree = if old_base == base {
         tree_of(&prev)?
     } else {
@@ -533,7 +541,7 @@ fn since_checkout(
                 let text = String::from_utf8_lossy(&out.stdout);
                 let mut lines = text.lines();
                 let tree = lines.next().unwrap_or_default();
-                let mut conflicted: BTreeSet<String> = if code == 1 {
+                let textual: BTreeSet<String> = if code == 1 {
                     lines
                         .take_while(|l| !l.is_empty())
                         .map(String::from)
@@ -541,11 +549,32 @@ fn since_checkout(
                 } else {
                     BTreeSet::new()
                 };
-                conflicted.extend(broken_manifests(git_dir, tree, &prev, base)?);
+                let broken = broken_manifests(git_dir, tree, &prev, base)?;
+                let conflicted: BTreeSet<String> = textual
+                    .iter()
+                    .cloned()
+                    .chain(broken.iter().cloned())
+                    .collect();
                 if conflicted.is_empty() {
                     tree.to_string()
                 } else {
-                    resolve_as_merged(git_dir, tree, &conflicted, &prev, head, branch)?
+                    match resolve_as_merged(git_dir, tree, &conflicted, &prev, head, branch) {
+                        Ok(tree) => tree,
+                        // A manifest that merges into invalid TOML has no
+                        // conflicting hunk to take from the base branch.
+                        Err(e) if !broken.is_empty() => return Err(e),
+                        Err(_) => {
+                            let tree = favor_base(git_dir, &old_base, base, &prev)?;
+                            if !broken_manifests(git_dir, &tree, &prev, base)?.is_empty() {
+                                bail!(
+                                    "the base branch's changes since {} conflict with the PR's changes up to it",
+                                    short(&prev)
+                                );
+                            }
+                            favored = textual.into_iter().collect();
+                            tree
+                        }
+                    }
                 }
             }
             _ => bail!(
@@ -581,13 +610,17 @@ fn since_checkout(
                 &message,
             ],
         )?;
-        (
-            commit,
-            format!(
-                "since {}, with the base branch's changes since then",
-                short(&prev)
-            ),
-        )
+        let mut label = format!(
+            "since {}, with the base branch's changes since then",
+            short(&prev)
+        );
+        if !favored.is_empty() {
+            label += &format!(
+                "; {} (its diff includes how the PR resolved the conflict)",
+                conflicted_label(&favored)
+            );
+        }
+        (commit, label)
     };
     run_git(
         Some(git_dir),
@@ -626,6 +659,49 @@ fn broken_manifests(git_dir: &Path, tree: &str, prev: &str, base: &str) -> Resul
         }
     }
     Ok(broken)
+}
+
+/// The tree of `prev` with the base branch's changes from `old_base` up
+/// to `base` replayed on it, where each conflicting hunk takes the base
+/// branch's side. The PR's own changes up to `prev` in those hunks are
+/// left out, so that the comparison with the head shows the PR's version
+/// of them: how it resolved the conflict, and anything it changed there
+/// since, which can't be told apart.
+fn favor_base(git_dir: &Path, old_base: &str, base: &str, prev: &str) -> Result<String> {
+    // `ours` is the first side: the base branch.
+    let merge_base = format!("--merge-base={old_base}");
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(git_dir)
+        .args(["merge-tree", "--write-tree", "--no-messages", "-X", "ours"])
+        .arg(&merge_base)
+        .args([base, prev])
+        .output()
+        .context("failed to run git")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match (out.status.code(), text.lines().next()) {
+        (Some(0), Some(tree)) => Ok(tree.to_string()),
+        // Conflicts that `-X ours` doesn't settle: a file deleted on one
+        // side and changed on the other, or renamed on both.
+        _ => bail!(
+            "the base branch's changes since {} conflict with the PR's changes up to it",
+            short(prev)
+        ),
+    }
+}
+
+/// E.g. "a.rs conflicted" or "a.rs, b.rs and 2 more files conflicted".
+fn conflicted_label(files: &[String]) -> String {
+    let names: Vec<String> = files.iter().take(2).cloned().collect();
+    let more = files.len().saturating_sub(2);
+    let list = match (names.as_slice(), more) {
+        ([one], _) => one.clone(),
+        ([a, b], 0) => format!("{a} and {b}"),
+        ([a, b], 1) => format!("{a}, {b} and 1 more file"),
+        ([a, b], n) => format!("{a}, {b} and {n} more files"),
+        _ => String::new(),
+    };
+    format!("{list} conflicted")
 }
 
 /// Settles the conflicts of `tree`, the earlier commit `prev` with the
@@ -1636,11 +1712,95 @@ mod tests {
         commit("merge main again");
         write("f.txt", "f\n");
         commit("pr 6");
-        let head = git(&["rev-parse", "HEAD"]);
+        // The merge doesn't settle the conflict: the base branch's side
+        // of it is taken, so the PR's version of the file shows, with its
+        // own changes since and the resolution.
+        let (paths, label) = since(&before).unwrap();
+        assert_eq!(paths, ["a.txt", "f.txt"]);
+        assert!(
+            label.ends_with(
+                "; a.txt conflicted (its diff includes how the PR resolved the conflict)"
+            ),
+            "{label}"
+        );
+    }
+
+    /// A rebase onto a base branch that changed the PR's lines: there is no
+    /// merge that settled the conflict, so the base branch's side of each
+    /// conflicting hunk is taken, and the PR's resolution shows.
+    #[test]
+    fn a_rebase_with_conflicts_shows_the_resolution() {
+        let repo = tempfile::tempdir().unwrap();
+        let dirs = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            git_output(
+                r,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+        };
+        let write = |name: &str, text: &str| std::fs::write(r.join(name), text).unwrap();
+        let commit = |msg: &str| {
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", msg]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "-q", "-b", "main"]);
+        write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+        write("b.txt", "b\n");
+        commit("base");
+        git(&["checkout", "-q", "-b", "pr"]);
+        write("a.txt", "1\n2 by the PR\n3\n4\n5\n6\n7\n8 by the PR\n");
+        write("b.txt", "b by the PR\n");
+        let before = commit("pr");
+        git(&["checkout", "-q", "main"]);
+        write("a.txt", "1\n2 on main\n3\n4\n5\n6\n7\n8\n");
+        commit("main");
+        // The PR, rebased: the conflict resolved by keeping both.
+        git(&["checkout", "-q", "-B", "pr", "main"]);
+        write(
+            "a.txt",
+            "1\n2 on main, by the PR\n3\n4\n5\n6\n7\n8 by the PR\n",
+        );
+        write("b.txt", "b by the PR\n");
+        let head = commit("pr, rebased");
         let base = git(&["merge-base", "main", &head]);
-        let err =
-            since_checkout(r, &dirs.path().join("x"), &before, "main", &base, &head).unwrap_err();
-        assert!(err.to_string().contains("conflict"), "{err}");
+        let dir = dirs.path().join("since");
+        let (commit, label, _) = since_checkout(r, &dir, &before, "main", &base, &head)
+            .unwrap()
+            .unwrap();
+        assert_eq!(commit, before);
+        assert!(
+            label.ends_with(
+                "; a.txt conflicted (its diff includes how the PR resolved the conflict)"
+            ),
+            "{label}"
+        );
+        // The conflicting hunk is main's; the PR's other changes are kept.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "1\n2 on main\n3\n4\n5\n6\n7\n8 by the PR\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "b by the PR\n"
+        );
+    }
+
+    #[test]
+    fn conflicted_labels() {
+        let files = |n: usize| (1..=n).map(|i| format!("f{i}.rs")).collect::<Vec<_>>();
+        assert_eq!(conflicted_label(&files(1)), "f1.rs conflicted");
+        assert_eq!(conflicted_label(&files(2)), "f1.rs and f2.rs conflicted");
+        assert_eq!(
+            conflicted_label(&files(3)),
+            "f1.rs, f2.rs and 1 more file conflicted"
+        );
+        assert_eq!(
+            conflicted_label(&files(5)),
+            "f1.rs, f2.rs and 3 more files conflicted"
+        );
     }
 
     /// Both sides add a `[lints]` table to a manifest at different places.
