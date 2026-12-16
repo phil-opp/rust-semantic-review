@@ -1,6 +1,6 @@
 //! The default settings of the cargo-semver-checks lints that differ from
 //! `deny` with a `major` required update, from the `src/lints/*.ron` files
-//! of cargo-semver-checks 0.52.0 (280 lints). A lint missing here, such as
+//! of cargo-semver-checks 0.52.0 (279 lints). A lint missing here, such as
 //! one added later, counts as `deny`/`major`.
 
 /// Lints that only require a minor version update by default: whatever
