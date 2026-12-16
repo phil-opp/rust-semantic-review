@@ -1568,8 +1568,12 @@ fn file_prints(host: &AnalysisHost, vfs: &Vfs, root: &Path) -> Option<HashMap<St
 
 /// Whether a file at `rel` may be a target that Cargo finds by its path:
 /// adding or removing one adds or removes a crate. Also true for some
-/// modules (a file in a `tests` module directory, say).
+/// modules (a file in a `tests` module directory, say). Cargo only
+/// finds Rust files, so a Python test or a README there is none.
 fn target_file(rel: &str) -> bool {
+    if !rel.ends_with(".rs") {
+        return false;
+    }
     let names: Vec<&str> = rel.rsplit('/').take(4).collect();
     let name = |i: usize| names.get(i).copied().unwrap_or("");
     let target_dir = |i: usize| {
@@ -1886,6 +1890,8 @@ mod tests {
             "src/parser/mod.rs",
             "tests/it/util.rs",
             "bin/x.rs",
+            "tests/test_cancel.py",
+            "examples/README.md",
         ] {
             assert!(!target_file(rel), "{rel}");
         }
