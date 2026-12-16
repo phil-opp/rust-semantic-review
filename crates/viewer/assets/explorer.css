@@ -937,7 +937,7 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .mv-note { position: absolute; top: 0; bottom: 0; left: 0; padding-left: 10px; color: var(--moved); }
 .mv-note::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; box-sizing: border-box;
   border-left: 3px solid var(--moved); }
-/* Like a block rail, the rule is a slight "[": hooks at the top of the
+/* The rule is a slight "[": hooks at the top of the
    note and at the end of the block's last line. */
 .mv-note:not(.mv-cont)::before { top: 3px; border-top: 2px solid var(--moved); border-top-left-radius: 3px; }
 .mv-last::before { bottom: 3px; border-bottom: 2px solid var(--moved); border-bottom-left-radius: 3px; }
@@ -949,8 +949,8 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 /* A long note is cut off where the row ends, like a long line. */
 .mv-note:not(.mv-cont) { right: 0; z-index: 1; }
 .mv-t { display: block; overflow: hidden; text-overflow: ellipsis; font: 12px var(--sans); }
-/* Brace rails start below the note's line, or pass under its text. */
-.ln:has(> .mv-note:not(.mv-cont)) > .rail.first { top: calc(1lh + 4px); }
+/* Block rails start below the note's line, or would pass under its text. */
+.ln:has(> .mv-note:not(.mv-cont)) > .rail { top: 1lh; }
 .ln.del > .mv-note .mv-t { background: var(--removed-bg); }
 .ln.add > .mv-note .mv-t { background: var(--added-bg); }
 .d-mv { color: var(--moved); }
