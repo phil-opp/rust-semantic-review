@@ -2019,9 +2019,10 @@ impl Data {
                 let both: Vec<_> = o.into_iter().chain(n).collect();
                 // Rows with a line of one side only; reformatted lines are
                 // shown on both.
+                let indent = |l: &str| l.chars().take_while(|c| c.is_whitespace()).count();
                 let only_on = |k: usize| match rows[k] {
-                    (Some(_), None) => Some(true),
-                    (None, Some(_)) if !rf_row(&rows[k]) => Some(false),
+                    (Some(a), None) => Some((true, indent(old[a]))),
+                    (None, Some(b)) if !rf_row(&rows[k]) => Some((false, indent(new[b]))),
                     _ => None,
                 };
                 (

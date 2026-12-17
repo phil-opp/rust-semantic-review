@@ -196,11 +196,13 @@ pub enum Side {
 /// of the other side, as the added lines shown between the removed lines
 /// they replaced (see `code::paired_rows`), a rail is drawn dotted
 /// (`across`), so that the block stays one piece without seeming to hold
-/// the other side's code.
+/// the other side's code; `only_on` also gives that line's indentation,
+/// and a line that starts left of the rail gets no piece of it, which
+/// would run through its code.
 pub fn rails_html(
     len: usize,
     rails: &[(Rail, Side)],
-    only_on: impl Fn(usize) -> Option<bool>,
+    only_on: impl Fn(usize) -> Option<(bool, usize)>,
 ) -> Vec<String> {
     let mut out = vec![String::new(); len];
     for &(r, side) in rails {
@@ -210,7 +212,15 @@ pub fn rails_html(
                 s == Side::AddedOnly && o != r && o.first <= r.first && r.last <= o.last
             });
         for (k, line) in out.iter_mut().enumerate().take(r.last + 1).skip(r.first) {
-            let across = only_on(k) == Some(!removed);
+            let across = match only_on(k) {
+                Some((side, indent)) if side != removed => {
+                    if indent < r.indent {
+                        continue;
+                    }
+                    true
+                }
+                _ => false,
+            };
             line.push_str(&format!(
                 r#"<span class="rail {}{}{}{}{}" style="--rail-at: {}ch"></span>"#,
                 match side {
@@ -479,7 +489,13 @@ mod tests {
         // A removed block from line 0 to 3 with an added line at 1, and
         // an added block from 1 to 4 with a removed line at 2, where line 3
         // is on both sides.
-        let only = [Some(true), Some(false), Some(true), None, Some(false)];
+        let only = [
+            Some((true, 0)),
+            Some((false, 0)),
+            Some((true, 0)),
+            None,
+            Some((false, 0)),
+        ];
         let html = rails_html(
             5,
             &[(rail(0, 3), Side::Removed), (rail(1, 4), Side::Added)],
@@ -492,6 +508,19 @@ mod tests {
         assert_eq!(html[2], del("") + &add(" across"));
         assert_eq!(html[3], del(" last") + &add(""));
         assert_eq!(html[4], add(" last"));
+        // A line of the other side that starts left of the rail gets none.
+        let html = rails_html(3, &[(rail(0, 2), Side::Removed)], |k| {
+            (k == 1).then_some((false, 0))
+        });
+        let indented = Rail {
+            indent: 4,
+            ..rail(0, 2)
+        };
+        let html4 = rails_html(3, &[(indented, Side::Removed)], |k| {
+            (k == 1).then_some((false, 0))
+        });
+        assert_eq!(html[1], del(" across"));
+        assert_eq!(html4[1], "");
     }
 
     #[test]
