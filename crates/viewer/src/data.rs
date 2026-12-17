@@ -2122,7 +2122,7 @@ impl Data {
                     matches!(tag, '+' | '-') && class != "add rfa" && moved(tag, idx).is_some();
                 let (un, un_note) = uns(tag == '-', no);
                 format!(
-                    r#"<span class="ln {class}{}{}{un}" data-t="{}" data-no="{no}"{}>{}{un_note}{}{}{}</span>"#,
+                    r#"<span class="ln {class}{}{}{un}" data-t="{}" data-no="{no}"{}>{}{}{un_note}{}{}</span>"#,
                     if mv { " mv" } else { "" },
                     if class == "del" { gone(idx) } else { "" },
                     if tag == ' ' {
@@ -2131,7 +2131,8 @@ impl Data {
                         tag.to_string()
                     },
                     lc_attr(tag == '-', no),
-                    crate::code::gutter(o.map(|a| old_start + a), n.map(|b| new_start + b), tag),
+                    // First, so that on a phone the note can go above the
+                    // line number in the row's flow.
                     if mv {
                         moved_note(tag, idx)
                     } else if tag == '~' && class == "rt" {
@@ -2139,6 +2140,7 @@ impl Data {
                     } else {
                         String::new()
                     },
+                    crate::code::gutter(o.map(|a| old_start + a), n.map(|b| new_start + b), tag),
                     old_rails[r],
                     nonempty(quiet(code, tag == '-', shown))
                 )
