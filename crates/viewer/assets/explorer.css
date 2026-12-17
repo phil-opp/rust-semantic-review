@@ -958,20 +958,44 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .mv-note:not(.mv-cont) { right: 0; z-index: 1; }
 .mv-t { display: block; overflow: hidden; text-overflow: ellipsis; font: 12px var(--sans); }
 /* Brace rails start below the note's line, or pass under its text. */
-.ln:has(> .mv-note:not(.mv-cont)) > .rail.first { top: calc(1lh + 4px); }
+.ln:has(> .mv-note:not(.mv-cont)) > .rail.first { top: calc(1.5lh - 1px); }
 .ln.del > .mv-note .mv-t { background: var(--removed-bg); }
 .ln.add > .mv-note .mv-t { background: var(--added-bg); }
 .d-mv { color: var(--moved); }
 /* A line whose text is the same but whose names refer to other items
    (e.g. after an import changed) is shown once, with a "~", a light tint
-   and the names marked; a note on its right, like a moved line's, says
-   what they referred to before and now. */
+   and the names marked; a note on a line of its own above it, like a
+   moved block's, says what they referred to before and now. A note on
+   the right would cover the code when the line or the paths are long. */
 .ln.rt { background: color-mix(in srgb, var(--moved) 9%, transparent); }
 .ln.rt::before, .ln.rt .sg { color: var(--moved); }
 .ln .wc.rtn { text-decoration: underline 2px var(--moved); text-underline-offset: 3px;
   background: color-mix(in srgb, var(--moved) 18%, transparent); border-radius: 2px; }
-.rt-note { float: right; position: sticky; right: 0; margin-left: 16px; padding-right: 6px; color: var(--moved); }
+.ln:has(> .rt-note) { position: relative; }
+.ln:has(> .rt-note), .sbs .no:has(+ .ln > .rt-note) { padding-top: 1lh; }
+/* As wide as its text, up to the row's visible width, where an ellipsis
+   cuts it off (the title has the whole note). */
+.rt-note { position: absolute; top: 0; left: 0; max-width: min(100%, 100cqw); box-sizing: border-box;
+  padding-left: 14px; color: var(--moved); }
+.ln:has(> .rt-note) > .rail.first { top: calc(1.5lh - 1px); }
+/* A long note is cut off, not broken at its paths' <wbr>. */
+.rt-note wbr { display: none; }
 .rt-note code { font-size: 11.5px; }
+/* A phone has no room for the note on one line, and no title to show the
+   rest: inline, the note wraps, in the row's flow above the code. */
+@media (max-width: 760px) {
+  .src-code > pre .ln:has(> .rt-note) { padding-top: 0; }
+  .src-code > pre .rt-note { position: sticky; top: auto; left: 0; display: block; max-width: 100cqw; padding-right: 8px; }
+  /* Breaks at the spaces around the arrow, inside a path only if it
+     doesn't fit a line. */
+  .src-code > pre .rt-note .mv-t { white-space: normal; overflow-wrap: anywhere; }
+  /* Without line numbers the sign is the row's ::before: it stays on the
+     code's line, below the note. */
+  :root.no-lno .src-code > pre .ln:has(> .rt-note) { padding-left: 18px; }
+  :root.no-lno .src-code > pre .ln:has(> .rt-note)::before { position: absolute; left: 4px; bottom: 0; }
+  :root.no-lno .src-code > pre .rt-note { margin-left: -14px; }
+  .src-code > pre .ln:has(> .rt-note) > .rail.first { top: calc(100% - 0.5lh - 1px); }
+}
 /* Removed lines are marked by their background and "-" alone. A changed
    line paired with its new version also has its changed words marked.
    A removed line of which nothing lives on is faded, so that it reads as
@@ -1015,12 +1039,13 @@ b.br { font-weight: inherit; }
 /* The rail beside a block that was removed or added as a whole, at the
    indentation of its first line; a removed block's a few pixels further
    left than an added one's, so that the two don't cover each other where
-   they overlap (see `code::brackets`). */
+   they overlap (see `code::brackets`). Its hooks are at the middle of the
+   lines with the braces, so that they point at the line's text. */
 .ln:has(> .rail) { position: relative; }
 .ln > .rail { position: absolute; top: 0; bottom: 0; width: 5px; box-sizing: border-box; margin-left: calc(var(--rail-at) - 12px); border: 0 solid var(--removed); border-left-width: 2px; pointer-events: none; }
 .ln > .rail.add { margin-left: calc(var(--rail-at) - 7px); border-color: var(--added); }
-.ln > .rail.first { top: 4px; border-top-width: 2px; border-top-left-radius: 3px; }
-.ln > .rail.last { bottom: 4px; border-bottom-width: 2px; border-bottom-left-radius: 3px; }
+.ln > .rail.first { top: calc(0.5lh - 1px); border-top-width: 2px; border-top-left-radius: 3px; }
+.ln > .rail.last { bottom: calc(0.5lh - 1px); border-bottom-width: 2px; border-bottom-left-radius: 3px; }
 /* In code that is only added, with no removed line in the block, the rail
    adds less than the indentation already shows: it is lighter, and lighter
    still inside another such block. */
