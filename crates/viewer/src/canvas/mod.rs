@@ -658,7 +658,12 @@ fn set_bar(html: &str) {
             let cb = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(fit_bar);
             let o = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()).ok()?;
             cb.forget();
-            o.observe(&bar);
+            // The border box, which `fit_bar` doesn't change: its padding
+            // changes the content box, which would notify the observer
+            // again from its own callback.
+            let opts = web_sys::ResizeObserverOptions::new();
+            opts.set_box(web_sys::ResizeObserverBoxOptions::BorderBox);
+            o.observe_with_options(&bar, &opts);
             Some(o)
         });
     });
