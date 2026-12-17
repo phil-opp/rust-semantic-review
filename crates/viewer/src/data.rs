@@ -687,7 +687,12 @@ impl Data {
 
     /// A name's target by its path, linked when it is an item of the page.
     pub fn ref_link(&self, r: &model::Ref) -> String {
-        let path = esc_name(self.short_path(&r.path));
+        self.ref_link_as(r, self.short_path(&r.path))
+    }
+
+    /// Like [`Self::ref_link`], showing `text` for the target.
+    fn ref_link_as(&self, r: &model::Ref, text: &str) -> String {
+        let path = esc_name(text);
         match r.id.as_deref().and_then(|id| self.item(id)) {
             Some(o) => format!(
                 r#"<a class="ref" data-id="{}" data-kind="{}" data-path="{}"{}>{path}</a>"#,
@@ -1762,24 +1767,50 @@ impl Data {
             }
         };
         // What the names of a retargeted line refer to: inline, before
-        // and now; side by side, each side's.
+        // and now; side by side, each side's. Inline, the module path both
+        // targets share is left out, so that the new target fits on the
+        // note's line; the full paths are in its title.
         let rt_note = |old_side: bool, i: usize| -> String {
-            let target = |t: &Option<model::Ref>| match t {
-                Some(t) => self.ref_link(t),
-                None => "nothing resolved".to_string(),
+            let target = |t: &Option<model::Ref>, skip: usize| match t {
+                Some(t) => {
+                    let path = self.short_path(&t.path);
+                    let text = path.split("::").skip(skip).collect::<Vec<_>>().join("::");
+                    (self.ref_link_as(t, &text), path.to_string())
+                }
+                None => (
+                    "nothing resolved".to_string(),
+                    "nothing resolved".to_string(),
+                ),
             };
-            let notes: Vec<String> = it
+            let (notes, titles): (Vec<String>, Vec<String>) = it
                 .retargeted
                 .iter()
                 .filter(|r| (if old_side { r.old_line } else { r.line }) as usize == i)
                 .map(|r| match (split, old_side) {
-                    (false, _) => format!("{} → {}", target(&r.old), target(&r.new)),
-                    (true, true) => format!("was {}", target(&r.old)),
-                    (true, false) => format!("now {}", target(&r.new)),
+                    (false, _) => {
+                        let skip = match (&r.old, &r.new) {
+                            (Some(o), Some(n)) => {
+                                shared_segments(self.short_path(&o.path), self.short_path(&n.path))
+                            }
+                            _ => 0,
+                        };
+                        let ((old, old_path), (new, new_path)) =
+                            (target(&r.old, skip), target(&r.new, skip));
+                        (format!("{old} → {new}"), format!("{old_path} → {new_path}"))
+                    }
+                    (true, true) => {
+                        let (old, path) = target(&r.old, 0);
+                        (format!("was {old}"), format!("was {path}"))
+                    }
+                    (true, false) => {
+                        let (new, path) = target(&r.new, 0);
+                        (format!("now {new}"), format!("now {path}"))
+                    }
                 })
-                .collect();
+                .unzip();
             format!(
-                r#"<span class="rt-note"><span class="mv-t">{}</span></span>"#,
+                r#"<span class="rt-note" title="{}"><span class="mv-t">{}</span></span>"#,
+                esc(&titles.join("; ")),
                 notes.join("; ")
             )
         };
@@ -2112,7 +2143,7 @@ impl Data {
                     matches!(tag, '+' | '-') && class != "add rfa" && moved(tag, idx).is_some();
                 let (un, un_note) = uns(tag == '-', no);
                 format!(
-                    r#"<span class="ln {class}{}{}{un}" data-t="{}" data-no="{no}"{}>{}{un_note}{}{}{}</span>"#,
+                    r#"<span class="ln {class}{}{}{un}" data-t="{}" data-no="{no}"{}>{}{}{un_note}{}{}</span>"#,
                     if mv { " mv" } else { "" },
                     if class == "del" { gone(idx) } else { "" },
                     if tag == ' ' {
@@ -2121,7 +2152,8 @@ impl Data {
                         tag.to_string()
                     },
                     lc_attr(tag == '-', no),
-                    crate::code::gutter(o.map(|a| old_start + a), n.map(|b| new_start + b), tag),
+                    // First, so that on a phone the note can go above the
+                    // line number in the row's flow.
                     if mv {
                         moved_note(tag, idx)
                     } else if tag == '~' && class == "rt" {
@@ -2129,6 +2161,7 @@ impl Data {
                     } else {
                         String::new()
                     },
+                    crate::code::gutter(o.map(|a| old_start + a), n.map(|b| new_start + b), tag),
                     old_rails[r],
                     nonempty(quiet(code, tag == '-', shown))
                 )
@@ -2707,10 +2740,32 @@ pub fn stage_switch_html(d: &Data) -> String {
     )
 }
 
+/// How many leading path segments two paths share, keeping at least the
+/// last segment of each: `a::b::C::x` and `a::b::D::x` share `a::b`, 2.
+fn shared_segments(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split("::").collect(), b.split("::").collect());
+    let max = a.len().min(b.len()).saturating_sub(1);
+    a.iter()
+        .zip(&b)
+        .take(max)
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use model::PrMeta;
+
+    #[test]
+    fn retarget_notes_leave_out_the_segments_both_paths_share() {
+        let shared = |a, b| shared_segments(a, b);
+        assert_eq!(shared("a::b::C::x", "a::b::D::x"), 2);
+        assert_eq!(shared("a::f", "a::tests::f"), 1);
+        assert_eq!(shared("a::f", "b::f"), 0);
+        // The last segment of each stays.
+        assert_eq!(shared("a::b", "a::b::c"), 1);
+    }
 
     #[test]
     fn stage_pages_switch_in_the_header() {
