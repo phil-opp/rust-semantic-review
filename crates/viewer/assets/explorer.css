@@ -986,8 +986,14 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 @media (max-width: 760px) {
   .src-code > pre .ln:has(> .rt-note) { padding-top: 0; }
   .src-code > pre .rt-note { position: sticky; top: auto; left: 0; display: block; max-width: 100cqw; padding-right: 8px; }
-  .src-code > pre .rt-note .mv-t { white-space: normal; }
-  .src-code > pre .rt-note wbr { display: inline; }
+  /* Breaks at the spaces around the arrow, inside a path only if it
+     doesn't fit a line. */
+  .src-code > pre .rt-note .mv-t { white-space: normal; overflow-wrap: anywhere; }
+  /* Without line numbers the sign is the row's ::before: it stays on the
+     code's line, below the note. */
+  :root.no-lno .src-code > pre .ln:has(> .rt-note) { padding-left: 18px; }
+  :root.no-lno .src-code > pre .ln:has(> .rt-note)::before { position: absolute; left: 4px; bottom: 0; }
+  :root.no-lno .src-code > pre .rt-note { margin-left: -14px; }
   .src-code > pre .ln:has(> .rt-note) > .rail.first { top: calc(100% - 1lh + 4px); }
 }
 /* Removed lines are marked by their background and "-" alone. A changed
