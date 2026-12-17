@@ -125,7 +125,8 @@ enum Input {
         /// `since: changes`, `since: none` or `since: unavailable (reason)`
         /// on stdout, then `since-conflicted: N` if N files conflicted (see
         /// the docs). When the PR's merge base moved since then, it prints
-        /// `base-change: rebase|merge OLD NEW`. After a rebase, it also
+        /// `base-change: rebase|merge OLD NEW N`, with N the commits from
+        /// OLD to NEW. After a rebase, it also
         /// writes the range diff of the PR's commits since then (`git
         /// range-diff`), with `-range-diff` added to the name, and prints
         /// `range-diff: ` and its counts as JSON.
@@ -364,10 +365,12 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    // One line, for the PR comment: `rebase OLD NEW` or `merge OLD NEW`.
+    // One line, for the PR comment: `rebase OLD NEW N` or `merge OLD NEW
+    // N`, with N the commits that the base branch brought in.
     if let Some(c) = &checkout.base_change {
         let kind = if c.rebased { "rebase" } else { "merge" };
-        println!("base-change: {kind} {} {}", c.old, c.new);
+        let commits = c.commits.map(|n| format!(" {n}")).unwrap_or_default();
+        println!("base-change: {kind} {} {}{commits}", c.old, c.new);
     }
     if let Some(rd) = &checkout.range_diff {
         let out = with_suffix(&cli.out, "-range-diff");

@@ -13,11 +13,9 @@
 # the tool, empty without `--since`), RANGE_DIFF_URL, RANGE_DIFF_ARTIFACT_ID
 # and RANGE_DIFF_COUNTS (the tool's `range-diff:` counts) of the range diff
 # since the previous comment's commit (empty without a rebase), BASE_CHANGE
-# (the tool's `base-change:` line, `rebase|merge OLD NEW`, empty if the
+# (the tool's `base-change:` line, `rebase|merge OLD NEW [N]`, empty if the
 # merge base didn't move), SINCE_CONFLICTED (the tool's `since-conflicted:`
-# count, empty if none), and of the range diff
-# since the previous comment's commit (empty without a rebase, merge or
-# force push), PREVIOUS (the previous comment's
+# count, empty if none), PREVIOUS (the previous comment's
 # commit), PREVIOUS_ID, PREVIOUS_NODE_ID and PREVIOUS_STATE (see
 # previous-comment.sh), RETENTION_DAYS, RUN_URL and RUN_ID (the run that
 # analyzed HEAD, whose saved analysis the next run can reuse, see
@@ -44,9 +42,10 @@ if [ -z "$RANGE_DIFF_SUMMARY" ]; then RANGE_DIFF_URL=; fi
 # How the merge base moved, if it did. Anything but the expected form is
 # dropped (the comment-only action reads it from an artifact).
 base_change=
-if [[ "${BASE_CHANGE:-}" =~ ^(rebase|merge)\ ([0-9a-f]{40})\ ([0-9a-f]{40})$ ]]; then
+if [[ "${BASE_CHANGE:-}" =~ ^(rebase|merge)\ ([0-9a-f]{40})\ ([0-9a-f]{40})(\ ([0-9]{1,7}))?$ ]]; then
   base_change=$(jq -nc --arg kind "${BASH_REMATCH[1]}" --arg old "${BASH_REMATCH[2]}" --arg new "${BASH_REMATCH[3]}" \
-    '{$kind, $old, $new}')
+    --arg commits "${BASH_REMATCH[5]}" \
+    '{$kind, $old, $new} + (if $commits != "" then {commits: ($commits | tonumber)} else {} end)')
 fi
 conflicted=0
 if [[ "${SINCE_CONFLICTED:-}" =~ ^[0-9]{1,6}$ ]]; then conflicted=$SINCE_CONFLICTED; fi
@@ -172,6 +171,26 @@ state=$(jq -nc --arg head "$HEAD" --arg run "${RUN_ID:-}" --argjson page "$page"
    + (if $range_diff then {$range_diff} else {} end)
    + (if $base_change then {$base_change} else {} end)
    + (if ($history | length) > 0 then {$history} else {} end)')
+# How the merge base moved since the previous comment's commit: what the
+# page of the changes since then leaves out. Nothing to say if it didn't
+# move, as after new commits or a force push onto the same base.
+moved=
+compare=
+if [ -n "$base_change" ]; then
+  old_base=$(jq -r '.old' <<< "$base_change")
+  new_base=$(jq -r '.new' <<< "$base_change")
+  commits=$(jq -r '.commits // 0 | if type == "number" and . >= 0 and . == floor then . else 0 end' <<< "$base_change")
+  case $commits in
+    0) what="base branch changes" ;;
+    1) what="1 base branch commit" ;;
+    *) what="$commits base branch commits" ;;
+  esac
+  compare="[$what](https://github.com/$REPO/compare/$old_base...$new_base)"
+  case $(jq -r '.kind' <<< "$base_change") in
+    rebase) moved="rebased the PR from $old_base onto $new_base" ;;
+    *) moved="merged the base branch, from $old_base up to $new_base" ;;
+  esac
+fi
 # Commit hashes are written out in full and not as code, so that GitHub
 # links them (shown shortened).
 body="<!-- rust-semantic-review $state -->
@@ -189,6 +208,12 @@ if [ -n "$since" ]; then
   if [ "$to" != "$HEAD" ]; then upto=" up to $to"; fi
   body="$body
 - **[Changes since]($(jq -r '.url' <<< "$since"))** $from ($previous_is)$upto: $(jq -r '.summary' <<< "$since")"
+  if [ -n "$moved" ]; then
+    case $(jq -r '.kind' <<< "$base_change") in
+      rebase) body="$body The PR was rebased from $old_base onto $new_base, and this page leaves out the $compare in between." ;;
+      *) body="$body The PR merged the base branch, from $old_base up to $new_base, and this page leaves out those $compare." ;;
+    esac
+  fi
   # Files where the base branch's changes conflicted with the PR's, after a
   # rebase: their diff includes how the PR resolved the conflict.
   n=$(jq -r '.conflicted // 0 | if type == "number" and . >= 0 and . == floor then . else 0 end' <<< "$since")
@@ -196,7 +221,6 @@ if [ -n "$since" ]; then
     if [ "$n" = 1 ]; then what="1 file"; else what="$n files"; fi
     body="$body $what conflicted with the base branch's changes; the diff includes how the PR resolved the conflicts."
   fi
-  footer="$footer \"Changes since\" leaves out what the base branch brought in."
   # The links expire with the earlier of the two artifacts.
   since_expires=$(jq -r '.expires // ""' <<< "$since")
   if [ -n "$since_expires" ] && { [ -z "$expires" ] || [[ "$since_expires" < "$expires" ]]; }; then
@@ -214,30 +238,20 @@ if [ -n "$range_diff" ]; then
     expires=$range_diff_expires
   fi
 fi
-# How the merge base moved since the previous comment's commit.
-moved=
-if [ -n "$base_change" ]; then
-  old_base=$(jq -r '.old' <<< "$base_change")
-  new_base=$(jq -r '.new' <<< "$base_change")
-  case $(jq -r '.kind' <<< "$base_change") in
-    rebase) moved="was rebased from $old_base onto $new_base" ;;
-    *) moved="merged the base branch, from $old_base up to $new_base" ;;
-  esac
-fi
 if [ -z "$fresh" ] && [ "$PREVIOUS" != "$HEAD" ]; then
   if [ -n "$moved" ]; then
     body="$body
 
-Updated for $HEAD, which only $moved."
+Updated for $HEAD, which only $moved ($compare)."
   else
     body="$body
 
 Updated for $HEAD, which only merged the base branch or was rebased onto it."
   fi
-elif [ -n "$moved" ]; then
+elif [ -n "$moved" ] && [ -z "$since" ]; then
   body="$body
 
-Since the previous comment's commit, the PR $moved."
+Since the previous comment's commit, the PR $moved ($compare)."
 fi
 # For the whole PR, not only the changes since the previous comment: the
 # questions are whether merging it releases a new version and whether it
