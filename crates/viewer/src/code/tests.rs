@@ -2526,3 +2526,168 @@ fn a_signature_with_comments_stays_shown() {
     );
     assert!(visible.contains("meaning"), "{visible}");
 }
+
+#[test]
+fn replaced_lines_pair_with_what_they_became() {
+    use super::pairing::pair_lines;
+    // A struct literal that became a constructor call and assignments.
+    let old = [
+        "    let cfg = Thing {",
+        "        b: b.clone(),",
+        "        c: x.c(),",
+        "        d,",
+        "    };",
+    ];
+    let new = [
+        "    let mut cfg = Thing::new(",
+        "        b.clone(),",
+        "        x.c(),",
+        "    );",
+        "    cfg.d = d;",
+    ];
+    // The closing lines share only their `;`, and `d,` is too little of
+    // `cfg.d = d;`.
+    assert_eq!(pair_lines(&old, &new), [(0, 0), (1, 1), (2, 2)]);
+    // Lines that share only punctuation don't pair, however much of it.
+    assert_eq!(pair_lines(&["    ),"], &["),"]), []);
+    assert_eq!(pair_lines(&["foo(a)?;"], &["bar(b)?;"]), []);
+    // Nor do lines that share only a keyword among other words.
+    assert_eq!(
+        pair_lines(&["let a = foo(1);"], &["let b = bar(2, 3);"]),
+        []
+    );
+    // Indentation doesn't count.
+    assert_eq!(
+        pair_lines(&["a.b();"], &["if x {", "    a.b();", "}"]),
+        [(0, 1)]
+    );
+    // Nothing to pair.
+    assert_eq!(pair_lines(&[], &["a"]), []);
+    assert_eq!(pair_lines(&["", "a"], &["", "b"]), []);
+}
+
+#[test]
+fn pairs_keep_the_order_of_both_sides() {
+    use super::pairing::pair_lines;
+    // Two statements that swapped places: only one of them can pair, and
+    // it is the one that is more alike.
+    let old = ["let first = one(x);", "let second = two(y, z);"];
+    let new = ["let second = two(y, z, w);", "let first = one(x);"];
+    assert_eq!(pair_lines(&old, &new), [(0, 1)]);
+    // A line pairs with the most similar line, not the first that is
+    // similar enough, unless that costs another pair.
+    let old = ["send(peer, packet);"];
+    let new = ["send(peer, other);", "send(peer, packet)?;"];
+    assert_eq!(pair_lines(&old, &new), [(0, 1)]);
+    let old = ["send(peer, packet);", "send(peer, last);"];
+    assert_eq!(pair_lines(&old, &new), [(0, 0), (1, 1)]);
+    // Inserted lines leave the lines around them paired.
+    let old = ["stats.sent += 1;", "stats.bytes += size;"];
+    let new = [
+        "stats.sent = stats.sent.saturating_add(1);",
+        "log(\"sent\");",
+        "stats.bytes = stats.bytes.saturating_add(size);",
+    ];
+    assert_eq!(pair_lines(&old, &new), [(0, 0), (1, 2)]);
+}
+
+#[test]
+fn paired_lines_are_rows_next_to_each_other() {
+    use super::pairing::paired_rows;
+    let (o, n) = (|a| (Some(a), None), |b| (None, Some(b)));
+    // Old lines 10..14 and new lines 20..25; 11 → 20 and 13 → 23.
+    let pairs = [(1, 0), (3, 3)];
+    assert_eq!(
+        paired_rows(10..14, 20..25, &pairs, false),
+        [
+            o(10),
+            o(11),
+            n(20),
+            o(12),
+            n(21),
+            n(22),
+            o(13),
+            n(23),
+            n(24)
+        ]
+    );
+    assert_eq!(
+        paired_rows(10..14, 20..25, &pairs, true),
+        [
+            o(10),
+            (Some(11), Some(20)),
+            (Some(12), Some(21)),
+            n(22),
+            (Some(13), Some(23)),
+            n(24)
+        ]
+    );
+    // Without pairs: all removed lines, then all added ones; side by
+    // side, both from the top.
+    assert_eq!(paired_rows(0..2, 0..1, &[], false), [o(0), o(1), n(0)]);
+    assert_eq!(
+        paired_rows(0..2, 0..1, &[], true),
+        [(Some(0), Some(0)), o(1)]
+    );
+}
+
+#[test]
+fn source_diff_shows_pairs_together() {
+    use model::{Item, SourceLine, Status};
+    let d = empty();
+    let mut it = Item {
+        status: Status::Changed,
+        ..Default::default()
+    };
+    it.changes.body = true;
+    it.info.kind = model::Kind::Fn;
+    it.info.line = 1;
+    it.source = vec![
+        SourceLine(' ', "fn f() {".into()),
+        SourceLine('-', "    let cfg = Thing {".into()),
+        SourceLine('-', "        b: b.clone(),".into()),
+        SourceLine('-', "        gone: 1,".into()),
+        SourceLine('-', "        c: x.c(),".into()),
+        SourceLine('-', "    };".into()),
+        SourceLine('+', "    let mut cfg = Thing::new(".into()),
+        SourceLine('+', "        b.clone(),".into()),
+        SourceLine('+', "        x.c(),".into()),
+        SourceLine('+', "    );".into()),
+        SourceLine(' ', "}".into()),
+    ];
+    // The rows, by sign and line number.
+    let rows = |html: &str| -> Vec<String> {
+        html.split(r#"<span class="ln "#)
+            .skip(1)
+            .filter_map(|l| {
+                let sign = l.split_once("data-t=\"")?.1.chars().next()?;
+                let no = l.split_once("data-no=\"")?.1.split('"').next()?;
+                matches!(sign, '+' | '-').then(|| format!("{sign}{no}"))
+            })
+            .collect()
+    };
+    let html = d.source_html(&it, Some(true), false);
+    assert_eq!(
+        rows(&html),
+        ["-2", "+2", "-3", "+3", "-4", "-5", "+4", "-6", "+5"],
+        "{html}"
+    );
+    // The same lines count as before.
+    assert!(
+        html.contains(">+4</span> <span class=\"d-del\">−5<"),
+        "{html}"
+    );
+    // A paired line isn't faded, whether or not it has marked words; a
+    // line that nothing is left of is.
+    assert_eq!(html.matches(r#"class="ln del gone""#).count(), 1, "{html}");
+    assert!(
+        html.contains(r#"<span class="ln del gone" data-t="-" data-no="4""#),
+        "{html}"
+    );
+    // The words are marked as in the block as a whole.
+    assert!(html.contains(r#"Thing<span class="wc">::new<b"#), "{html}");
+    assert!(
+        html.contains(r#"<span class="wc">c:</span> x.c(),"#),
+        "{html}"
+    );
+}
