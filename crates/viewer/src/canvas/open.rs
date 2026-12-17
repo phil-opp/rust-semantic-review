@@ -79,6 +79,7 @@ fn open_at(
     let it = d.item(id)?;
     super::isolate::reveal(app, &[id.to_string()]);
     let c = &mut app.s.canvas;
+    super::keep_reviewed(c, &[id.to_string()]);
     // Opening an item never hides cards: if the privacy view would hide
     // it, the privacy view goes off rather than to another module.
     if let Some(s) = &c.scope
@@ -517,6 +518,7 @@ pub(crate) fn expand(app: &mut App, id: &str, kind: Related) {
     }
     super::isolate::reveal(app, &vis);
     let c = &mut app.s.canvas;
+    super::keep_reviewed(c, &vis);
     // Changed items first; unchanged ones are only context.
     vis.sort_by(|a, b| {
         let (ia, ib) = (d.item(a).unwrap(), d.item(b).unwrap());
@@ -669,6 +671,7 @@ fn open_chains(app: &mut App, id: &str) {
     let ids: Vec<String> = dist.iter().map(|(t, _)| t.clone()).collect();
     super::isolate::reveal(app, &ids);
     let c = &mut app.s.canvas;
+    super::keep_reviewed(c, &ids);
     let Some(fi) = c.group_of(id) else { return };
     let (fx, fy) = (c.groups[fi].x, c.groups[fi].y);
     let mut record = Expansion {
@@ -778,6 +781,7 @@ pub(super) fn members_as_tabs(app: &mut App, id: &str) {
     let ids: Vec<String> = members.iter().map(|m| m.info.id.clone()).collect();
     super::isolate::reveal(app, &ids);
     let c = &mut app.s.canvas;
+    super::keep_reviewed(c, &ids);
     let Some(fi) = c.group_of(id) else { return };
     let gi = match members.iter().find_map(|m| c.group_of(&m.info.id)) {
         Some(gi) => gi,

@@ -41,6 +41,22 @@ impl Isolate {
         self.hidden.contains(&gid)
     }
 
+    /// Card `focus` isolated, with no card hidden, for tests.
+    #[cfg(test)]
+    pub(super) fn for_test(focus: u32) -> Isolate {
+        Isolate {
+            focus,
+            hidden: BTreeSet::new(),
+            home: Vec::new(),
+            sizes: Vec::new(),
+            pan: Pan {
+                x: 0.0,
+                y: 0.0,
+                k: 1.0,
+            },
+        }
+    }
+
     /// Whether `other` isolates the same card with the same cards hidden.
     pub(super) fn same(&self, other: &Isolate) -> bool {
         self.focus == other.focus && self.hidden == other.hidden
