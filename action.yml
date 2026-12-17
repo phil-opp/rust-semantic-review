@@ -389,7 +389,7 @@ runs:
         # The counts of the range diff since the previous comment's commit,
         # after a rebase, a merge or a force push (empty otherwise).
         range_diff=$(sed -n 's/^range-diff: //p' "$dir/stdout" | tail -n1)
-        # `rebase|merge OLD NEW` when the merge base moved since then, and
+        # `rebase|merge OLD NEW N` when the merge base moved since then, and
         # how many files conflicted with the base branch's changes.
         base_change=$(sed -n 's/^base-change: //p' "$dir/stdout" | tail -n1)
         since_conflicted=$(sed -n 's/^since-conflicted: //p' "$dir/stdout" | tail -n1)

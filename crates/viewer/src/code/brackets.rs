@@ -11,8 +11,8 @@
 //! A block (`{…}` on two or more lines) that was removed or added, with
 //! both braces on changed lines and at least one of them marked (or on a
 //! line that changed as a whole, or after a marked keyword that says what
-//! kind of block it is, as an `if` that became a `let … else`), also gets
-//! a rail: a bracket at the left of its lines, at the indentation of its
+//! kind of block it is, as an `if` that became a `let … else`), or with a
+//! marked `{` and its `}` on an unchanged line, also gets a rail: a bracket at the left of its lines, at the indentation of its
 //! first line, so that it can be seen which lines it held without looking
 //! for its `}`.
 
@@ -50,9 +50,10 @@ pub struct Rail {
 pub fn pair(lines: &[Line], prefix: &str, skip_removed: bool) -> Pairs {
     let mut ids: Vec<Vec<Option<String>>> = Vec::with_capacity(lines.len());
     let mut rails = Vec::new();
-    // Open brackets: the bracket, whether it changed, its line and its
-    // place on the line.
-    let mut open: Vec<(char, bool, usize, usize)> = Vec::new();
+    // Open brackets: the bracket, whether it changed, whether it is marked
+    // itself (not only on a line that changed as a whole), its line and
+    // its place on the line.
+    let mut open: Vec<(char, bool, bool, usize, usize)> = Vec::new();
     let mut next = 0;
     for (l, line) in lines.iter().enumerate() {
         let brackets = brackets(line.html, skip_removed);
@@ -66,12 +67,12 @@ pub fn pair(lines: &[Line], prefix: &str, skip_removed: bool) -> Pairs {
                 ')' => '(',
                 ']' => '[',
                 _ => {
-                    open.push((c, changed(marked), l, i));
+                    open.push((c, changed(marked), line.changed && marked, l, i));
                     continue;
                 }
             };
             // A stray closing bracket closes nothing.
-            if let Some(&(o, o_changed, ol, oi)) = open.last()
+            if let Some(&(o, o_changed, o_marked, ol, oi)) = open.last()
                 && o == opener
             {
                 open.pop();
@@ -81,12 +82,18 @@ pub fn pair(lines: &[Line], prefix: &str, skip_removed: bool) -> Pairs {
                     ids[ol][oi] = Some(id.clone());
                     ids[l][i] = Some(id);
                 }
-                if ol != l
-                    && c == '}'
-                    && lines[ol].changed
-                    && line.changed
-                    && (o_changed || changed(marked))
-                {
+                // A `}` on an unchanged line counts too when its `{` is
+                // marked: the line diff kept it for its text, but it
+                // closes another block now, as the `}` of a `match` that
+                // became an `if let`. A `{` on a line that only changed
+                // as a whole doesn't say that: `if a {` that became
+                // `if a && b {` can have no marks.
+                let closes = if line.changed {
+                    o_changed || changed(marked)
+                } else {
+                    o_marked
+                };
+                if ol != l && c == '}' && lines[ol].changed && closes {
                     rails.push(Rail {
                         first: ol,
                         last: l,
@@ -400,6 +407,34 @@ mod tests {
         ];
         assert_eq!(
             pair(&lines(&mutable, &[true, false, true]), "o", false).rails,
+            []
+        );
+        // A marked `{` whose `}` is on an unchanged line: the `}` of a
+        // `match` that became an `if let` is kept by the line diff, but
+        // the block is new.
+        let if_let = [
+            r#"<span class="kw"><span class="wc">if let</span></span> A = x <span class="wc">{</span>"#,
+            "    f();",
+            "}",
+        ];
+        assert_eq!(
+            pair(&lines(&if_let, &[true, false, false]), "n", true).rails,
+            [Rail {
+                first: 0,
+                last: 2,
+                indent: 0
+            }]
+        );
+        // The same with the `{` kept: only the condition changed, or the
+        // line changed as a whole without marks.
+        let cond = [r#"if <span class="wc">b</span> {"#, "    f();", "}"];
+        assert_eq!(
+            pair(&lines(&cond, &[true, false, false]), "n", true).rails,
+            []
+        );
+        let whole = ["if a {", "    f();", "}"];
+        assert_eq!(
+            pair(&lines(&whole, &[true, false, false]), "o", false).rails,
             []
         );
         // A marked `{` whose `}` is on a changed line: removed with it.
