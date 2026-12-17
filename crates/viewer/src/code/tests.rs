@@ -851,6 +851,45 @@ fn mark_changed_tokens(old: &str, new: &str) -> Option<(String, String)> {
 }
 
 #[test]
+fn short_removed_punctuation_is_not_struck_out() {
+    assert!(short_punct_html(" = "));
+    assert!(short_punct_html("<span class=\"op\">&amp;&amp;</span>"));
+    assert!(short_punct_html("+="));
+    assert!(short_punct_html("-&gt;"));
+    assert!(!short_punct_html(")) };"));
+    assert!(!short_punct_html("+ ="));
+    assert!(!short_punct_html("x"));
+    assert!(!short_punct_html("&nbsp;"));
+    // A changed line's runs.
+    let (ma, _) = mark_changed_tokens("let x = a; f(x);", "let x a; f(x);").unwrap();
+    assert!(ma.contains(r#"<span class="wc pt">=</span>"#), "{ma}");
+    let (ma, _) = mark_changed_tokens("let x = a + b;", "let x = c;").unwrap();
+    assert!(ma.contains(r#"<span class="wc">a + b</span>"#), "{ma}");
+    // Removed text shown in a rewrapped line, and removed columns.
+    let html = mark_spans("f(a)", &[], &[(3, ","), (3, " b")], &[], &[]);
+    assert!(
+        html.contains(r#"<span class="wc td pt">,</span>"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<span class="wc td">b</span>"#), "{html}");
+    let html = mark_removed_spans("f(a, b);", &[(3, 4), (5, 6)], &[]);
+    assert!(
+        html.contains(r#"<span class="wc td pt">,</span>"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<span class="wc td">b</span>"#), "{html}");
+    let html = mark_removed_spans("x += 1; a -&gt; b", &[(2, 4), (10, 12)], &[]);
+    assert!(
+        html.contains(r#"<span class="wc td pt">+=</span>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<span class="wc td pt">-&gt;</span>"#),
+        "{html}"
+    );
+}
+
+#[test]
 fn changed_code_lines_mark_changed_tokens() {
     let d = empty();
     let (a, b) = (
@@ -901,10 +940,10 @@ fn rewrapped_comment_lines_mark_all_changed_words() {
     let (ma, mb) = mark_changed_lines(&old, &new).unwrap();
     // The text of a line's marks.
     let marked = |l: &str| -> Vec<String> {
-        l.split(r#"<span class="wc">"#)
+        l.split(r#"<span class="wc"#)
             .skip(1)
             .map(|m| {
-                let m = &m[..m.find("</span>").unwrap()];
+                let m = &m[m.find('>').unwrap() + 1..m.find("</span>").unwrap()];
                 m.split('<')
                     .map(|p| p.split_once('>').map_or(p, |(_, t)| t))
                     .collect()
@@ -943,7 +982,7 @@ fn rewrapped_comment_lines_mark_all_changed_words() {
         &code_html(&d, "/// a b c", Links::None),
     )
     .unwrap();
-    assert!(mb.contains(r#"<span class="wc">"#), "{mb}");
+    assert!(mb.contains(r#"<span class="wc pt">///</span>"#), "{mb}");
 }
 
 #[test]
@@ -1995,6 +2034,8 @@ fn marks(l: &str) -> String {
             .map(|p| p.split_once('>').map_or(p, |(_, t)| t))
             .collect()
     };
+    // A lone punctuation mark counts as a mark like any other.
+    let l = l.replace(r#"<span class="wc pt">"#, r#"<span class="wc">"#);
     let mut out = String::new();
     for (k, part) in l.split(r#"<span class="wc">"#).enumerate() {
         let (marked, rest) = match k {

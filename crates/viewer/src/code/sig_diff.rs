@@ -116,8 +116,14 @@ fn added_html(d: &Data, text: &str, links: Links, g: u32) -> String {
 /// Removed text is base code: what its names referred to is not known
 /// here, so it gets no links.
 fn removed_html(d: &Data, text: &str, g: u32) -> String {
+    // Short punctuation is not struck out (see `short_punct`).
+    let class = if super::short_punct(text) {
+        "sd pt"
+    } else {
+        "sd"
+    };
     format!(
-        r#"<del class="sd" data-g="{g}">{}</del>"#,
+        r#"<del class="{class}" data-g="{g}">{}</del>"#,
         code_html(d, text, Links::None)
     )
 }

@@ -63,6 +63,50 @@ pub fn esc(s: &str) -> String {
     out
 }
 
+/// Whether removed text is a short run of punctuation alone, as a removed
+/// `=`, `;`, `+=` or `->`. A strike through such text hides it or turns it
+/// into other signs (`=` struck out looks like `≡`, `-` vanishes), so its
+/// removed background alone marks it. Longer runs, as `)) };`, keep it.
+pub fn short_punct(text: &str) -> bool {
+    let text = text.trim();
+    (1..=3).contains(&text.chars().count()) && text.chars().all(|c| c.is_ascii_punctuation())
+}
+
+/// [`short_punct`] for HTML.
+pub fn short_punct_html(html: &str) -> bool {
+    plain_text(html).is_some_and(|t| short_punct(&t))
+}
+
+/// The text of a line's HTML, without tags and with entities decoded, or
+/// `None` if it has an entity that `esc` doesn't write.
+pub fn plain_text(html: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut rest = html;
+    while let Some(c) = rest.chars().next() {
+        let skip = match c {
+            '<' => rest.find('>').map_or(rest.len(), |e| e + 1),
+            '&' => {
+                let e = rest.find(';').map_or(rest.len(), |e| e + 1);
+                text.push(match &rest[..e] {
+                    "&amp;" => '&',
+                    "&lt;" => '<',
+                    "&gt;" => '>',
+                    "&quot;" => '"',
+                    "&#39;" => '\'',
+                    _ => return None,
+                });
+                e
+            }
+            _ => {
+                text.push(c);
+                c.len_utf8()
+            }
+        };
+        rest = &rest[skip..];
+    }
+    Some(text)
+}
+
 /// Escapes an item name or path, with line break opportunities (`<wbr>`)
 /// where a long name reads best when it wraps on a narrow screen: after
 /// `::`, after an `_` between words, and between the words of a CamelCase
