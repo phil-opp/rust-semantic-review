@@ -124,9 +124,14 @@ history='[]'
 # is of the same push.
 range_diff=
 if [ -n "$RANGE_DIFF_URL" ]; then
+  # With every commit unchanged, the page has nothing to read: the comment
+  # says so instead of linking it.
+  same=$(jq -r '[.changed, .new, .dropped] | add == 0' <<< "$RANGE_DIFF_COUNTS")
   range_diff=$(jq -nc --arg from "$PREVIOUS" --arg to "$HEAD" --arg url "$RANGE_DIFF_URL" \
     --arg summary "$RANGE_DIFF_SUMMARY" --arg expires "$(expiry "${RANGE_DIFF_ARTIFACT_ID:-}")" \
-    '{$from, $to, $url, $summary} + (if $expires != "" then {$expires} else {} end)')
+    --argjson same "$same" \
+    '{$from, $to, $url, $summary} + (if $expires != "" then {$expires} else {} end)
+     + (if $same then {$same} else {} end)')
 elif [ -n "$PREVIOUS_ID" ] && [ "$PREVIOUS" = "$HEAD" ]; then
   range_diff=$(jq -c --arg head "$HEAD" '.range_diff | select(type == "object" and .to == $head)' <<< "$PREVIOUS_STATE")
 fi
@@ -230,7 +235,10 @@ elif [ -n "$fresh" ] && [[ "$SINCE" == unavailable* ]]; then
   body="$body
 - The changes since $PREVIOUS, the previous comment's commit, could not be shown ${SINCE#unavailable }."
 fi
-if [ -n "$range_diff" ]; then
+if [ -n "$range_diff" ] && [ "$(jq -r '.same == true' <<< "$range_diff")" = true ]; then
+  body="$body
+- **Range diff** of the commits since $(jq -r '.from' <<< "$range_diff"): $(jq -r '.summary' <<< "$range_diff")."
+elif [ -n "$range_diff" ]; then
   body="$body
 - **[Range diff]($(jq -r '.url' <<< "$range_diff"))** of the commits since $(jq -r '.from' <<< "$range_diff"): $(jq -r '.summary' <<< "$range_diff")."
   range_diff_expires=$(jq -r '.expires // ""' <<< "$range_diff")
@@ -242,7 +250,7 @@ if [ -z "$fresh" ] && [ "$PREVIOUS" != "$HEAD" ]; then
   if [ -n "$moved" ]; then
     body="$body
 
-Updated for $HEAD, which only $moved ($compare)."
+Updated for $HEAD, which only $moved ($compare). The PR's own changes are the same."
   else
     body="$body
 
@@ -272,7 +280,7 @@ earlier=$(jq -r '.[]
   | "- Up to \(.head): [all changes](\(.page.url))"
     + (if .page.summary then ": \(.page.summary)" else "." end)
     + (if .since.url then " [Changes since \(.since.from // "" | .[:7])](\(.since.url))." else "" end)
-    + (if .range_diff.url then " [Range diff since \(.range_diff.from // "" | .[:7])](\(.range_diff.url))." else "" end)' <<< "$history")
+    + (if .range_diff.same == true then "" elif .range_diff.url then " [Range diff since \(.range_diff.from // "" | .[:7])](\(.range_diff.url))." else "" end)' <<< "$history")
 if [ -n "$earlier" ]; then
   body="$body
 
