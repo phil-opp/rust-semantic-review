@@ -1200,6 +1200,9 @@ fn a_line_whose_call_resolves_elsewhere_says_so() {
             assert!(html.contains(&format!("now {new}")), "{html}");
         } else {
             let note = html.split(r#"class="rt-note""#).nth(1).unwrap();
+            // The full paths are in the title, in case the note is cut.
+            assert!(note.starts_with(r#" title="f → tests::f""#), "{html}");
+            let note = note.split(r#"class="mv-t""#).nth(1).unwrap();
             let (o, n) = (note.find(old).unwrap(), note.find(new).unwrap());
             assert!(
                 o < note.find('→').unwrap() && note.find('→').unwrap() < n,

@@ -973,9 +973,12 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
   background: color-mix(in srgb, var(--moved) 18%, transparent); border-radius: 2px; }
 .ln:has(> .rt-note) { position: relative; }
 .ln:has(> .rt-note), .sbs .no:has(+ .ln > .rt-note) { padding-top: 1lh; }
-.rt-note { position: absolute; top: 0; left: 0; right: 0; padding-left: 14px; color: var(--moved); }
+/* As wide as its text, up to the row's visible width, where an ellipsis
+   cuts it off (the title has the whole note). */
+.rt-note { position: absolute; top: 0; left: 0; max-width: min(100%, 100cqw); box-sizing: border-box;
+  padding-left: 14px; color: var(--moved); }
 .ln:has(> .rt-note) > .rail.first { top: calc(1lh + 4px); }
-/* A long note is cut off at the row's end, not broken at its paths' <wbr>. */
+/* A long note is cut off, not broken at its paths' <wbr>. */
 .rt-note wbr { display: none; }
 .rt-note code { font-size: 11.5px; }
 /* Removed lines are marked by their background and "-" alone. A changed
