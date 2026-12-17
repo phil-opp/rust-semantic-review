@@ -22,6 +22,9 @@ const MIN_W: f64 = 90.0;
 const MIN_H: f64 = 70.0;
 /// Room around the cards and the view, in canvas pixels.
 const PAD: f64 = 80.0;
+/// Room the frame around the view keeps from the minimap's edges while
+/// dragged, in minimap pixels, so that its whole outline stays visible.
+const EDGE: f64 = 2.0;
 /// The localStorage key that remembers that the reader hid the minimap.
 const KEY: &str = "rust-semantic-review.minimap";
 
@@ -257,12 +260,32 @@ pub(super) fn press(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
 /// `oy` (in canvas pixels from its top left corner) is under the pointer
 /// at client point `x`, `y`.
 pub(super) fn move_to(c: &mut Canvas, x: f64, y: f64, ox: f64, oy: f64) {
-    let Some((px, py)) = canvas_at(x, y) else {
+    let (Some((px, py)), Some(f), Some(v)) = (canvas_at(x, y), FRAME.get(), in_view(c.pan)) else {
         return;
     };
-    c.pan.x = -(px - ox) * c.pan.k;
-    c.pan.y = -(py - oy) * c.pan.k;
+    let (vx, vy) = keep_inside(f, px - ox, py - oy, v.w, v.h);
+    c.pan.x = -vx * c.pan.k;
+    c.pan.y = -vy * c.pan.k;
     apply_pan(c);
+}
+
+/// Where the view of size `w`, `h` goes when the pointer would put its top
+/// left corner at `x`, `y`: as close to there as it can while it stays
+/// within what the minimap `f` shows, so that the frame around it can't
+/// leave the minimap.
+fn keep_inside(f: Frame, x: f64, y: f64, w: f64, h: f64) -> (f64, f64) {
+    let axis = |at: f64, start: f64, room: f64, size: f64| {
+        if size >= room {
+            start + (room - size) / 2.0
+        } else {
+            at.clamp(start, start + room - size)
+        }
+    };
+    let e = EDGE / f.s;
+    (
+        axis(x, f.x + e, f.w / f.s - 2.0 * e, w),
+        axis(y, f.y + e, f.h / f.s - 2.0 * e, h),
+    )
 }
 
 /// After dragging on the minimap: it fits the cards and the view again.
@@ -303,6 +326,24 @@ mod tests {
             assert!(shows(f, cards) && shows(f, v));
             assert!(f.w <= MAX_W + 0.01 && f.h <= MAX_H + 0.01);
         }
+    }
+
+    #[test]
+    fn keeps_the_view_inside_the_minimap() {
+        let cards = rect(0.0, 0.0, 3000.0, 2000.0);
+        let v = rect(1000.0, 500.0, 1400.0, 800.0);
+        let f = frame_of(cards, v);
+        // Dragged far past every edge, the view stops at the edge.
+        for (x, y) in [(-9000.0, -9000.0), (9000.0, 9000.0), (-9000.0, 9000.0)] {
+            let (x, y) = keep_inside(f, x, y, v.w, v.h);
+            assert!(shows(f, rect(x, y, v.w, v.h)));
+        }
+        assert_eq!(
+            keep_inside(f, -9000.0, 500.0, v.w, v.h),
+            (f.x + EDGE / f.s, 500.0)
+        );
+        // Within the minimap, it goes where the pointer puts it.
+        assert_eq!(keep_inside(f, 200.0, 300.0, v.w, v.h), (200.0, 300.0));
     }
 
     #[test]
