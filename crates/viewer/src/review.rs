@@ -418,6 +418,12 @@ pub fn set_for_test(d: &Data, verdicts: &[(&str, Verdict)]) {
     });
 }
 
+/// Turns review mode on or off, for tests, without touching the page.
+#[cfg(test)]
+pub fn set_on_for_test(on: bool) {
+    REVIEW.with(|r| r.borrow_mut().on = on);
+}
+
 /// Sets a file's hunks, for tests of what shows them.
 #[cfg(test)]
 pub fn set_hunks_for_test(path: &str, list: Vec<Hunk>) {
@@ -2201,7 +2207,7 @@ fn load_offer() -> String {
 /// the shortcut help and "Exit review" sit apart, in `.rv-aside`.
 pub fn update_progress() {
     update_groups();
-    crate::canvas::show_marks_on_minimap();
+    crate::canvas::marks_changed();
     let (done, total) = progress();
     let html = match (done * 100).checked_div(total) {
         None => format!(

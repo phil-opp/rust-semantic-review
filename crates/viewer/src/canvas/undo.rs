@@ -1,10 +1,11 @@
 //! Undo for the canvas: every click, key press or drag that changes which
 //! cards are open, their tabs, their places, the connectors, the scope,
-//! the isolated card or the module frames can be taken back, with the
+//! the isolated card, the module frames or hiding reviewed cards can be taken back, with the
 //! Undo button or Ctrl+Z.
 
 use super::{Canvas, Expansion, Group, Isolate, Pan, apply_pan, render};
 use crate::{App, dom, toast};
+use std::collections::BTreeSet;
 
 /// At most this many changes can be undone.
 const LIMIT: usize = 50;
@@ -19,6 +20,10 @@ pub struct Snapshot {
     /// Whether module frames were drawn: laying the cards out by module
     /// turns them on, and undoing that turns them off again.
     frames: bool,
+    /// Whether reviewed cards were hidden, and which of them were shown
+    /// anyway.
+    hide_reviewed: bool,
+    kept: BTreeSet<String>,
     /// What the "calls", "callers" and "used by" buttons had opened, so
     /// that they show as pressed again after an undo.
     expansions: Vec<Expansion>,
@@ -32,6 +37,8 @@ impl Snapshot {
             scope: c.scope.clone(),
             isolate: c.isolate.clone(),
             frames: c.frames,
+            hide_reviewed: c.hide_reviewed,
+            kept: c.kept.clone(),
             expansions: c.expansions.clone(),
         }
     }
@@ -49,6 +56,8 @@ impl Snapshot {
                 _ => false,
             }
             && self.frames == c.frames
+            && self.hide_reviewed == c.hide_reviewed
+            && self.kept == c.kept
             && self.groups.len() == c.groups.len()
             && self.groups.iter().zip(&c.groups).all(|(a, b)| {
                 a.gid == b.gid
@@ -98,6 +107,8 @@ pub fn undo(app: &mut App) {
     c.scope = s.scope;
     c.isolate = s.isolate;
     c.frames = s.frames;
+    c.hide_reviewed = s.hide_reviewed;
+    c.kept = s.kept;
     c.expansions = s.expansions;
     // The restored places already fit the restored sizes: no card should
     // move because another one changed size.
@@ -142,6 +153,8 @@ pub fn restore(app: &mut App, s: &Saved) {
     c.scope = s.layout.scope.clone();
     c.isolate = s.layout.isolate.clone();
     c.frames = s.frames;
+    c.hide_reviewed = s.layout.hide_reviewed;
+    c.kept = s.layout.kept.clone();
     c.expansions = s.layout.expansions.clone();
     c.pan = s.pan;
     apply_pan(c);

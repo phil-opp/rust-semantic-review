@@ -34,7 +34,6 @@ pub use events::{
 pub use hints::html as hints_html;
 pub use isolate::Isolate;
 pub use layout::{show_impact, show_items, show_module_graph};
-pub use minimap::show_marks as show_marks_on_minimap;
 pub use open::{open, open_for_review, reveal_item};
 pub use preview::html as preview_html;
 pub use undo::{Saved, after_change, before_change, restore, save, undo};
@@ -135,6 +134,12 @@ pub struct Canvas {
     /// The card isolated, if any: then only it and the cards connected
     /// to it are shown (see [`isolate`]).
     pub isolate: Option<Isolate>,
+    /// Whether the cards of reviewed items are hidden (see
+    /// [`hides_reviewed`]).
+    pub hide_reviewed: bool,
+    /// Reviewed items whose card stays shown while reviewed cards are
+    /// hidden, because the reader opened them since.
+    pub kept: BTreeSet<String>,
     pub groups: Vec<Group>,
     /// Connectors recording where a card was opened from.
     pub links: Vec<(String, String)>,
@@ -194,6 +199,8 @@ impl Canvas {
         Canvas {
             scope,
             isolate: None,
+            hide_reviewed: false,
+            kept: BTreeSet::new(),
             groups: Vec::new(),
             links: Vec::new(),
             next_gid: 1,
@@ -345,10 +352,87 @@ impl Canvas {
     }
 }
 
-/// Whether a card is shown: the privacy view shows its item, and
-/// isolating another card doesn't hide it.
+/// Whether a card is shown: the privacy view shows its item, isolating
+/// another card doesn't hide it, and it isn't a reviewed card while those
+/// are hidden.
 fn visible(d: &Data, c: &Canvas, g: &Group) -> bool {
-    c.shows(d, &g.active) && !c.isolate.as_ref().is_some_and(|i| i.hides(g.gid))
+    c.shows(d, &g.active)
+        && !c.isolate.as_ref().is_some_and(|i| i.hides(g.gid))
+        && !hides_reviewed(c, g)
+}
+
+/// Whether "Hide reviewed" hides card `g`: in review mode, when every tab
+/// of it is reviewed (unchanged items, which have nothing to review, keep
+/// their card), unless the reader opened one of them since or it is the
+/// isolated card.
+fn hides_reviewed(c: &Canvas, g: &Group) -> bool {
+    use crate::review::{Mark, is_on, mark};
+    c.hide_reviewed
+        && is_on()
+        && !c.isolate.as_ref().is_some_and(|i| i.focus == g.gid)
+        && !g.tabs.iter().any(|t| c.kept.contains(t))
+        && g.tabs.iter().all(|t| mark(t) == Some(Mark::Done))
+}
+
+/// Turns hiding reviewed cards on or off. Turned on, it hides every
+/// reviewed card again, also those the reader opened since.
+pub(super) fn toggle_hide_reviewed(app: &mut App) {
+    let c = &mut app.s.canvas;
+    c.hide_reviewed = !c.hide_reviewed;
+    c.kept.clear();
+    let n = c.groups.iter().filter(|g| hides_reviewed(c, g)).count();
+    toast(&match (c.hide_reviewed, n) {
+        (false, _) => "Showing reviewed cards again".to_string(),
+        (true, 0) => "No card is reviewed yet: reviewed cards will be hidden".to_string(),
+        (true, n) => format!("Hid {n} reviewed card{}", if n > 1 { "s" } else { "" }),
+    });
+    render(app);
+}
+
+/// Before opening `ids`: while reviewed cards are hidden, the reviewed
+/// ones among them stay shown. Hiding never hides a card the reader asks
+/// for.
+pub(super) fn keep_reviewed(c: &mut Canvas, ids: &[String]) {
+    if c.hide_reviewed {
+        c.kept.extend(ids.iter().cloned());
+    }
+}
+
+/// After a review mark changed, or review mode was turned on or off:
+/// shows which cards are reviewed on the minimap, and while reviewed
+/// cards are hidden, hides a card just reviewed (or shows one again).
+pub fn marks_changed() {
+    minimap::show_marks();
+    dom::raf(|| {
+        crate::with_app(|app| {
+            let d = app.d.clone();
+            let c = &app.s.canvas;
+            let rendered: BTreeSet<u32> = dom::query_all("#cards > .card[data-gid]")
+                .iter()
+                .filter_map(|el| dom::data(el, "gid")?.parse().ok())
+                .collect();
+            let shown: BTreeSet<u32> = c
+                .groups
+                .iter()
+                .filter(|g| visible(&d, c, g))
+                .map(|g| g.gid)
+                .collect();
+            if rendered == shown {
+                // The count of hidden cards, or the button itself when
+                // review mode was turned on or off.
+                set_bar(&bar_html(&d, c));
+                return;
+            }
+            let n = rendered.difference(&shown).count();
+            render(app);
+            if n > 0 {
+                toast(&format!(
+                    "Hid {n} reviewed card{}: \"Hide reviewed\" is on",
+                    if n > 1 { "s" } else { "" }
+                ));
+            }
+        });
+    });
 }
 
 /// The change of item `id` as a class name: added, removed, changed or
@@ -558,6 +642,95 @@ pub fn set_privacy_view(app: &mut App, scope: Option<String>) {
     render(app);
 }
 
+thread_local! {
+    static BAR_OBSERVER: std::cell::OnceCell<Option<web_sys::ResizeObserver>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Shows `html` in the canvas toolbar, and marks the toolbar `tight` while
+/// its controls don't fit, also after it changes width: then the style
+/// sheet puts what is needed most first.
+fn set_bar(html: &str) {
+    use wasm_bindgen::JsCast;
+    dom::set_html("canvas-bar", html);
+    let Some(bar) = dom::by_id("canvas-bar") else {
+        return;
+    };
+    BAR_OBSERVER.with(|o| {
+        o.get_or_init(|| {
+            let cb = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(fit_bar);
+            let o = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()).ok()?;
+            cb.forget();
+            // The border box, which `fit_bar` doesn't change: its padding
+            // changes the content box, which would notify the observer
+            // again from its own callback.
+            let opts = web_sys::ResizeObserverOptions::new();
+            opts.set_box(web_sys::ResizeObserverBoxOptions::BorderBox);
+            o.observe_with_options(&bar, &opts);
+            Some(o)
+        });
+    });
+    fit_bar();
+}
+
+/// Marks the canvas toolbar `tight` if its controls are wider than it, in
+/// their usual order.
+fn fit_bar() {
+    let Some(bar) = dom::by_id("canvas-bar") else {
+        return;
+    };
+    dom::toggle_class(&bar, "tight", false);
+    let over = bar.scroll_width() > bar.client_width();
+    dom::toggle_class(&bar, "tight", over);
+}
+
+/// The canvas toolbar.
+fn bar_html(d: &Data, c: &Canvas) -> String {
+    let hidden = c.groups.iter().filter(|g| !c.shows(d, &g.active)).count();
+    let reviewed_hidden = c.groups.iter().filter(|g| hides_reviewed(c, g)).count();
+    format!(
+        r#"<button id="cv-undo" title="Undo the last change to the cards (Ctrl+Z)"{undo}>{}Undo</button>{}{}{}
+        <span class="sep"></span>
+        <button id="cv-arrange-calls" title="Lay cards out by calls: callers left of what they call">Arrange by calls</button>
+        <button id="cv-arrange" title="Lay cards out inside their modules">Arrange by module</button>
+        <button id="cv-frames" class="{}" title="Draw module boundaries (lays the cards out by module if the frames would overlap)">Module frames</button>{}
+        <span class="cv-zoom"><button id="cv-zoom-out" title="Zoom out (Ctrl+wheel, or pinch)" aria-label="Zoom out">−</button><button id="cv-zoom-reset" title="The zoom of the canvas. Click for 100%">{zoom}%</button><button id="cv-zoom-in" title="Zoom in (Ctrl+wheel, or pinch)" aria-label="Zoom in">+</button></span>
+        <button id="cv-fit" title="Zoom out until every card is in view">Fit</button>
+        <button id="cv-clear">Clear</button>"#,
+        crate::icons::UNDO,
+        privacy_picker(d, c),
+        if hidden > 0 {
+            format!(
+                r#"<span class="chip" title="Not visible from the module the privacy view looks from">{hidden} card{} hidden</span>"#,
+                if hidden > 1 { "s" } else { "" }
+            )
+        } else {
+            String::new()
+        },
+        isolate::bar_html(d, c),
+        if c.frames { "on" } else { "" },
+        if crate::review::is_on() {
+            format!(
+                r#"<button id="cv-hide-reviewed" class="{}" title="Hide the cards of reviewed items, to see what is left to review. A reviewed item you open stays shown">Hide reviewed{}</button>"#,
+                if c.hide_reviewed { "on" } else { "" },
+                if reviewed_hidden > 0 {
+                    format!(" <span class=\"n\">{reviewed_hidden}</span>")
+                } else {
+                    String::new()
+                },
+            )
+        } else {
+            String::new()
+        },
+        zoom = (c.pan.k * 100.0).round(),
+        undo = if c.history.is_empty() {
+            " disabled"
+        } else {
+            ""
+        },
+    )
+}
+
 pub fn render(app: &mut App) {
     // The isolated card was closed, or all cards replaced: the others
     // show again, and `end` renders them.
@@ -569,35 +742,7 @@ pub fn render(app: &mut App) {
     }
     let d = app.d.clone();
     let c = &app.s.canvas;
-    let hidden = c.groups.iter().filter(|g| !c.shows(&d, &g.active)).count();
-    let bar = format!(
-        r#"<button id="cv-undo" title="Undo the last change to the cards (Ctrl+Z)"{undo}>{}Undo</button>{}{}{}
-        <span class="sep"></span>
-        <button id="cv-arrange-calls" title="Lay cards out by calls: callers left of what they call">Arrange by calls</button>
-        <button id="cv-arrange" title="Lay cards out inside their modules">Arrange by module</button>
-        <button id="cv-frames" class="{}" title="Draw module boundaries (lays the cards out by module if the frames would overlap)">Module frames</button>
-        <span class="cv-zoom"><button id="cv-zoom-out" title="Zoom out (Ctrl+wheel, or pinch)" aria-label="Zoom out">−</button><button id="cv-zoom-reset" title="The zoom of the canvas. Click for 100%"></button><button id="cv-zoom-in" title="Zoom in (Ctrl+wheel, or pinch)" aria-label="Zoom in">+</button></span>
-        <button id="cv-fit" title="Zoom out until every card is in view">Fit</button>
-        <button id="cv-clear">Clear</button>"#,
-        crate::icons::UNDO,
-        privacy_picker(&d, c),
-        if hidden > 0 {
-            format!(
-                r#"<span class="chip" title="Not visible from the module the privacy view looks from">{hidden} card{} hidden</span>"#,
-                if hidden > 1 { "s" } else { "" }
-            )
-        } else {
-            String::new()
-        },
-        isolate::bar_html(&d, c),
-        if c.frames { "on" } else { "" },
-        undo = if c.history.is_empty() {
-            " disabled"
-        } else {
-            ""
-        },
-    );
-    dom::set_html("canvas-bar", &bar);
+    set_bar(&bar_html(&d, c));
     let cards: String = c
         .groups
         .iter()
@@ -727,4 +872,74 @@ pub fn items_on_canvas(app: &App) -> Vec<String> {
         .iter()
         .flat_map(|g| g.tabs.iter().cloned())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::review::{self, Verdict::Approve};
+    use model::{Output, Status};
+
+    fn data() -> Data {
+        let item = |id: &str, status| {
+            let mut it = Item::default();
+            it.info.id = id.into();
+            it.info.module = "c".into();
+            it.info.kind = model::Kind::Fn;
+            it.status = status;
+            (it.info.id.clone(), it)
+        };
+        Data::new(Output {
+            meta: Default::default(),
+            crates: vec!["c".into()],
+            items: [
+                item("c::done", Status::Added),
+                item("c::open", Status::Added),
+                item("c::same", Status::Unchanged),
+            ]
+            .into_iter()
+            .collect(),
+            externals: Default::default(),
+            files: Vec::new(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        })
+    }
+
+    fn shown(d: &Data, c: &Canvas) -> Vec<String> {
+        c.groups
+            .iter()
+            .filter(|g| visible(d, c, g))
+            .map(|g| g.tabs.join("+"))
+            .collect()
+    }
+
+    #[test]
+    fn hide_reviewed_hides_only_cards_whose_tabs_are_all_reviewed() {
+        let d = data();
+        review::set_for_test(&d, &[("c::done", Approve)]);
+        let mut c = Canvas::new(None);
+        for id in ["c::done", "c::open", "c::same"] {
+            c.add_group(id, 0.0, 0.0);
+        }
+        // A card with a reviewed tab and one left to review.
+        let gi = c.add_group("c::done", 0.0, 0.0);
+        c.groups[gi].tabs.push("c::open".into());
+        let all = ["c::done", "c::open", "c::same", "c::done+c::open"];
+        assert_eq!(shown(&d, &c), all);
+        c.hide_reviewed = true;
+        // Unchanged items have nothing to review: their cards stay.
+        assert_eq!(shown(&d, &c), ["c::open", "c::same", "c::done+c::open"]);
+        // An item the reader opens again stays shown.
+        keep_reviewed(&mut c, &["c::done".to_string()]);
+        assert_eq!(shown(&d, &c), all);
+        c.kept.clear();
+        // The isolated card stays shown too.
+        c.isolate = Some(Isolate::for_test(c.groups[0].gid));
+        assert_eq!(shown(&d, &c), all);
+        c.isolate = None;
+        // Out of review mode, nothing is hidden.
+        review::set_on_for_test(false);
+        assert_eq!(shown(&d, &c), all);
+    }
 }

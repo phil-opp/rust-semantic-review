@@ -166,6 +166,7 @@ pub fn on_click(app: &mut App, el: &Element, at: (f64, f64)) -> bool {
             }
             render(app);
         }
+        Some("cv-hide-reviewed") => super::toggle_hide_reviewed(app),
         Some("cv-fit") => fit_view(),
         Some("mm-hide") => minimap::set_hidden(app, true),
         Some("mm-show") => minimap::set_hidden(app, false),
