@@ -23,8 +23,9 @@ const MIN_H: f64 = 70.0;
 /// Room around the cards and the view, in canvas pixels.
 const PAD: f64 = 80.0;
 /// Room the frame around the view keeps from the minimap's edges while
-/// dragged, in minimap pixels, so that its whole outline stays visible.
-const EDGE: f64 = 2.0;
+/// dragged, in minimap pixels, so that its whole outline stays visible,
+/// also in a corner, where the minimap's 8px rounded corner cuts in.
+const EDGE: f64 = 3.5;
 /// The localStorage key that remembers that the reader hid the minimap.
 const KEY: &str = "rust-semantic-review.minimap";
 
