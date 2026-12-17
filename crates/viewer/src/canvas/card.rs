@@ -3,7 +3,7 @@
 use super::open::Related;
 use super::{Canvas, Group};
 use crate::code::{Links, code_html, esc};
-use crate::data::{Data, changed, kind_order};
+use crate::data::{Data, DocsFold, changed, kind_order};
 use crate::impact::CardImpact;
 use model::{Item, Kind, Status, UseCtx};
 use std::collections::{BTreeMap, BTreeSet};
@@ -322,18 +322,21 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         });
     }
 
-    // Signature, docs and source, with changes marked.
+    // Signature, docs and source, with changes marked. Long unchanged
+    // docs are folded too, so they don't push the source out of view.
+    let open_docs = g.open_docs.contains(id);
     let body = if folded {
         crate::code::marked_html(d.sig_segs(it, scope))
     } else if d.external(id).is_some() {
         // External docs (e.g. the standard library's) can be long: folded,
         // except for their `# Safety` sections.
-        crate::code::marked_html(d.sig_segs(it, scope)) + &d.docs_block_html(it, false)
+        crate::code::marked_html(d.sig_segs(it, scope))
+            + &d.docs_block_html(it, DocsFold::Card(open_docs))
     } else {
         d.item_body_html(
             it,
             scope,
-            true,
+            DocsFold::Card(open_docs),
             d.source_seg(
                 it,
                 g.open_src.get(id).copied(),

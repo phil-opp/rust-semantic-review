@@ -476,7 +476,7 @@ pub fn row_body(d: &Data, it: &Item, scope: &str) -> String {
         d.item_body_html(
             it,
             scope,
-            false,
+            crate::data::DocsFold::Folded,
             row_source(d, it).into_iter().chain(implementers_seg(d, it))
         )
     )
@@ -1333,7 +1333,7 @@ pub fn render_module_page(app: &App) {
             // changed (see `review::is_unit_item`).
             format!(
                 r#"{}<div class="mod-rv">{}</div>"#,
-                d.docs_block_html(module, true),
+                d.docs_block_html(module, crate::data::DocsFold::Full),
                 crate::review::control_html(m)
             )
         },

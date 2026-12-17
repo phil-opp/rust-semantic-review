@@ -1,7 +1,7 @@
 use super::docs_diff::{docs_diff_html, has_marks, mark_changed_lines, word_diff_html};
 use super::markdown::doc_blocks;
 use super::*;
-use crate::data::Data;
+use crate::data::{Data, DocsFold};
 use model::{DiffSpan, Ref, SigDiff};
 use model::{Meta, Output};
 use std::collections::BTreeMap;
@@ -616,7 +616,7 @@ fn an_added_item_has_no_part_markers() {
     let html = d.item_body_html(
         it,
         "c",
-        true,
+        DocsFold::Full,
         d.source_seg(it, None, true, &Default::default()),
     );
     // Marked as a whole (by the card or row), not part by part.
@@ -648,7 +648,7 @@ fn unchanged_parts_of_a_changed_item_are_faded() {
         out.items.insert(it.info.id.clone(), it);
     }
     let d = Data::new(out);
-    let html = |id| d.item_body_html(d.item(id).unwrap(), "c", true, None);
+    let html = |id| d.item_body_html(d.item(id).unwrap(), "c", DocsFold::Full, None);
     // Only the body changed: the signature and docs are faded.
     let body = html("c::body");
     assert!(body.contains(r#"class="sigbox m-ref faded""#), "{body}");
@@ -2114,7 +2114,7 @@ fn listings_show_all_docs_and_fold_long_ones_but_not_safety() {
         out.items.insert(it.info.id.clone(), it);
     }
     let d = Data::new(out);
-    let html = |id| d.docs_block_html(d.item(id).unwrap(), false);
+    let html = |id| d.docs_block_html(d.item(id).unwrap(), DocsFold::Folded);
     let short = html("c::short");
     assert!(short.contains("<p>Second.</p>"), "{short}");
     assert!(!short.contains("folded"), "{short}");
@@ -2125,9 +2125,22 @@ fn listings_show_all_docs_and_fold_long_ones_but_not_safety() {
         "{long}"
     );
     // Not folded where the docs have room (`full`).
-    let full = d.docs_block_html(d.item("c::long").unwrap(), true);
+    let full = d.docs_block_html(d.item("c::long").unwrap(), DocsFold::Full);
     assert!(!full.contains("folded"), "{full}");
     assert!(full.contains(r#"<div class="dblk safety">"#), "{full}");
+    // Folded in a card too, which remembers whether they were shown in full.
+    let card = |open| d.docs_block_html(d.item("c::long").unwrap(), DocsFold::Card(open));
+    assert!(
+        card(false).contains(r#"<details class="dunfold" data-docs="c::long"><summary>"#),
+        "{}",
+        card(false)
+    );
+    assert!(
+        card(true)
+            .contains(r#"<details class="dunfold" data-docs="c::long" open data-rendered-open>"#),
+        "{}",
+        card(true)
+    );
 }
 
 #[test]

@@ -69,6 +69,8 @@ pub struct Group {
     pub unfolded: BTreeMap<String, BTreeSet<usize>>,
     /// Unchanged items whose card the reader expanded beyond the signature.
     pub expanded: BTreeSet<String>,
+    /// Items whose long unchanged docs the reader showed in full.
+    pub open_docs: BTreeSet<String>,
     /// The width the reader gave the card by dragging its right edge; by
     /// default (`None`) the card is as wide as its code, see
     /// [`fit_width`].
@@ -244,6 +246,7 @@ impl Canvas {
             open_src: BTreeMap::new(),
             unfolded: BTreeMap::new(),
             expanded: BTreeSet::new(),
+            open_docs: BTreeSet::new(),
             w: None,
         });
         self.next_gid += 1;

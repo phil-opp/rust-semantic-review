@@ -1950,6 +1950,7 @@ mod tests {
             open_src: Default::default(),
             unfolded: Default::default(),
             expanded: Default::default(),
+            open_docs: Default::default(),
             w: None,
         }
     }
