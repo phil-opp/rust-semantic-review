@@ -63,18 +63,23 @@ pub fn esc(s: &str) -> String {
     out
 }
 
-/// Whether removed text is one punctuation character alone, as a removed
-/// `=`, `:` or `;`. A strike through such a character hides it or turns it
-/// into another sign (`=` struck out looks like `≡`, `-` vanishes), so its
-/// removed background alone marks it.
-pub fn lone_punct(text: &str) -> bool {
-    let mut chars = text.trim().chars();
-    chars.next().is_some_and(|c| c.is_ascii_punctuation()) && chars.next().is_none()
+/// Whether removed text is a short run of punctuation alone, as a removed
+/// `=`, `;`, `+=` or `->`. A strike through such text hides it or turns it
+/// into other signs (`=` struck out looks like `≡`, `-` vanishes), so its
+/// removed background alone marks it. Longer runs, as `)) };`, keep it.
+pub fn short_punct(text: &str) -> bool {
+    let text = text.trim();
+    (1..=3).contains(&text.chars().count()) && text.chars().all(|c| c.is_ascii_punctuation())
 }
 
-/// [`lone_punct`] for HTML: tags are left out and an entity is one
-/// character.
-pub fn lone_punct_html(html: &str) -> bool {
+/// [`short_punct`] for HTML.
+pub fn short_punct_html(html: &str) -> bool {
+    plain_text(html).is_some_and(|t| short_punct(&t))
+}
+
+/// The text of a line's HTML, without tags and with entities decoded, or
+/// `None` if it has an entity that `esc` doesn't write.
+pub fn plain_text(html: &str) -> Option<String> {
     let mut text = String::new();
     let mut rest = html;
     while let Some(c) = rest.chars().next() {
@@ -88,7 +93,7 @@ pub fn lone_punct_html(html: &str) -> bool {
                     "&gt;" => '>',
                     "&quot;" => '"',
                     "&#39;" => '\'',
-                    _ => return false,
+                    _ => return None,
                 });
                 e
             }
@@ -99,7 +104,7 @@ pub fn lone_punct_html(html: &str) -> bool {
         };
         rest = &rest[skip..];
     }
-    lone_punct(&text)
+    Some(text)
 }
 
 /// Escapes an item name or path, with line break opportunities (`<wbr>`)

@@ -116,8 +116,8 @@ fn added_html(d: &Data, text: &str, links: Links, g: u32) -> String {
 /// Removed text is base code: what its names referred to is not known
 /// here, so it gets no links.
 fn removed_html(d: &Data, text: &str, g: u32) -> String {
-    // A lone punctuation character is not struck out (see `lone_punct`).
-    let class = if super::lone_punct(text) {
+    // Short punctuation is not struck out (see `short_punct`).
+    let class = if super::short_punct(text) {
         "sd pt"
     } else {
         "sd"

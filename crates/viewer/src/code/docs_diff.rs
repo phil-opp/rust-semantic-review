@@ -357,7 +357,7 @@ pub(super) fn word_diff_html(old: &str, new: &str) -> Option<String> {
                 .collect();
             // Spaces before it stay outside the mark, as for insertions.
             out.push_str(&text[..text.len() - text.trim_start().len()]);
-            let class = if super::lone_punct_html(&text) {
+            let class = if super::short_punct_html(&text) {
                 "wd pt"
             } else {
                 "wd"
@@ -1004,10 +1004,10 @@ fn comment_marker(text: &[&str]) -> usize {
 /// between two changed tokens of a run belongs to it.
 fn render_marked(toks: &[&str], changed: &[bool]) -> String {
     const OPEN: &str = r#"<span class="wc">"#;
-    // Ends the run that starts at `from`; a lone punctuation character
-    // gets no strike through (see `lone_punct`).
+    // Ends the run that starts at `from`; a short run of punctuation gets
+    // no strike through (see `short_punct`).
     let close = |out: &mut String, from: usize| {
-        if super::lone_punct_html(&out[from + OPEN.len()..]) {
+        if super::short_punct_html(&out[from + OPEN.len()..]) {
             out.replace_range(from..from + OPEN.len(), r#"<span class="wc pt">"#);
         }
         out.push_str("</span>");
@@ -1094,12 +1094,12 @@ const REMOVED: &str = r#"class="wc td""#;
 const REQUALIFIED: &str = r#"class="wc tq" title="The path names the same item as before""#;
 const RETARGETED: &str = r#"class="wc rtn" title="Refers to another item than before""#;
 const UNQUALIFIED: &str = r#"class="wc tq td" title="The path names the same item as before""#;
-/// [`REMOVED`] for a lone punctuation character, which is not struck out
-/// (see `lone_punct`).
+/// [`REMOVED`] for a short run of punctuation, which is not struck out
+/// (see `short_punct`).
 const REMOVED_LONE: &str = r#"class="wc td pt""#;
 
-/// The attributes of a mark, with those of a removed lone punctuation
-/// character where `alone`.
+/// The attributes of a mark, with those of a removed short run of
+/// punctuation where `alone`.
 fn lone(attrs: &str, alone: bool) -> &str {
     if alone && attrs == REMOVED {
         REMOVED_LONE
@@ -1124,6 +1124,14 @@ fn mark_columns(
     mut inserts: Vec<(usize, &str, &str)>,
 ) -> String {
     let marked = |col: usize| spans.iter().find(|&&(s, e, _)| s <= col && col < e);
+    // The line's characters, to tell which spans are short punctuation.
+    let chars: Option<Vec<char>> = super::plain_text(html).map(|t| t.chars().collect());
+    let punct = |s: usize, e: usize| {
+        chars
+            .as_ref()
+            .and_then(|c| c.get(s..e))
+            .is_some_and(|c| super::short_punct(&c.iter().collect::<String>()))
+    };
     inserts.sort_by_key(|&(at, ..)| at);
     let mut inserts = inserts.into_iter().peekable();
     let mut out = String::new();
@@ -1138,7 +1146,7 @@ fn mark_columns(
             }
             let body = text.trim_start();
             out.push_str(&super::esc(&text[..text.len() - body.len()]));
-            out.push_str(&format!("<span {}>", lone(attrs, super::lone_punct(body))));
+            out.push_str(&format!("<span {}>", lone(attrs, super::short_punct(body))));
             out.push_str(&super::esc(body));
             out.push_str("</span>");
         }
@@ -1170,8 +1178,7 @@ fn mark_columns(
             if let Some(&(s, e, attrs)) = m
                 && open.is_none()
             {
-                let alone = e - s == 1 && super::lone_punct_html(p);
-                out.push_str(&format!("<span {}>", lone(attrs, alone)));
+                out.push_str(&format!("<span {}>", lone(attrs, punct(s, e))));
                 open = Some(attrs);
             }
             out.push_str(p);

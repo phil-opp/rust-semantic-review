@@ -851,12 +851,15 @@ fn mark_changed_tokens(old: &str, new: &str) -> Option<(String, String)> {
 }
 
 #[test]
-fn lone_removed_punctuation_is_not_struck_out() {
-    assert!(lone_punct_html(" = "));
-    assert!(lone_punct_html("<span class=\"op\">&amp;</span>"));
-    assert!(!lone_punct_html("=="));
-    assert!(!lone_punct_html("x"));
-    assert!(!lone_punct_html("&nbsp;"));
+fn short_removed_punctuation_is_not_struck_out() {
+    assert!(short_punct_html(" = "));
+    assert!(short_punct_html("<span class=\"op\">&amp;&amp;</span>"));
+    assert!(short_punct_html("+="));
+    assert!(short_punct_html("-&gt;"));
+    assert!(!short_punct_html(")) };"));
+    assert!(!short_punct_html("+ ="));
+    assert!(!short_punct_html("x"));
+    assert!(!short_punct_html("&nbsp;"));
     // A changed line's runs.
     let (ma, _) = mark_changed_tokens("let x = a; f(x);", "let x a; f(x);").unwrap();
     assert!(ma.contains(r#"<span class="wc pt">=</span>"#), "{ma}");
@@ -875,6 +878,15 @@ fn lone_removed_punctuation_is_not_struck_out() {
         "{html}"
     );
     assert!(html.contains(r#"<span class="wc td">b</span>"#), "{html}");
+    let html = mark_removed_spans("x += 1; a -&gt; b", &[(2, 4), (10, 12)], &[]);
+    assert!(
+        html.contains(r#"<span class="wc td pt">+=</span>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<span class="wc td pt">-&gt;</span>"#),
+        "{html}"
+    );
 }
 
 #[test]
@@ -970,7 +982,7 @@ fn rewrapped_comment_lines_mark_all_changed_words() {
         &code_html(&d, "/// a b c", Links::None),
     )
     .unwrap();
-    assert!(mb.contains(r#"<span class="wc">"#), "{mb}");
+    assert!(mb.contains(r#"<span class="wc pt">///</span>"#), "{mb}");
 }
 
 #[test]
