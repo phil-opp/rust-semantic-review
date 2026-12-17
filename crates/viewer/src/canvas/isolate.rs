@@ -306,7 +306,7 @@ pub(super) fn bar_html(d: &Data, c: &Canvas) -> String {
         .filter(|g| c.by_gid(**g).is_some())
         .count();
     format!(
-        r#"<span class="chip isolating" title="Only this card and the cards connected to it are shown">Isolated: {} · {n} card{} hidden</span><button id="cv-show-all" title="Show all cards again, each where it was">Show all</button>"#,
+        r#"<span class="chip isolating" title="Only this card and the cards connected to it are shown">Isolated: <span class="iso-name">{}</span> · {n} card{} hidden</span><button id="cv-show-all" title="Show all cards again, each where it was">Show all</button>"#,
         crate::code::esc(&d.display_name_of(&c.groups[fi].active)),
         if n > 1 { "s" } else { "" },
     )

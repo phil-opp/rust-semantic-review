@@ -417,7 +417,7 @@ pub fn marks_changed() {
             if rendered == shown {
                 // The count of hidden cards, or the button itself when
                 // review mode was turned on or off.
-                dom::set_html("canvas-bar", &bar_html(&d, c));
+                set_bar(&bar_html(&d, c));
                 return;
             }
             let n = rendered.difference(&shown).count();
@@ -639,6 +639,43 @@ pub fn set_privacy_view(app: &mut App, scope: Option<String>) {
     render(app);
 }
 
+thread_local! {
+    static BAR_OBSERVER: std::cell::OnceCell<Option<web_sys::ResizeObserver>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Shows `html` in the canvas toolbar, and marks the toolbar `tight` while
+/// its controls don't fit, also after it changes width: then the style
+/// sheet puts what is needed most first.
+fn set_bar(html: &str) {
+    use wasm_bindgen::JsCast;
+    dom::set_html("canvas-bar", html);
+    let Some(bar) = dom::by_id("canvas-bar") else {
+        return;
+    };
+    BAR_OBSERVER.with(|o| {
+        o.get_or_init(|| {
+            let cb = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(fit_bar);
+            let o = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()).ok()?;
+            cb.forget();
+            o.observe(&bar);
+            Some(o)
+        });
+    });
+    fit_bar();
+}
+
+/// Marks the canvas toolbar `tight` if its controls are wider than it, in
+/// their usual order.
+fn fit_bar() {
+    let Some(bar) = dom::by_id("canvas-bar") else {
+        return;
+    };
+    dom::toggle_class(&bar, "tight", false);
+    let over = bar.scroll_width() > bar.client_width();
+    dom::toggle_class(&bar, "tight", over);
+}
+
 /// The canvas toolbar.
 fn bar_html(d: &Data, c: &Canvas) -> String {
     let hidden = c.groups.iter().filter(|g| !c.shows(d, &g.active)).count();
@@ -697,7 +734,7 @@ pub fn render(app: &mut App) {
     }
     let d = app.d.clone();
     let c = &app.s.canvas;
-    dom::set_html("canvas-bar", &bar_html(&d, c));
+    set_bar(&bar_html(&d, c));
     let cards: String = c
         .groups
         .iter()
