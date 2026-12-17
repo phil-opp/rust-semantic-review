@@ -1460,6 +1460,16 @@ impl Data {
             segments.push((po..eo, pn..en, false));
             (po, pn) = (eo, en);
         }
+        // The block of moved lines (see `moved_lines`) that a removed (`-`)
+        // or added (`+`) line is in.
+        let moved = |side: char, i: usize| {
+            it.moved_lines
+                .iter()
+                .find(|m| m.side == side && (m.start..m.start + m.len).contains(&(i as u32)))
+        };
+        // The removed lines that are shown with the added line they live
+        // on in (see `code::pair_lines`).
+        let mut paired_old: std::collections::HashSet<usize> = Default::default();
         for (so, sn, reformatted) in segments {
             if reformatted {
                 // Inline, only the new version; side by side, both.
@@ -1484,14 +1494,25 @@ impl Data {
                 }
                 match op {
                     DiffOp::Equal { .. } => rows.extend(o.zip(n).map(|(a, b)| (Some(a), Some(b)))),
-                    DiffOp::Replace { .. } if split => {
-                        let len = o.len().max(n.len());
-                        rows.extend((0..len).map(|k| {
-                            (
-                                (k < o.len()).then(|| o.start + k),
-                                (k < n.len()).then(|| n.start + k),
-                            )
-                        }));
+                    // Each removed line that lives on in an added one is
+                    // shown with it: inline above it, side by side beside
+                    // it. Moved lines are shown where they were, with
+                    // their note, and pair with nothing.
+                    DiffOp::Replace { .. } => {
+                        let (mut was, mut now) = (old[o.clone()].to_vec(), new[n.clone()].to_vec());
+                        for (k, l) in was.iter_mut().enumerate() {
+                            if moved('-', o.start + k).is_some() {
+                                *l = "";
+                            }
+                        }
+                        for (k, l) in now.iter_mut().enumerate() {
+                            if moved('+', n.start + k).is_some() {
+                                *l = "";
+                            }
+                        }
+                        let pairs = crate::code::pair_lines(&was, &now);
+                        paired_old.extend(pairs.iter().map(|p| o.start + p.0));
+                        rows.extend(crate::code::paired_rows(o, n, &pairs, split));
                     }
                     _ => {
                         rows.extend(o.map(|a| (Some(a), None)));
@@ -1569,13 +1590,6 @@ impl Data {
             line: old_start + o,
             refs: old_refs,
             of: &it.info.id,
-        };
-        // The block of moved lines (see `moved_lines`) that a removed (`-`)
-        // or added (`+`) line is in.
-        let moved = |side: char, i: usize| {
-            it.moved_lines
-                .iter()
-                .find(|m| m.side == side && (m.start..m.start + m.len).contains(&(i as u32)))
         };
         // What the first line of a moved block says, on a line of its own
         // above the line: where the block went or came from. The other
@@ -1933,10 +1947,12 @@ impl Data {
             })
         };
         // Removed lines of a changed item of which nothing lives on in an
-        // added line (no marked words, see `mark_changed_lines`): they are
-        // faded, so that they read as gone before their end is reached.
+        // added line (no marked words, see `mark_changed_lines`, and no
+        // added line that they are paired with): they are faded, so that
+        // they read as gone before their end is reached.
         let gone = |a: usize| {
             if it.status == Status::Changed
+                && !paired_old.contains(&a)
                 && !marked_old
                     .get(&a)
                     .is_some_and(|h| crate::code::has_marks(h))
@@ -2027,13 +2043,28 @@ impl Data {
             );
             if split {
                 (
-                    crate::code::brackets::rails_html(rows.len(), &o),
-                    crate::code::brackets::rails_html(rows.len(), &n),
+                    crate::code::brackets::rails_html(rows.len(), &o, |_| None),
+                    crate::code::brackets::rails_html(rows.len(), &n, |_| None),
                 )
             } else {
                 let both: Vec<_> = o.into_iter().chain(n).collect();
+                // Rows with a line of one side only; reformatted lines are
+                // shown on both.
+                // A blank line has no code for the rail to cross.
+                let indent = |l: &str| {
+                    if l.trim().is_empty() {
+                        usize::MAX
+                    } else {
+                        l.chars().take_while(|c| c.is_whitespace()).count()
+                    }
+                };
+                let only_on = |k: usize| match rows[k] {
+                    (Some(a), None) => Some((true, indent(old[a]))),
+                    (None, Some(b)) if !rf_row(&rows[k]) => Some((false, indent(new[b]))),
+                    _ => None,
+                };
                 (
-                    crate::code::brackets::rails_html(rows.len(), &both),
+                    crate::code::brackets::rails_html(rows.len(), &both, only_on),
                     vec![String::new(); rows.len()],
                 )
             }

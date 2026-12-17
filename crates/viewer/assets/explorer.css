@@ -1071,6 +1071,9 @@ b.br { font-weight: inherit; }
    still inside another such block. */
 .ln > .rail.add.only { border-color: color-mix(in srgb, var(--added) 45%, transparent); }
 .ln > .rail.add.only.inner { border-color: color-mix(in srgb, var(--added) 25%, transparent); }
+/* Beside an interleaved line of the other side, the rail goes on dotted:
+   the block stays one piece without seeming to hold that line. */
+.ln > .rail.across { border-left-style: dotted; }
 
 /* Word changes in docs: inserted words underlined, removed ones struck out. */
 ins.wd { text-decoration: underline 2px var(--added); text-underline-offset: 3px; background: var(--added-bg); }
