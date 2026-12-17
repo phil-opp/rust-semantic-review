@@ -391,11 +391,21 @@ impl Checkout {
             let branch = format!("origin/{base_ref}");
             let prev = rev_parse(&git_dir, rev).ok()?;
             let old = git_output(&git_dir, &["merge-base", &branch, &prev]).ok()?;
+            if old == base_rev {
+                return None;
+            }
             let kept = git_output(&git_dir, &["merge-base", "--is-ancestor", &prev, &head_rev]);
-            (old != base_rev).then(|| BaseChange {
+            let commits = git_output(
+                &git_dir,
+                &["rev-list", "--count", &format!("{old}..{base_rev}")],
+            )
+            .ok()
+            .and_then(|n| n.parse().ok());
+            Some(BaseChange {
                 old,
                 new: base_rev.clone(),
                 rebased: kept.is_err(),
+                commits,
             })
         });
         let range_diff = since.and_then(|rev| {
@@ -489,6 +499,9 @@ pub struct BaseChange {
     /// Rebased: the earlier commit is no longer in the PR's history. Else
     /// the PR merged its base branch.
     pub rebased: bool,
+    /// How many commits `new` has that `old` doesn't: what the base branch
+    /// brought in.
+    pub commits: Option<usize>,
 }
 
 /// What changed in a pull request since an earlier commit of it, such as
