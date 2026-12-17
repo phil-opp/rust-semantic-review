@@ -185,10 +185,11 @@ pub enum Side {
 /// goes before its code. `rails` are the rails of the two sides, with each
 /// first and last line as an index into the lines shown, and their side.
 /// `only_on` says of a line shown that it holds only a removed line
-/// (`Some(true)`) or only an added one (`Some(false)`): a rail leaves out
-/// the lines of the other side, as the added lines shown between the
-/// removed lines they replaced (see `code::paired_rows`), so that a
-/// removed block's rail doesn't seem to hold added code.
+/// (`Some(true)`) or only an added one (`Some(false)`): beside the lines
+/// of the other side, as the added lines shown between the removed lines
+/// they replaced (see `code::paired_rows`), a rail is drawn dotted
+/// (`across`), so that the block stays one piece without seeming to hold
+/// the other side's code.
 pub fn rails_html(
     len: usize,
     rails: &[(Rail, Side)],
@@ -202,11 +203,9 @@ pub fn rails_html(
                 s == Side::AddedOnly && o != r && o.first <= r.first && r.last <= o.last
             });
         for (k, line) in out.iter_mut().enumerate().take(r.last + 1).skip(r.first) {
-            if only_on(k) == Some(!removed) {
-                continue;
-            }
+            let across = only_on(k) == Some(!removed);
             line.push_str(&format!(
-                r#"<span class="rail {}{}{}{}" style="--rail-at: {}ch"></span>"#,
+                r#"<span class="rail {}{}{}{}{}" style="--rail-at: {}ch"></span>"#,
                 match side {
                     Side::Removed => "del",
                     Side::Added => "add",
@@ -215,6 +214,7 @@ pub fn rails_html(
                 if inner { " inner" } else { "" },
                 if k == r.first { " first" } else { "" },
                 if k == r.last { " last" } else { "" },
+                if across { " across" } else { "" },
                 r.indent
             ));
         }
@@ -435,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn rails_leave_out_the_lines_of_the_other_side() {
+    fn rails_are_dotted_beside_the_lines_of_the_other_side() {
         let rail = |first, last| Rail {
             first,
             last,
@@ -453,8 +453,8 @@ mod tests {
         let del = |c: &str| format!(r#"<span class="rail del{c}" style="--rail-at: 0ch"></span>"#);
         let add = |c: &str| format!(r#"<span class="rail add{c}" style="--rail-at: 0ch"></span>"#);
         assert_eq!(html[0], del(" first"));
-        assert_eq!(html[1], add(" first"));
-        assert_eq!(html[2], del(""));
+        assert_eq!(html[1], del(" across") + &add(" first"));
+        assert_eq!(html[2], del("") + &add(" across"));
         assert_eq!(html[3], del(" last") + &add(""));
         assert_eq!(html[4], add(" last"));
     }
