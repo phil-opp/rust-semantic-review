@@ -2012,13 +2012,20 @@ impl Data {
             );
             if split {
                 (
-                    crate::code::brackets::rails_html(rows.len(), &o),
-                    crate::code::brackets::rails_html(rows.len(), &n),
+                    crate::code::brackets::rails_html(rows.len(), &o, |_| None),
+                    crate::code::brackets::rails_html(rows.len(), &n, |_| None),
                 )
             } else {
                 let both: Vec<_> = o.into_iter().chain(n).collect();
+                // Rows with a line of one side only; reformatted lines are
+                // shown on both.
+                let only_on = |k: usize| match rows[k] {
+                    (Some(_), None) => Some(true),
+                    (None, Some(_)) if !rf_row(&rows[k]) => Some(false),
+                    _ => None,
+                };
                 (
-                    crate::code::brackets::rails_html(rows.len(), &both),
+                    crate::code::brackets::rails_html(rows.len(), &both, only_on),
                     vec![String::new(); rows.len()],
                 )
             }

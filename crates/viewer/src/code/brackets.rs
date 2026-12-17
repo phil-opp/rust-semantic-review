@@ -184,14 +184,27 @@ pub enum Side {
 /// The rails of the lines of a diff as shown: for each line, the HTML that
 /// goes before its code. `rails` are the rails of the two sides, with each
 /// first and last line as an index into the lines shown, and their side.
-pub fn rails_html(len: usize, rails: &[(Rail, Side)]) -> Vec<String> {
+/// `only_on` says of a line shown that it holds only a removed line
+/// (`Some(true)`) or only an added one (`Some(false)`): a rail leaves out
+/// the lines of the other side, as the added lines shown between the
+/// removed lines they replaced (see `code::paired_rows`), so that a
+/// removed block's rail doesn't seem to hold added code.
+pub fn rails_html(
+    len: usize,
+    rails: &[(Rail, Side)],
+    only_on: impl Fn(usize) -> Option<bool>,
+) -> Vec<String> {
     let mut out = vec![String::new(); len];
     for &(r, side) in rails {
+        let removed = side == Side::Removed;
         let inner = side == Side::AddedOnly
             && rails.iter().any(|&(o, s)| {
                 s == Side::AddedOnly && o != r && o.first <= r.first && r.last <= o.last
             });
         for (k, line) in out.iter_mut().enumerate().take(r.last + 1).skip(r.first) {
+            if only_on(k) == Some(!removed) {
+                continue;
+            }
             line.push_str(&format!(
                 r#"<span class="rail {}{}{}{}" style="--rail-at: {}ch"></span>"#,
                 match side {
@@ -409,6 +422,7 @@ mod tests {
                 },
                 Side::Removed,
             )],
+            |_| None,
         );
         assert_eq!(
             html[0],
@@ -418,6 +432,31 @@ mod tests {
             html[2],
             r#"<span class="rail del last" style="--rail-at: 4ch"></span>"#
         );
+    }
+
+    #[test]
+    fn rails_leave_out_the_lines_of_the_other_side() {
+        let rail = |first, last| Rail {
+            first,
+            last,
+            indent: 0,
+        };
+        // A removed block from line 0 to 3 with an added line at 1, and
+        // an added block from 1 to 4 with a removed line at 2, where line 3
+        // is on both sides.
+        let only = [Some(true), Some(false), Some(true), None, Some(false)];
+        let html = rails_html(
+            5,
+            &[(rail(0, 3), Side::Removed), (rail(1, 4), Side::Added)],
+            |k| only[k],
+        );
+        let del = |c: &str| format!(r#"<span class="rail del{c}" style="--rail-at: 0ch"></span>"#);
+        let add = |c: &str| format!(r#"<span class="rail add{c}" style="--rail-at: 0ch"></span>"#);
+        assert_eq!(html[0], del(" first"));
+        assert_eq!(html[1], add(" first"));
+        assert_eq!(html[2], del(""));
+        assert_eq!(html[3], del(" last") + &add(""));
+        assert_eq!(html[4], add(" last"));
     }
 
     #[test]
@@ -434,6 +473,7 @@ mod tests {
                 (rail(1, 2), Side::AddedOnly),
                 (rail(1, 2), Side::Added),
             ],
+            |_| None,
         );
         assert_eq!(
             html[1],
