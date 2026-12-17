@@ -829,6 +829,31 @@ fn retargeted_private_field_is_not_breaking() {
     assert_eq!(api("pub y"), Some(model::ApiLevel::Breaking));
 }
 
+/// `use eyre::eyre;` imports the `eyre!` macro, not a module: `eyre::Result`
+/// still names the crate's `Result`. Dropping the import changes nothing a
+/// name in the signature refers to.
+#[test]
+fn a_same_named_import_does_not_hide_its_crate() {
+    let lib = |import: &str| {
+        format!(
+            "use eyre::{{Result, {import}}};\n\npub fn f() -> Result<(), eyre::Report> {{\n    Ok(())\n}}\n"
+        )
+    };
+    let manifest = "[package]\nname = \"t\"\nversion = \"0.1.0\"\n\n[dependencies]\neyre = \"1\"\n";
+    let base = write_crate(&[
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", &lib("WrapErr, eyre")),
+    ]);
+    let head = write_crate(&[("Cargo.toml", manifest), ("src/lib.rs", &lib("WrapErr"))]);
+    let out = analyze_dirs(base.path(), head.path());
+    let f = &out.items["t::f"];
+    let paths: Vec<&str> = f.info.sig_refs.values().map(|r| r.path.as_str()).collect();
+    assert!(paths.contains(&"eyre::Result"), "{paths:?}");
+    assert!(paths.contains(&"eyre::Report"), "{paths:?}");
+    assert!(f.retargeted.is_empty(), "{:?}", f.retargeted);
+    assert_eq!(f.api, None);
+}
+
 /// A test whose text is unchanged but whose call now resolves to a new
 /// helper of the same name (shadowing the glob-imported function) shows
 /// that line as changed, with what the name referred to before and now.

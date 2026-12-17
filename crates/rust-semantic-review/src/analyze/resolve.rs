@@ -405,7 +405,16 @@ impl Analyzer {
                     return None;
                 }
                 if let Some(r) = self.resolve_depth(module, &u.path, None, ns, depth + 1) {
-                    return Some(r);
+                    // `use eyre::eyre;` names something in the crate `eyre`
+                    // by the crate's own name: the `eyre!` macro, not a
+                    // module, or `eyre::Result` written in this module
+                    // would be ambiguous. Outside the analyzed crates its
+                    // kind is unknown, so for a path's first segment (a
+                    // type name space lookup) the crate is meant.
+                    let self_named = u.path.len() > 1 && u.path[0] == name;
+                    if !(self_named && r.id.is_none() && ns == Some(Ns::Type)) {
+                        return Some(r);
+                    }
                 }
             }
         }
