@@ -1007,6 +1007,11 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
    muted text color. */
 .ln .wc.tq { background: none; color: var(--muted); text-decoration: underline 1px dotted var(--muted); text-underline-offset: 3px; cursor: help; }
 .ln .wc.tq.td { text-decoration: line-through 1px var(--muted); }
+/* A removed punctuation character on its own, as a lone `=`, `:` or `;`,
+   is not struck out: the strike hides it (`-`, `_`, `.`) or turns it into
+   another sign (`=` looks like `≡`, `:` like `÷`), and its removed
+   background already marks it (see `lone_punct`). */
+.ln .wc.pt, .sig-diff del.sd.pt, del.wd.pt { text-decoration: none; }
 
 /* A bracket whose partner is on a changed line, and while the mouse is over
    it, the two of them (see `code::brackets`). */

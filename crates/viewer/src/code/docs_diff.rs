@@ -357,7 +357,12 @@ pub(super) fn word_diff_html(old: &str, new: &str) -> Option<String> {
                 .collect();
             // Spaces before it stay outside the mark, as for insertions.
             out.push_str(&text[..text.len() - text.trim_start().len()]);
-            out.push_str(&format!(r#"<del class="wd">{}</del>"#, text.trim()));
+            let class = if super::lone_punct_html(&text) {
+                "wd pt"
+            } else {
+                "wd"
+            };
+            out.push_str(&format!(r#"<del class="{class}">{}</del>"#, text.trim()));
         }
         // The new tokens in order, their text marked: as a whole if its
         // tags are inline ones, else between the tags.
@@ -655,7 +660,7 @@ fn unmark_gone_lines(toks: &[Vec<&str>], t: &Text, changed: &mut [Vec<bool>]) {
 /// Whether a line's HTML from [`mark_changed_lines`] has changed text
 /// marked, so that some of it lives on in the other side.
 pub fn has_marks(html: &str) -> bool {
-    html.contains(r#"<span class="wc">"#)
+    html.contains(r#"<span class="wc"#)
 }
 
 /// Takes the mark off a comma that ends a line after an unchanged token,
@@ -998,30 +1003,42 @@ fn comment_marker(text: &[&str]) -> usize {
 /// Tokens of a line with the changed ones marked as runs; whitespace
 /// between two changed tokens of a run belongs to it.
 fn render_marked(toks: &[&str], changed: &[bool]) -> String {
+    const OPEN: &str = r#"<span class="wc">"#;
+    // Ends the run that starts at `from`; a lone punctuation character
+    // gets no strike through (see `lone_punct`).
+    let close = |out: &mut String, from: usize| {
+        if super::lone_punct_html(&out[from + OPEN.len()..]) {
+            out.replace_range(from..from + OPEN.len(), r#"<span class="wc pt">"#);
+        }
+        out.push_str("</span>");
+    };
     let mut out = String::new();
-    let mut open = false;
+    // Where the open run starts in `out`, if one is open.
+    let mut open: Option<usize> = None;
     for (k, t) in toks.iter().enumerate() {
         let inner_ws = !is_tag(t)
             && !is_text(t)
-            && open
+            && open.is_some()
             && toks[k + 1..]
                 .iter()
                 .zip(&changed[k + 1..])
                 .find(|(t, _)| is_tag(t) || is_text(t))
                 .is_some_and(|(t, &c)| !is_tag(t) && c);
         let mark = changed[k] || inner_ws;
-        if open && !mark {
-            out.push_str("</span>");
-            open = false;
+        if let Some(from) = open
+            && !mark
+        {
+            close(&mut out, from);
+            open = None;
         }
-        if mark && !open {
-            out.push_str(r#"<span class="wc">"#);
-            open = true;
+        if mark && open.is_none() {
+            open = Some(out.len());
+            out.push_str(OPEN);
         }
         out.push_str(t);
     }
-    if open {
-        out.push_str("</span>");
+    if let Some(from) = open {
+        close(&mut out, from);
     }
     out
 }
@@ -1077,6 +1094,19 @@ const REMOVED: &str = r#"class="wc td""#;
 const REQUALIFIED: &str = r#"class="wc tq" title="The path names the same item as before""#;
 const RETARGETED: &str = r#"class="wc rtn" title="Refers to another item than before""#;
 const UNQUALIFIED: &str = r#"class="wc tq td" title="The path names the same item as before""#;
+/// [`REMOVED`] for a lone punctuation character, which is not struck out
+/// (see `lone_punct`).
+const REMOVED_LONE: &str = r#"class="wc td pt""#;
+
+/// The attributes of a mark, with those of a removed lone punctuation
+/// character where `alone`.
+fn lone(attrs: &str, alone: bool) -> &str {
+    if alone && attrs == REMOVED {
+        REMOVED_LONE
+    } else {
+        attrs
+    }
+}
 
 fn with_class<'a>(
     spans: &'a [(usize, usize)],
@@ -1093,12 +1123,7 @@ fn mark_columns(
     spans: &[(usize, usize, &str)],
     mut inserts: Vec<(usize, &str, &str)>,
 ) -> String {
-    let marked = |col: usize| {
-        spans
-            .iter()
-            .find(|&&(s, e, _)| s <= col && col < e)
-            .map(|&(.., attrs)| attrs)
-    };
+    let marked = |col: usize| spans.iter().find(|&&(s, e, _)| s <= col && col < e);
     inserts.sort_by_key(|&(at, ..)| at);
     let mut inserts = inserts.into_iter().peekable();
     let mut out = String::new();
@@ -1113,7 +1138,7 @@ fn mark_columns(
             }
             let body = text.trim_start();
             out.push_str(&super::esc(&text[..text.len() - body.len()]));
-            out.push_str(&format!("<span {attrs}>"));
+            out.push_str(&format!("<span {}>", lone(attrs, super::lone_punct(body))));
             out.push_str(&super::esc(body));
             out.push_str("</span>");
         }
@@ -1138,14 +1163,15 @@ fn mark_columns(
         for p in pieces {
             insert(&mut out, &mut open, col);
             let m = marked(col);
-            if open.is_some() && open != m {
+            if open.is_some() && open != m.map(|&(.., attrs)| attrs) {
                 out.push_str("</span>");
                 open = None;
             }
-            if let Some(attrs) = m
+            if let Some(&(s, e, attrs)) = m
                 && open.is_none()
             {
-                out.push_str(&format!("<span {attrs}>"));
+                let alone = e - s == 1 && super::lone_punct_html(p);
+                out.push_str(&format!("<span {}>", lone(attrs, alone)));
                 open = Some(attrs);
             }
             out.push_str(p);

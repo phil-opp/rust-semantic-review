@@ -63,6 +63,45 @@ pub fn esc(s: &str) -> String {
     out
 }
 
+/// Whether removed text is one punctuation character alone, as a removed
+/// `=`, `:` or `;`. A strike through such a character hides it or turns it
+/// into another sign (`=` struck out looks like `≡`, `-` vanishes), so its
+/// removed background alone marks it.
+pub fn lone_punct(text: &str) -> bool {
+    let mut chars = text.trim().chars();
+    chars.next().is_some_and(|c| c.is_ascii_punctuation()) && chars.next().is_none()
+}
+
+/// [`lone_punct`] for HTML: tags are left out and an entity is one
+/// character.
+pub fn lone_punct_html(html: &str) -> bool {
+    let mut text = String::new();
+    let mut rest = html;
+    while let Some(c) = rest.chars().next() {
+        let skip = match c {
+            '<' => rest.find('>').map_or(rest.len(), |e| e + 1),
+            '&' => {
+                let e = rest.find(';').map_or(rest.len(), |e| e + 1);
+                text.push(match &rest[..e] {
+                    "&amp;" => '&',
+                    "&lt;" => '<',
+                    "&gt;" => '>',
+                    "&quot;" => '"',
+                    "&#39;" => '\'',
+                    _ => return false,
+                });
+                e
+            }
+            _ => {
+                text.push(c);
+                c.len_utf8()
+            }
+        };
+        rest = &rest[skip..];
+    }
+    lone_punct(&text)
+}
+
 /// Escapes an item name or path, with line break opportunities (`<wbr>`)
 /// where a long name reads best when it wraps on a narrow screen: after
 /// `::`, after an `_` between words, and between the words of a CamelCase
