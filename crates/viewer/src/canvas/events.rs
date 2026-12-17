@@ -963,16 +963,18 @@ pub fn on_dblclick(app: &mut App, el: &Element) -> bool {
     true
 }
 
-/// Remembers which source views are expanded across re-renders.
+/// Remembers which source views and long docs are expanded across
+/// re-renders.
 pub fn on_details_toggle(app: &mut App, el: &Element) {
-    let Some(details) = dom::closest(el, "details.src") else {
+    let Some(details) = dom::closest(el, "details.src, details.dunfold") else {
         return;
     };
-    let Some(id) = dom::data(&details, "src") else {
+    let src = dom::data(&details, "src");
+    let Some(id) = src.clone().or_else(|| dom::data(&details, "docs")) else {
         return;
     };
     let open = details.has_attribute("open");
-    // A source view rendered open fires `toggle` too, once it is in the
+    // A section rendered open fires `toggle` too, once it is in the
     // page. The render already fit the card and draws the connectors, and
     // doing that for each of a few hundred cards took minutes.
     if details.has_attribute("data-rendered-open") {
@@ -981,13 +983,27 @@ pub fn on_details_toggle(app: &mut App, el: &Element) {
             return;
         }
     }
-    let gid = dom::closest(&details, ".card")
-        .and_then(|c| dom::data(&c, "gid"))
+    let card = dom::closest(&details, "#cards .card");
+    let gid = card
+        .as_ref()
+        .and_then(|c| dom::data(c, "gid"))
         .and_then(|g| g.parse::<u32>().ok());
     if let Some(gi) = gid.and_then(|g| app.s.canvas.by_gid(g)) {
-        app.s.canvas.groups[gi].open_src.insert(id, open);
+        let g = &mut app.s.canvas.groups[gi];
+        if src.is_some() {
+            g.open_src.insert(id, open);
+        } else if open {
+            g.open_docs.insert(id);
+        } else if card
+            .as_ref()
+            .is_none_or(|c| dom::query_all_in(c, "details.dunfold[open]").is_empty())
+        {
+            // Docs with a `# Safety` section can fold in two places;
+            // they stay open while either is.
+            g.open_docs.remove(&id);
+        }
     }
-    if let Some(card) = dom::closest(&details, "#cards .card") {
+    if let Some(card) = card {
         super::fit_width(&app.s.canvas, &card);
     }
     draw_edges(app);

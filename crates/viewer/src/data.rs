@@ -9,6 +9,18 @@ use std::ops::Range;
 /// Their definition is already shown above the source.
 pub const SMALL_BODY: usize = 20;
 
+/// How much of an item's long unchanged docs to show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DocsFold {
+    /// All of them, where the docs have room.
+    Full,
+    /// Their start, fading out, with a toggle to show the rest.
+    Folded,
+    /// Folded in a canvas card, which remembers whether the reader
+    /// showed the rest (`true`).
+    Card(bool),
+}
+
 pub struct Data {
     pub out: Output,
     /// Callers of each item: (caller id, guessed?).
@@ -388,7 +400,7 @@ impl Data {
         &self,
         it: &Item,
         scope: &str,
-        full_docs: bool,
+        docs: DocsFold,
         tail: impl IntoIterator<Item = Seg>,
     ) -> String {
         let mut segs = Vec::new();
@@ -396,7 +408,7 @@ impl Data {
             segs.extend(self.sig_segs(it, scope));
         }
         segs.extend(self.exports_segs(it));
-        segs.extend(self.docs_segs(it, full_docs));
+        segs.extend(self.docs_segs(it, docs));
         segs.extend(tail);
         marked_html(segs)
     }
@@ -1208,9 +1220,9 @@ impl Data {
         )
     }
 
-    /// The item's docs, with changes marked. Listings (`full: false`) fold
-    /// long unchanged docs, except for their `# Safety` sections.
-    pub fn docs_segs(&self, it: &Item, full: bool) -> Vec<Seg> {
+    /// The item's docs, with changes marked. Long unchanged docs can be
+    /// folded (see [`DocsFold`]), except for their `# Safety` sections.
+    pub fn docs_segs(&self, it: &Item, fold: DocsFold) -> Vec<Seg> {
         use crate::code::{doc_sections, docs_diff_segs, is_long_docs};
         let docs = &it.info.docs;
         if it.status == Status::Changed && it.changes.docs {
@@ -1251,9 +1263,18 @@ impl Data {
                     );
                     if safety {
                         format!(r#"<div class="dblk safety">{html}</div>"#)
-                    } else if !full && is_long_docs(&md) {
+                    } else if fold != DocsFold::Full && is_long_docs(&md) {
+                        let attrs = match fold {
+                            // See `canvas::on_details_toggle`.
+                            DocsFold::Card(open) => format!(
+                                r#" data-docs="{}"{}"#,
+                                esc(&it.info.id),
+                                if open { " open data-rendered-open" } else { "" }
+                            ),
+                            _ => String::new(),
+                        };
                         format!(
-                            r#"<div class="dblk folded">{html}</div><details class="dunfold"><summary></summary></details>"#
+                            r#"<div class="dblk folded">{html}</div><details class="dunfold"{attrs}><summary></summary></details>"#
                         )
                     } else {
                         format!(r#"<div class="dblk">{html}</div>"#)
@@ -1261,7 +1282,7 @@ impl Data {
                 })
                 .collect();
             format!(r#"<div class="docs{faded}">{blocks}</div>"#)
-        } else if full {
+        } else if fold != DocsFold::Folded {
             format!(r#"<div class="docs empty{faded}">No documentation.</div>"#)
         } else {
             String::new()
@@ -1313,8 +1334,8 @@ impl Data {
         (!hidden_change).then_some((oh, nh))
     }
 
-    pub fn docs_block_html(&self, it: &Item, full: bool) -> String {
-        marked_html(self.docs_segs(it, full))
+    pub fn docs_block_html(&self, it: &Item, fold: DocsFold) -> String {
+        marked_html(self.docs_segs(it, fold))
     }
 
     /// The item's source as an expandable section, summarized by what
