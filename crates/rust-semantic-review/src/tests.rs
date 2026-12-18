@@ -916,6 +916,26 @@ fn a_name_resolved_on_one_side_only_is_not_retargeted() {
     assert_eq!(tags, " ----  ");
 }
 
+/// An item whose text is the same in both versions, where a name resolves
+/// in only one of them (here the base lacks the import, as in a base tree
+/// rebuilt from a conflicting rebase), has nothing to show: it is
+/// unchanged, not changed with an empty diff.
+#[test]
+fn same_text_with_a_one_sided_resolution_is_unchanged() {
+    let lib = |import: &str| {
+        format!(
+            "mod health {{\n    pub struct Health;\n}}\n{import}\npub fn report() -> usize {{\n    std::mem::size_of::<Health>()\n}}\n"
+        )
+    };
+    let base = write_crate(&[("src/lib.rs", &lib(""))]);
+    let head = write_crate(&[("src/lib.rs", &lib("use health::Health;\n"))]);
+    let out = analyze_dirs(base.path(), head.path());
+    let f = &out.items["t::report"];
+    assert!(f.retargeted.is_empty(), "{:?}", f.retargeted);
+    assert!(f.source.iter().all(|l| l.0 == ' '), "{:?}", f.source);
+    assert_eq!(f.status, Status::Unchanged, "{:?}", f.changes);
+}
+
 #[test]
 fn glob_imports_super_and_nested_files() {
     let dir = write_crate(&[

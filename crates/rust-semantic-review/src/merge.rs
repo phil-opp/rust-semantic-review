@@ -96,8 +96,8 @@ fn compare(ctx: &semver::Context, b: ItemData, h: ItemData, moved_from: Option<S
     let same = |old: &str, new: &str| {
         old == new || (moved_from.is_some() && rewrite_module(old, om, nm) == new)
     };
-    let signature = !same(&b.sig_norm, &h.sig_norm);
-    let body = !same(&b.body_norm, &h.body_norm);
+    let mut signature = !same(&b.sig_norm, &h.sig_norm);
+    let mut body = !same(&b.body_norm, &h.body_norm);
     let docs = b.info.docs != h.info.docs;
     // Public paths gained or lost, e.g. by adding or removing a `pub use`.
     let exports_added: Vec<String> = h
@@ -115,26 +115,33 @@ fn compare(ctx: &semver::Context, b: ItemData, h: ItemData, moved_from: Option<S
         .cloned()
         .collect();
     let exports = !exports_added.is_empty() || !exports_removed.is_empty();
-    let structural = signature || body || docs || exports;
-    let cosmetic = !structural && b.source != h.source && h.info.kind != Kind::Mod;
-    let status = if structural || moved_from.is_some() {
-        Status::Changed
-    } else {
-        Status::Unchanged
-    };
     // Lines with the same text can still differ in what their names refer
-    // to (which counts as a change above): those are shown as removed and
-    // added, with what changed in `retargeted`.
+    // to (which counts as a change): those are shown as removed and added,
+    // with what changed in `retargeted`.
     let diff = TextDiff::from_lines(&b.source, &h.source);
     let equal: Vec<(usize, usize)> = diff
         .iter_all_changes()
         .filter(|c| c.tag() == ChangeTag::Equal)
         .filter_map(|c| Some((c.old_index()?, c.new_index()?)))
         .collect();
-    let retargeted = if status == Status::Changed {
+    let retargeted = if signature || body || docs || exports || moved_from.is_some() {
         retargets(&b, &h, &equal, same)
     } else {
         Vec::new()
+    };
+    // The same text with no name that resolves elsewhere: the normalized
+    // code differs only in names resolved in one version, which may well
+    // refer to the same item in both (see `retargets`). E.g. a base tree
+    // rebuilt from a conflicting rebase can lack an import the code needs.
+    if b.source == h.source && retargeted.is_empty() {
+        (signature, body) = (false, false);
+    }
+    let structural = signature || body || docs || exports;
+    let cosmetic = !structural && b.source != h.source && h.info.kind != Kind::Mod;
+    let status = if structural || moved_from.is_some() {
+        Status::Changed
+    } else {
+        Status::Unchanged
     };
     let source = if b.source == h.source && retargeted.is_empty() {
         lines(&h.source, ' ')
