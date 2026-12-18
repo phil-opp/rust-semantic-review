@@ -210,7 +210,6 @@ pub fn on_pointer_down(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
     let (x, y) = (ev.client_x() as f64, ev.client_y() as f64);
     let far = zoom::far(app.s.canvas.pan.k);
     zoom::on_press(zoom_target(el, ev, x, y, far), ev);
-    TEXT_PRESS.set(None);
     let d = app.d.clone();
     let c = &mut app.s.canvas;
     if ev.pointer_type() != "touch" || c.touches.is_empty() {
@@ -286,11 +285,7 @@ pub fn on_pointer_down(app: &mut App, el: &Element, ev: &PointerEvent) -> bool {
             _ if ev.pointer_type() == "touch" => None,
             _ => match spot_at(el, x, y, far) {
                 Some(Spot::Pan) => None,
-                Some(Spot::Text) => {
-                    arm_text_press(ev, x, y);
-                    return false;
-                }
-                None => return false,
+                Some(Spot::Text) | None => return false,
             },
         }
     } else {
@@ -394,75 +389,6 @@ fn zoom_target(el: &Element, ev: &PointerEvent, x: f64, y: f64, far: bool) -> Op
         return None;
     }
     dom::data(&card, "gid").and_then(|g| g.parse().ok())
-}
-
-/// How long the mouse has to rest on text before a drag selects the text
-/// rather than moving the view, in milliseconds.
-const SELECT_MS: f64 = 300.0;
-
-/// A mouse press on a card's text: pointer id, position and time.
-#[derive(Clone, Copy)]
-struct TextPress {
-    pointer: i32,
-    x: f64,
-    y: f64,
-    t: f64,
-}
-
-thread_local! {
-    /// The press on text that a quick drag turns into moving the view.
-    static TEXT_PRESS: std::cell::Cell<Option<TextPress>> = const { std::cell::Cell::new(None) };
-    /// The last press on text, to tell the second press of a double click.
-    static LAST_TEXT_PRESS: std::cell::Cell<Option<TextPress>> = const { std::cell::Cell::new(None) };
-    static HINTED_SELECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// A mouse press on text starts selecting it, as usual. But a drag that
-/// starts right away moves the view instead (see [`text_drag_pans`]), so
-/// that the view can be moved from anywhere without selecting text by
-/// accident. Not with Shift, which extends a selection, nor on the second
-/// press of a double click, whose drag selects word by word.
-fn arm_text_press(ev: &PointerEvent, x: f64, y: f64) {
-    let press = TextPress {
-        pointer: ev.pointer_id(),
-        x,
-        y,
-        t: js_sys::Date::now(),
-    };
-    let second = LAST_TEXT_PRESS.replace(Some(press)).is_some_and(|p| {
-        press.t - p.t < 500.0 && (press.x - p.x).hypot(press.y - p.y) < 2.0 * SLOP
-    });
-    if ev.button() == 0 && !ev.shift_key() && !second {
-        TEXT_PRESS.set(Some(press));
-    }
-}
-
-/// When the mouse moves with a press on text: whether it moved away within
-/// [`SELECT_MS`], which turns the press into moving the view. The text
-/// the press started to select is unselected again.
-fn text_drag_pans(c: &mut Canvas, ev: &PointerEvent, x: f64, y: f64) -> bool {
-    let Some(press) = TEXT_PRESS.get() else {
-        return false;
-    };
-    if press.pointer != ev.pointer_id() || ev.buttons() & 1 == 0 {
-        TEXT_PRESS.set(None);
-        return false;
-    }
-    if (x - press.x).hypot(y - press.y) <= SLOP {
-        return false;
-    }
-    TEXT_PRESS.set(None);
-    if js_sys::Date::now() - press.t >= SELECT_MS {
-        return false;
-    }
-    if let Ok(Some(sel)) = dom::window().get_selection() {
-        let _ = sel.remove_all_ranges();
-    }
-    start_pan(c, press.x, press.y);
-    if !HINTED_SELECT.with(|h| h.replace(true)) {
-        toast("Dragging moves the view. To select text, rest the mouse on it for a moment first");
-    }
-    true
 }
 
 /// The code block (signature, source, side-by-side diff) around `el` in a
@@ -797,10 +723,6 @@ pub fn on_pointer_move(app: &mut App, ev: &PointerEvent) {
             apply_pan(c);
         }
         None => {
-            if text_drag_pans(c, ev, x, y) {
-                on_pointer_move(app, ev);
-                return;
-            }
             if ev.pointer_type() == "mouse"
                 && ev.buttons() == 0
                 && let Some(el) = dom::target_element(ev)
@@ -840,7 +762,6 @@ pub fn on_pointer_up(app: &mut App, ev: &PointerEvent) {
     let (x, y) = (ev.client_x() as f64, ev.client_y() as f64);
     app.s.canvas.touches.retain(|t| t.0 != ev.pointer_id());
     app.s.canvas.hold = None;
-    TEXT_PRESS.set(None);
     let double_click = zoom::on_release(ev);
     let Some(drag) = app.s.canvas.drag.take() else {
         return;
