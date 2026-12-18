@@ -820,6 +820,31 @@ mod tests {
     }
 
     #[test]
+    fn entry_points_at_the_card_from_each_side() {
+        let (w, h) = (800.0, 600.0);
+        // Running left into a card's right edge at x = 40: the card lies
+        // to the left.
+        assert_eq!(
+            entry((300.0, 250.0), (40.0, 250.0), w, h),
+            Some((Side::Left, 250.0, 40.0))
+        );
+        assert_eq!(
+            entry((300.0, 250.0), (700.0, 250.0), w, h),
+            Some((Side::Right, 250.0, 100.0))
+        );
+        assert_eq!(
+            entry((300.0, 250.0), (300.0, 30.0), w, h),
+            Some((Side::Top, 300.0, 30.0))
+        );
+        assert_eq!(
+            entry((300.0, 250.0), (300.0, 500.0), w, h),
+            Some((Side::Bottom, 300.0, 100.0))
+        );
+        // A card that leaves no room beside its edge: none.
+        assert_eq!(entry((790.0, 250.0), (785.0, 250.0), w, h), None);
+    }
+
+    #[test]
     fn layout_puts_inset_tags_beside_the_card() {
         let mut t = tag(Side::Left, 250.0, 2, 0.0);
         t.inset = 40.0;
