@@ -65,6 +65,10 @@ struct Tag {
     side: Side,
     /// Where it leaves the view, along the side (from the top or left).
     at: f64,
+    /// How far from the side the tag sits: 0 at the border, or, where the
+    /// connector ends in view at a card whose head is out of view, where it
+    /// meets the card's edge, so the tag sits just outside the card.
+    inset: f64,
     /// The card it goes to, and the connector's end there.
     gid: u32,
     end: (f64, f64),
@@ -172,7 +176,9 @@ fn minimap_box(vp: &web_sys::Element) -> Option<(f64, f64, f64, f64)> {
 /// tag where it last leaves the view towards that end, naming the card
 /// there. A connector that only passes through the view gets a tag at
 /// each side. None for a card whose head is in view, whose name can be
-/// read there.
+/// read there; but one for a card partly in view without its head, just
+/// outside the card where the connector meets it, since its name can't be
+/// read.
 fn tags(lines: &[Line], pan: Pan, w: f64, h: f64) -> Vec<Tag> {
     let screen = |(x, y): (f64, f64)| (x * pan.k + pan.x, y * pan.k + pan.y);
     let inside = |(x, y): (f64, f64)| x >= 0.0 && x <= w && y >= 0.0 && y <= h;
@@ -209,30 +215,24 @@ fn tags(lines: &[Line], pan: Pan, w: f64, h: f64) -> Vec<Tag> {
                 pts.reverse();
             }
             let end = pts[pts.len() - 1];
-            if inside(end) || head_in_view(&l.rects[far]) {
+            if head_in_view(&l.rects[far]) {
                 continue;
             }
-            // The last stretch in view on the way to the end.
-            let Some((side, at)) = pts
-                .windows(2)
-                .filter_map(|s| {
-                    let (t0, t1) = clip(s[0], s[1], w, h)?;
-                    let t = (t0 + t1) / 2.0;
-                    let mid = (
-                        s[0].0 + t * (s[1].0 - s[0].0),
-                        s[0].1 + t * (s[1].1 - s[0].1),
-                    );
-                    Some((mid, s[1]))
-                })
-                .next_back()
-                .and_then(|(p, q)| exit(p, q, w, h))
-            else {
+            let place = if inside(end) {
+                pts.len()
+                    .checked_sub(2)
+                    .and_then(|i| entry(pts[i], end, w, h))
+            } else {
+                last_exit(&pts, w, h).map(|(side, at)| (side, at, 0.0))
+            };
+            let Some((side, at, inset)) = place else {
                 continue;
             };
             let (ex, ey) = end;
             out.push(Tag {
                 side,
                 at,
+                inset,
                 gid: l.gids[far],
                 end: l.points[if far == 0 { 0 } else { l.points.len() - 1 }],
                 name: l.names[far].clone(),
@@ -244,6 +244,44 @@ fn tags(lines: &[Line], pan: Pan, w: f64, h: f64) -> Vec<Tag> {
         }
     }
     out
+}
+
+/// Where the connector `pts` (in screen coordinates), whose end is out of
+/// a view `w` by `h`, last leaves the view on its way there: the side, and
+/// the place along it.
+fn last_exit(pts: &[(f64, f64)], w: f64, h: f64) -> Option<(Side, f64)> {
+    pts.windows(2)
+        .filter_map(|s| {
+            let (t0, t1) = clip(s[0], s[1], w, h)?;
+            let t = (t0 + t1) / 2.0;
+            let mid = (
+                s[0].0 + t * (s[1].0 - s[0].0),
+                s[0].1 + t * (s[1].1 - s[0].1),
+            );
+            Some((mid, s[1]))
+        })
+        .next_back()
+        .and_then(|(p, q)| exit(p, q, w, h))
+}
+
+/// Where a tag goes for a connector whose last stretch, from `p` to `end`,
+/// ends in a view `w` by `h` at the edge of a card: on the side the card
+/// lies on, as seen from the connector, inset to the card's edge. None
+/// where the card's edge leaves no room beside it.
+fn entry(p: (f64, f64), end: (f64, f64), w: f64, h: f64) -> Option<(Side, f64, f64)> {
+    let (dx, dy) = (end.0 - p.0, end.1 - p.1);
+    let (side, at, inset, room) = if dx.abs() >= dy.abs() {
+        if dx < 0.0 {
+            (Side::Left, end.1, end.0, w - end.0)
+        } else {
+            (Side::Right, end.1, w - end.0, end.0)
+        }
+    } else if dy < 0.0 {
+        (Side::Top, end.0, end.1, h - end.1)
+    } else {
+        (Side::Bottom, end.0, h - end.1, end.1)
+    };
+    (room >= COMPACT + 2.0 * GAP && (dx, dy) != (0.0, 0.0)).then_some((side, at, inset))
 }
 
 /// The part of the segment from `p` to `q` that is in a view `w` by `h`,
@@ -330,10 +368,17 @@ fn layout(
 ) -> String {
     // Touch screens' larger tags have a larger font (see the style sheet).
     let ch = if th > 20.0 { CHAR * 12.0 / 11.0 } else { CHAR };
-    let width = |name: &str| (name.chars().count() as f64 * ch + PAD).min(max_w);
     let mut out = String::new();
-    for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+    // Each side, and each place inside the view where tags sit beside a
+    // card (see `Tag::inset`), in turn.
+    let mut lanes: Vec<(Side, f64)> = tags.iter().map(|t| (t.side, t.inset)).collect();
+    lanes.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    lanes.dedup_by(|a, b| a.0 == b.0 && (a.1 - b.1).abs() < 0.5);
+    for (side, inset) in lanes {
         let vertical = matches!(side, Side::Left | Side::Right);
+        // How wide a tag may get, in the room left beside a card.
+        let max_w = max_w.min(if vertical { w } else { h } - inset - 2.0 * GAP);
+        let width = |name: &str| (name.chars().count() as f64 * ch + PAD).min(max_w);
         // The stretch of the side the tags may use.
         let (mut lo, mut hi) = if vertical {
             (CORNER, h - CORNER)
@@ -342,10 +387,12 @@ fn layout(
         };
         if let Some((x0, y0, x1, y1)) = avoid {
             match side {
-                Side::Right if x1 >= w - max_w => hi = hi.min(y0 - GAP),
-                Side::Left if x0 <= max_w => lo = lo.max(y1 + GAP),
-                Side::Bottom if y1 >= h - th - GAP => hi = hi.min(x0 - GAP),
-                Side::Top if y0 <= th + GAP => lo = lo.max(x1 + GAP),
+                Side::Right if x1 >= w - inset - max_w && x0 <= w - inset => hi = hi.min(y0 - GAP),
+                Side::Left if x0 <= inset + max_w && x1 >= inset => lo = lo.max(y1 + GAP),
+                Side::Bottom if y1 >= h - inset - th - GAP && y0 <= h - inset => {
+                    hi = hi.min(x0 - GAP)
+                }
+                Side::Top if y0 <= inset + th + GAP && y1 >= inset => lo = lo.max(x1 + GAP),
                 _ => {}
             }
         }
@@ -353,7 +400,10 @@ fn layout(
             continue;
         }
         let mut all: Vec<Placed> = Vec::new();
-        let mut on_side: Vec<&Tag> = tags.iter().filter(|t| t.side == side).collect();
+        let mut on_side: Vec<&Tag> = tags
+            .iter()
+            .filter(|t| t.side == side && (t.inset - inset).abs() < 0.5)
+            .collect();
         on_side.sort_by(|a, b| a.at.total_cmp(&b.at));
         for t in on_side {
             // Close by: one tag for both, where the first one leaves.
@@ -412,7 +462,7 @@ fn layout(
                 .iter()
                 .zip(&starts)
                 .filter(|(g, start)| {
-                    let b = tag_box(side, **start, g.size, g.across, w, h);
+                    let b = tag_box(side, inset, **start, g.size, g.across, w, h);
                     !g.compact && cards.iter().any(|c| overlap(b, *c))
                 })
                 .map(|(g, _)| g.at)
@@ -428,7 +478,7 @@ fn layout(
         let mut shown: Vec<&Placed> = all[..all.len() - rest].iter().collect();
         shown.sort_by(|a, b| a.at.total_cmp(&b.at));
         for (g, &start) in shown.iter().zip(&starts) {
-            out.push_str(&tag_html(side, start, g, th, max_w));
+            out.push_str(&tag_html(side, inset, start, g, th, max_w));
         }
         if rest > 0 {
             let names: Vec<&str> = all[all.len() - rest..]
@@ -437,6 +487,7 @@ fn layout(
                 .collect();
             out.push_str(&more_html(
                 side,
+                inset,
                 starts[starts.len() - 1],
                 more_size,
                 &names,
@@ -447,14 +498,24 @@ fn layout(
     out
 }
 
-/// The box of a tag on `side` of a view `w` by `h`, starting at `start`
-/// along the side, `size` long and `across` wide: left, top, right, bottom.
-fn tag_box(side: Side, start: f64, size: f64, across: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+/// The box of a tag on `side` of a view `w` by `h`, `inset` from it,
+/// starting at `start` along the side, `size` long and `across` wide: left,
+/// top, right, bottom.
+fn tag_box(
+    side: Side,
+    inset: f64,
+    start: f64,
+    size: f64,
+    across: f64,
+    w: f64,
+    h: f64,
+) -> (f64, f64, f64, f64) {
+    let d = inset + GAP;
     match side {
-        Side::Left => (GAP, start, GAP + across, start + size),
-        Side::Right => (w - GAP - across, start, w - GAP, start + size),
-        Side::Top => (start, GAP, start + size, GAP + across),
-        Side::Bottom => (start, h - GAP - across, start + size, h - GAP),
+        Side::Left => (d, start, d + across, start + size),
+        Side::Right => (w - d - across, start, w - d, start + size),
+        Side::Top => (start, d, start + size, d + across),
+        Side::Bottom => (start, h - d - across, start + size, h - d),
     }
 }
 
@@ -493,13 +554,15 @@ fn arrow(side: Side) -> &'static str {
     }
 }
 
-/// Where a tag goes, as CSS: from the border it sits at, and along it.
-fn position(side: Side, start: f64) -> String {
+/// Where a tag goes, as CSS: from the border it sits at (`inset` from
+/// it), and along it.
+fn position(side: Side, inset: f64, start: f64) -> String {
+    let d = inset + GAP;
     match side {
-        Side::Top => format!("top:{GAP}px;left:{start:.0}px"),
-        Side::Bottom => format!("bottom:{GAP}px;left:{start:.0}px"),
-        Side::Left => format!("left:{GAP}px;top:{start:.0}px"),
-        Side::Right => format!("right:{GAP}px;top:{start:.0}px"),
+        Side::Top => format!("top:{d:.0}px;left:{start:.0}px"),
+        Side::Bottom => format!("bottom:{d:.0}px;left:{start:.0}px"),
+        Side::Left => format!("left:{d:.0}px;top:{start:.0}px"),
+        Side::Right => format!("right:{d:.0}px;top:{start:.0}px"),
     }
 }
 
@@ -512,7 +575,7 @@ fn side_class(side: Side) -> &'static str {
     }
 }
 
-fn tag_html(side: Side, start: f64, g: &Placed, th: f64, max_w: f64) -> String {
+fn tag_html(side: Side, inset: f64, start: f64, g: &Placed, th: f64, max_w: f64) -> String {
     let t = g.tags[0];
     let callc = if t.kind == "call" {
         format!(r#" data-callc="{}""#, t.color)
@@ -554,13 +617,13 @@ fn tag_html(side: Side, start: f64, g: &Placed, th: f64, max_w: f64) -> String {
         t.gid,
         t.end.0,
         t.end.1,
-        position(side, start),
+        position(side, inset, start),
         esc(&title),
     )
 }
 
 /// The tag that stands for the tags with no room on a side.
-fn more_html(side: Side, start: f64, size: f64, names: &[&str], th: f64) -> String {
+fn more_html(side: Side, inset: f64, start: f64, size: f64, names: &[&str], th: f64) -> String {
     let w = if matches!(side, Side::Top | Side::Bottom) {
         format!(";width:{size:.0}px")
     } else {
@@ -569,7 +632,7 @@ fn more_html(side: Side, start: f64, size: f64, names: &[&str], th: f64) -> Stri
     format!(
         r#"<span class="edge-tag more {}" style="{};height:{th}px{w}" title="{}">+{}</span>"#,
         side_class(side),
-        position(side, start),
+        position(side, inset, start),
         esc(&format!(
             "More connectors leave the view here, to {}",
             names.join(", ")
@@ -618,6 +681,7 @@ mod tests {
         Tag {
             side,
             at,
+            inset: 0.0,
             gid,
             end: (0.0, 0.0),
             name: format!("item{gid}"),
@@ -702,9 +766,92 @@ mod tests {
         assert_eq!(compact.len(), 1, "{html}");
         assert!(compact[0].contains(r#"data-tag-gid="1""#));
         assert!(!overlap(
-            tag_box(Side::Left, 290.0, 20.0, COMPACT, 800.0, 600.0),
+            tag_box(Side::Left, 0.0, 290.0, 20.0, COMPACT, 800.0, 600.0),
             card
         ));
+    }
+
+    /// A connector from a card at the right of an 800 by 600 view to the
+    /// right edge, at x = 40, of a card at (`left`, `top`), 1000 high.
+    fn line_to_card_at(left: f64, top: f64) -> Vec<Tag> {
+        use super::super::edges::Rect;
+        let line = Line {
+            gids: [1, 2],
+            rects: [
+                Rect {
+                    x: 600.0,
+                    y: 100.0,
+                    w: 150.0,
+                    h: 200.0,
+                },
+                Rect {
+                    x: left,
+                    y: top,
+                    w: 40.0 - left,
+                    h: 1000.0,
+                },
+            ],
+            names: ["a".into(), "b".into()],
+            points: vec![(600.0, 250.0), (40.0, 250.0)],
+            kind: "call",
+            color: 0,
+            title: String::new(),
+        };
+        let pan = Pan {
+            x: 0.0,
+            y: 0.0,
+            k: 1.0,
+        };
+        tags(&[line], pan, 800.0, 600.0)
+    }
+
+    #[test]
+    fn tags_a_card_in_view_without_its_head() {
+        // Its head above the view: a tag beside its edge, pointing at it.
+        let tags = line_to_card_at(-300.0, -400.0);
+        assert_eq!(tags.len(), 1, "{tags:?}");
+        assert_eq!(tags[0].gid, 2);
+        assert_eq!(tags[0].side, Side::Left);
+        assert_eq!((tags[0].at, tags[0].inset), (250.0, 40.0));
+        // Its head in view, but not where its name starts: still a tag.
+        assert_eq!(line_to_card_at(-300.0, 50.0).len(), 1);
+        // Its head in view: no tag.
+        assert!(line_to_card_at(-5.0, 50.0).is_empty());
+    }
+
+    #[test]
+    fn entry_points_at_the_card_from_each_side() {
+        let (w, h) = (800.0, 600.0);
+        // Running left into a card's right edge at x = 40: the card lies
+        // to the left.
+        assert_eq!(
+            entry((300.0, 250.0), (40.0, 250.0), w, h),
+            Some((Side::Left, 250.0, 40.0))
+        );
+        assert_eq!(
+            entry((300.0, 250.0), (700.0, 250.0), w, h),
+            Some((Side::Right, 250.0, 100.0))
+        );
+        assert_eq!(
+            entry((300.0, 250.0), (300.0, 30.0), w, h),
+            Some((Side::Top, 300.0, 30.0))
+        );
+        assert_eq!(
+            entry((300.0, 250.0), (300.0, 500.0), w, h),
+            Some((Side::Bottom, 300.0, 100.0))
+        );
+        // A card that leaves no room beside its edge: none.
+        assert_eq!(entry((790.0, 250.0), (785.0, 250.0), w, h), None);
+    }
+
+    #[test]
+    fn layout_puts_inset_tags_beside_the_card() {
+        let mut t = tag(Side::Left, 250.0, 2, 0.0);
+        t.inset = 40.0;
+        let card = (-300.0, -400.0, 40.0, 600.0);
+        let html = layout(vec![t], 800.0, 600.0, 20.0, 240.0, None, &[card]);
+        assert!(html.contains("left:44px;top:240px"), "{html}");
+        assert!(!html.contains("compact"), "{html}");
     }
 
     #[test]
