@@ -1157,7 +1157,10 @@ details.private-def .sigbox { margin-top: 4px; }
 .mm-box.priv { border-style: dashed; }
 .mm-box.added { background: color-mix(in srgb, var(--added-bg) 55%, var(--bg)); }
 .mm-h { display: flex; align-items: center; gap: 6px; font: 600 13px var(--mono); margin-bottom: 6px; }
-.mm-h a { color: var(--mod); cursor: pointer; }
+/* A long module path wraps (after `::`) instead of pushing the `priv` tag
+   past the box's edge, where `overflow: hidden` cuts it off. */
+.mm-h a { color: var(--mod); cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
+.mm-h .vis { flex: none; }
 .mm-items, .mm-private { display: flex; flex-direction: column; gap: 2px; }
 .mm-private { border-top: 1px dashed var(--border); margin-top: 6px; padding-top: 6px; }
 .mm-private .mm-chip { color: var(--private); }
