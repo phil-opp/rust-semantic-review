@@ -52,6 +52,9 @@ impl Verdict {
 pub struct Context<'a> {
     /// Ids of the items that were public in the base.
     pub base_public: &'a HashSet<String>,
+    /// The trait implementations written out in the head, as the id of the
+    /// type and the last segment of the trait's path (`Debug`).
+    pub head_impls: &'a HashSet<(String, String)>,
 }
 
 /// The API change of one item between base `b` and head `h`, if it is
@@ -93,7 +96,14 @@ pub fn classify(
             if b.sig_norm != h.sig_norm {
                 match same_type(b, h) {
                     Some(reason) => v.compatible(reason),
-                    None => signature(b, h, sig_diff, &mut v),
+                    None => {
+                        let implemented = |t: &str| {
+                            let name = t.rsplit("::").next().unwrap_or(t);
+                            ctx.head_impls
+                                .contains(&(h.info.id.clone(), name.to_string()))
+                        };
+                        signature(b, h, sig_diff, &implemented, &mut v)
+                    }
                 }
             }
         }
@@ -177,7 +187,15 @@ fn same_type(b: &ItemData, h: &ItemData) -> Option<&'static str> {
 }
 
 /// A changed signature (or a name in it that now means another item).
-fn signature(b: &ItemData, h: &ItemData, sig_diff: Option<&SigDiff>, v: &mut Verdict) {
+/// `implemented`: whether the head implements the trait of that name by
+/// hand, as for a derive replaced by an `impl`.
+fn signature(
+    b: &ItemData,
+    h: &ItemData,
+    sig_diff: Option<&SigDiff>,
+    implemented: &dyn Fn(&str) -> bool,
+    v: &mut Verdict,
+) {
     let (old, new) = (&b.info.sig, &h.info.sig);
     if old == new {
         if retargets_only_private_fields(b, h) {
@@ -197,21 +215,21 @@ fn signature(b: &ItemData, h: &ItemData, sig_diff: Option<&SigDiff>, v: &mut Ver
             syn::parse_str::<syn::ItemStruct>(old),
             syn::parse_str::<syn::ItemStruct>(new),
         ) {
-            (Ok(o), Ok(n)) => structure(&o, &n, v),
+            (Ok(o), Ok(n)) => structure(&o, &n, implemented, v),
             _ => v.unknown("definition changed; it couldn't be compared"),
         },
         Kind::Union => match (
             syn::parse_str::<syn::ItemUnion>(old),
             syn::parse_str::<syn::ItemUnion>(new),
         ) {
-            (Ok(o), Ok(n)) => union(&o, &n, v),
+            (Ok(o), Ok(n)) => union(&o, &n, implemented, v),
             _ => v.unknown("definition changed; it couldn't be compared"),
         },
         Kind::Enum => match (
             syn::parse_str::<syn::ItemEnum>(old),
             syn::parse_str::<syn::ItemEnum>(new),
         ) {
-            (Ok(o), Ok(n)) => enumeration(&o, &n, v),
+            (Ok(o), Ok(n)) => enumeration(&o, &n, implemented, v),
             _ => v.unknown("definition changed; it couldn't be compared"),
         },
         Kind::Trait => match (
@@ -366,8 +384,14 @@ fn repr(attrs: &[syn::Attribute]) -> Vec<String> {
         .collect()
 }
 
-/// `#[non_exhaustive]` and `#[repr]`, shared by structs, unions and enums.
-fn type_attrs(old: &[syn::Attribute], new: &[syn::Attribute], v: &mut Verdict) {
+/// `#[non_exhaustive]`, `#[repr]` and derives, shared by structs, unions
+/// and enums.
+fn type_attrs(
+    old: &[syn::Attribute],
+    new: &[syn::Attribute],
+    implemented: &dyn Fn(&str) -> bool,
+    v: &mut Verdict,
+) {
     match (
         has_attr(old, "non_exhaustive"),
         has_attr(new, "non_exhaustive"),
@@ -383,9 +407,13 @@ fn type_attrs(old: &[syn::Attribute], new: &[syn::Attribute], v: &mut Verdict) {
     }
     let (before, after) = (derives(old), derives(new));
     for d in before.iter().filter(|d| !after.contains(d)) {
-        v.breaking(format!(
-            "no longer derives `{d}`: code that relies on the impl breaks"
-        ));
+        if implemented(d) {
+            v.compatible(format!("implements `{d}` by hand instead of deriving it"));
+        } else {
+            v.breaking(format!(
+                "no longer derives `{d}`: code that relies on the impl breaks"
+            ));
+        }
     }
     for d in after.iter().filter(|d| !before.contains(d)) {
         v.compatible(format!("now derives `{d}`"));
@@ -471,8 +499,13 @@ fn style(f: &syn::Fields) -> &'static str {
     }
 }
 
-fn structure(o: &syn::ItemStruct, n: &syn::ItemStruct, v: &mut Verdict) {
-    type_attrs(&o.attrs, &n.attrs, v);
+fn structure(
+    o: &syn::ItemStruct,
+    n: &syn::ItemStruct,
+    implemented: &dyn Fn(&str) -> bool,
+    v: &mut Verdict,
+) {
+    type_attrs(&o.attrs, &n.attrs, implemented, v);
     generics(&o.generics, &n.generics, v);
     if style(&o.fields) != style(&n.fields) {
         v.breaking(format!(
@@ -496,8 +529,13 @@ fn structure(o: &syn::ItemStruct, n: &syn::ItemStruct, v: &mut Verdict) {
     );
 }
 
-fn union(o: &syn::ItemUnion, n: &syn::ItemUnion, v: &mut Verdict) {
-    type_attrs(&o.attrs, &n.attrs, v);
+fn union(
+    o: &syn::ItemUnion,
+    n: &syn::ItemUnion,
+    implemented: &dyn Fn(&str) -> bool,
+    v: &mut Verdict,
+) {
+    type_attrs(&o.attrs, &n.attrs, implemented, v);
     generics(&o.generics, &n.generics, v);
     let (of, nf) = (
         fields(&syn::Fields::Named(o.fields.clone())),
@@ -551,8 +589,13 @@ fn compare_fields(old: &[Field], new: &[Field], constructible: bool, what: &str,
     }
 }
 
-fn enumeration(o: &syn::ItemEnum, n: &syn::ItemEnum, v: &mut Verdict) {
-    type_attrs(&o.attrs, &n.attrs, v);
+fn enumeration(
+    o: &syn::ItemEnum,
+    n: &syn::ItemEnum,
+    implemented: &dyn Fn(&str) -> bool,
+    v: &mut Verdict,
+) {
+    type_attrs(&o.attrs, &n.attrs, implemented, v);
     generics(&o.generics, &n.generics, v);
     let exhaustive = !has_attr(&o.attrs, "non_exhaustive");
     for ov in &o.variants {
@@ -680,6 +723,7 @@ mod tests {
         let base_public = HashSet::new();
         let ctx = Context {
             base_public: &base_public,
+            head_impls: &HashSet::new(),
         };
         let b = item("t::x", kind, old, old, None);
         let h = item("t::x", kind, new, new, None);
@@ -837,6 +881,7 @@ mod tests {
             let base_public = HashSet::new();
             let ctx = Context {
                 base_public: &base_public,
+                head_impls: &HashSet::new(),
             };
             let b = item("t::f", Kind::Method, old, old, None);
             let h = item("t::f", Kind::Method, new, new, None);
@@ -867,6 +912,7 @@ mod tests {
         let base_public = HashSet::from(["t::T".to_string()]);
         let ctx = Context {
             base_public: &base_public,
+            head_impls: &HashSet::new(),
         };
         let new = |source: &str| {
             let h = item(
@@ -893,6 +939,7 @@ mod tests {
         let base_public = HashSet::new();
         let ctx = Context {
             base_public: &base_public,
+            head_impls: &HashSet::new(),
         };
         let b = item("t::f", Kind::Fn, "pub fn f()", "pub fn f() {}", None);
         let removed = classify(&ctx, Some(&b), None, &[], &[], None).unwrap();

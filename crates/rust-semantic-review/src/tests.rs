@@ -961,6 +961,39 @@ fn same_text_with_a_one_sided_resolution_is_unchanged() {
     assert_eq!(f.status, Status::Unchanged, "{:?}", f.changes);
 }
 
+/// A derive replaced by an `impl` of the same trait keeps the trait
+/// implemented: not a breaking change. Dropping it without one still is.
+#[test]
+fn a_derive_replaced_by_a_manual_impl_is_not_breaking() {
+    let base = write_crate(&[(
+        "src/lib.rs",
+        "#[derive(Debug, Clone)]\npub struct S(u8);\n\n#[derive(Debug, Clone)]\npub struct T(u8);\n",
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        "use std::fmt;\n\n#[derive(Clone)]\npub struct S(u8);\n\nimpl fmt::Debug for S {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        f.write_str(\"S\")\n    }\n}\n\n#[derive(Clone)]\npub struct T(u8);\n",
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    let api = |id: &str| {
+        out.items[id]
+            .api
+            .as_ref()
+            .map(|a| (a.level, a.reasons.clone()))
+    };
+    assert_eq!(
+        api("t::S").map(|a| a.0),
+        Some(model::ApiLevel::Compatible),
+        "{:?}",
+        api("t::S")
+    );
+    assert_eq!(
+        api("t::T").map(|a| a.0),
+        Some(model::ApiLevel::Breaking),
+        "{:?}",
+        api("t::T")
+    );
+}
+
 #[test]
 fn glob_imports_super_and_nested_files() {
     let dir = write_crate(&[
