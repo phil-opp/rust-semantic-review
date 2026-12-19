@@ -18,8 +18,18 @@ pub fn merge(base: Analysis, head: Analysis, meta: Meta) -> Output {
         .filter(|(_, b)| b.info.public)
         .map(|(id, _)| id.clone())
         .collect();
+    let head_impls: HashSet<(String, String)> = head_items
+        .values()
+        .filter(|h| h.info.kind == Kind::Impl)
+        .filter_map(|h| {
+            let ty = h.info.self_ty.clone()?;
+            let path = &h.info.trait_ref.as_ref()?.path;
+            Some((ty, path.rsplit("::").next().unwrap_or(path).to_string()))
+        })
+        .collect();
     let ctx = semver::Context {
         base_public: &base_public,
+        head_impls: &head_impls,
     };
     let extracted = extracted_aliases(&base_items, &head_items, &moves);
 
