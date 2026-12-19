@@ -208,7 +208,7 @@ pub fn render_map(app: &App) {
             },
             esc(m),
             crate::nav::module_href(m),
-            esc(&d.mod_label(m)),
+            crate::code::esc_name(&d.mod_label(m)),
             if private_mod {
                 r#"<span class="vis">priv</span>"#
             } else {
