@@ -79,7 +79,7 @@ pub struct Graph {
 }
 
 /// A changed function of a graph.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: String,
     /// Calls from its root, 0 for a root.

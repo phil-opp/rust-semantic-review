@@ -162,6 +162,30 @@ fn split_root(g: &Graph) -> Option<(&str, &[Row], &[Row])> {
         .then_some((first.id.as_str(), below, joined))
 }
 
+/// `rows` without the methods listed for one of the types `own` (see
+/// [`Row::impl_of`]), which the overview lists with their type. The
+/// functions those methods call stay, one level less deep for each
+/// method left out above them.
+fn without_typed(rows: &[Row], own: &[&String]) -> Vec<Row> {
+    let mut out = Vec::new();
+    // The depths of the left-out methods above the current row.
+    let mut cut: Vec<usize> = Vec::new();
+    for r in rows {
+        while cut.last().is_some_and(|&c| r.depth <= c) {
+            cut.pop();
+        }
+        if r.impl_of.as_ref().is_some_and(|t| own.contains(&t)) {
+            cut.push(r.depth);
+            continue;
+        }
+        out.push(Row {
+            depth: r.depth - cut.len(),
+            ..r.clone()
+        });
+    }
+    out
+}
+
 /// The package and target headings before the `i`th graph, when the
 /// graphs are grouped (`prev`: the graph listed before it); see
 /// [`graphs::heads`].
@@ -396,32 +420,54 @@ pub fn overview_html(app: &App) -> String {
             // Trait impl methods that joined the graph get a heading of
             // their own: the graph doesn't call them.
             let list = |rows: &[Row], up: usize| -> String {
-                let rows: String = rows.iter().map(|r| row(&r.id, r.depth - up)).collect();
+                let rows: String = rows
+                    .iter()
+                    .map(|r| row(&r.id, r.depth.saturating_sub(up)))
+                    .collect();
                 if rows.is_empty() {
                     String::new()
                 } else {
                     format!(r#"<ul class="tree ol">{rows}</ul>"#)
                 }
             };
+            // The methods listed for one of its own types go with that
+            // type, as on the page; the rest of the graph keeps its order.
+            let own: Vec<&String> = g.own_types().collect();
             let split = split_root(g);
             let root = split.map(|(r, _, _)| r);
             let rows = match split {
                 Some((_, below, joined)) => {
-                    let joined = list(joined, 0);
-                    list(below, 1)
+                    let joined = without_typed(joined, &own);
+                    let heading = if joined.iter().any(|r| r.impl_of.is_some()) {
+                        r#"<div class="ol-sub" title="Listed because the graph uses their type or trait, not because it calls them">Trait impls of its types</div>"#
+                    } else {
+                        r#"<div class="ol-sub" title="Called by methods listed with the graph's types">Called by methods of its types</div>"#
+                    };
+                    let joined = list(&joined, 0);
+                    list(&without_typed(below, &own), 1)
                         + &if joined.is_empty() {
                             String::new()
                         } else {
-                            format!(
-                                r#"<div class="ol-sub" title="Listed because the graph uses their type or trait, not because it calls them">Trait impls of its types</div>{joined}"#
-                            )
+                            format!("{heading}{joined}")
                         }
                 }
-                None => list(&g.rows, 0),
+                None => list(&without_typed(&g.rows, &own), 0),
             };
-            // Its types and constants first, as its diffs list them, and
-            // then its calls under a heading of their own.
-            let types: String = g.own_types().map(|t| row(t, 0)).collect();
+            // Its types and constants first, as its diffs list them, each
+            // with the methods listed for it, and then its calls under a
+            // heading of their own.
+            let types: String = own
+                .iter()
+                .map(|t| {
+                    let methods: String = g
+                        .rows
+                        .iter()
+                        .filter(|r| r.impl_of.as_ref() == Some(*t))
+                        .map(|r| row(&r.id, 1))
+                        .collect();
+                    row(t, 0) + &methods
+                })
+                .collect();
             let types = if types.is_empty() {
                 String::new()
             } else {
@@ -640,5 +686,48 @@ pub fn apply_closed(app: &App) {
             let _ = b.set_attribute("title", &title);
             let _ = b.set_attribute("aria-label", &title);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, depth: usize, impl_of: Option<&str>) -> Row {
+        Row {
+            id: id.into(),
+            depth,
+            via: None,
+            impl_of: impl_of.map(str::to_string),
+        }
+    }
+
+    /// A method listed for an own type goes with the type; what it calls
+    /// moves up a level, and a method of another type stays.
+    #[test]
+    fn typed_methods_leave_the_tree() {
+        let rows = [
+            row("run", 0, None),
+            row("step", 1, None),
+            row("Expr::fmt", 0, Some("Expr")),
+            row("format", 1, None),
+            row("digits", 2, None),
+            row("Op::fmt", 0, Some("Op")),
+            row("symbol", 1, None),
+        ];
+        let expr = "Expr".to_string();
+        let left = without_typed(&rows, &[&expr]);
+        let left: Vec<(&str, usize)> = left.iter().map(|r| (r.id.as_str(), r.depth)).collect();
+        assert_eq!(
+            left,
+            [
+                ("run", 0),
+                ("step", 1),
+                ("format", 0),
+                ("digits", 1),
+                ("Op::fmt", 0),
+                ("symbol", 1),
+            ]
+        );
     }
 }
