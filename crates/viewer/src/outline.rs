@@ -419,14 +419,21 @@ pub fn overview_html(app: &App) -> String {
                 }
                 None => list(&g.rows, 0),
             };
+            // Its types and constants first, as its diffs list them, and
+            // then its calls under a heading of their own.
             let types: String = g.own_types().map(|t| row(t, 0)).collect();
             let types = if types.is_empty() {
                 String::new()
             } else {
                 format!(r#"<div class="ol-sub">Types and constants</div><ul class="tree ol">{types}</ul>"#)
             };
+            let rows = if types.is_empty() || rows.is_empty() {
+                rows
+            } else {
+                format!(r#"<div class="ol-sub">Calls</div>{rows}"#)
+            };
             crate_head(app, &gs, i, i.checked_sub(1)) + &format!(
-                r#"<div class="ol-og" data-ol-g="{i}"><a class="tree-row ol-graph"{} data-goto-cgi="{i}" title="Graph {} of {n}: go to its diffs"><span class="ol-num">{}</span><span class="ol-g-nm">{}</span>{}<span class="cnt">{}</span></a><div class="ol-og-tree">{rows}{types}</div></div>"#,
+                r#"<div class="ol-og" data-ol-g="{i}"><a class="tree-row ol-graph"{} data-goto-cgi="{i}" title="Graph {} of {n}: go to its diffs"><span class="ol-num">{}</span><span class="ol-g-nm">{}</span>{}<span class="cnt">{}</span></a><div class="ol-og-tree">{types}{rows}</div></div>"#,
                 root.map_or(String::new(), |r| format!(r#" data-ol-root="{}""#, esc(r))),
                 i + 1,
                 i + 1,

@@ -2,9 +2,10 @@
 //! summary of the changed call graphs: a linear review like GitHub's
 //! "Files changed", but item by item.
 //!
-//! Each call graph gets a section with its functions in call order (as
-//! the graph lists them), then the types and constants they use, then
-//! the changed tests and test helpers that reach it. An item that several
+//! Each call graph gets a section with the types and constants that only
+//! it uses, then its functions in call order (as the graph lists them),
+//! then the changed tests and test helpers that reach it, each under a
+//! heading of its own. An item that several
 //! graphs list (a shared type, a test of two graphs) is shown under the
 //! first. The changes that no graph lists follow in sections of their
 //! own: other types and constants, removed items, the rest (such as trait
@@ -176,8 +177,10 @@ fn after_trait(
     }
 }
 
-/// What a graph's section lists, in order: its functions, the types and
-/// constants they use, and its changed tests and test helpers.
+/// What a graph's section lists, in order: the types and constants that
+/// only it uses, its functions, and its changed tests and test helpers.
+/// The types come first, so that what the functions work with is read
+/// before them.
 fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
     let tests = g
         .tests
@@ -186,11 +189,8 @@ fn graph_ids<'a>(d: &Data, g: &'a Graph) -> Vec<&'a str> {
         .filter(|t| d.item(t).is_some_and(changed));
     // A trait impl's method that the graph lists for its type follows
     // that type (see `owner`).
-    g.rows
-        .iter()
-        .filter(|r| r.impl_of.is_none())
-        .map(|r| &r.id)
-        .chain(g.own_types())
+    g.own_types()
+        .chain(g.rows.iter().filter(|r| r.impl_of.is_none()).map(|r| &r.id))
         .chain(tests)
         .map(String::as_str)
         .collect()
@@ -252,7 +252,7 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
         format!(
             r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
             crate::help::html(
-                "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to. Changed tests that reach no graph follow the changed files, at the end of the page."
+                "Every changed item with its diff, by call graph: each graph's types and constants that only it uses, then its functions in call order, then the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to. Changed tests that reach no graph follow the changed files, at the end of the page."
             )
         )
     };
@@ -306,10 +306,33 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     // integration test, so their cards leave the module out.
     let by_module = s.part == Part::Tests;
     let mut last_module: Option<String> = None;
+    // A graph's types and constants, functions and tests, each under a
+    // heading when it has more than one of them, as in the sidebar.
+    let kinds: Vec<Option<Group>> = s
+        .groups
+        .iter()
+        .map(|g| match s.part {
+            Part::Graph(i) => Some(group_kind(d, &gs.graphs[i], g)),
+            _ => None,
+        })
+        .collect();
+    let headed = kinds.iter().skip(1).any(|k| *k != kinds[0]);
+    let mut last_kind = None;
     let mut groups: String = s
         .groups
         .iter()
-        .map(|g| {
+        .zip(&kinds)
+        .map(|(g, kind)| {
+            let sub = match kind {
+                Some(k) if headed && last_kind != Some(*k) => {
+                    last_kind = Some(*k);
+                    format!(
+                        r#"<div class="cg-mod-h cgi-mod-h cgi-sub">{}</div>"#,
+                        k.title()
+                    )
+                }
+                _ => String::new(),
+            };
             let heading = match g.first().filter(|_| by_module) {
                 Some(id) => {
                     let m = crate::graphs::test_group(d, id);
@@ -336,7 +359,7 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
                     let paths = crate::impact::impact(d, id).paths;
                     !paths.is_empty() && paths.iter().all(|p| starts.contains(&p[0]))
                 });
-            heading + &group_html(d, g, &callers, module.is_none() && !by_module, above)
+            sub + &heading + &group_html(d, g, &callers, module.is_none() && !by_module, above)
         })
         .collect();
     // The graph's structure, under the heading, so that the section can be
@@ -397,6 +420,39 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
     format!(
         r#"<section class="{class}" id="{id}"><div class="cgi-h">{head}{toggle}{step}</div>{groups}{foot}</section>"#
     )
+}
+
+/// What a group in a graph's section is, by the item it is listed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Types,
+    Functions,
+    Tests,
+}
+
+impl Group {
+    fn title(self) -> &'static str {
+        match self {
+            Group::Types => "Types and constants",
+            Group::Functions => "Functions",
+            Group::Tests => "Tests",
+        }
+    }
+}
+
+/// Whether group `ids` of graph `g`'s section holds a type or constant,
+/// a function or a test: that of its first item that isn't an impl
+/// (which can come before its member, see `sections`).
+fn group_kind(d: &Data, g: &Graph, ids: &[String]) -> Group {
+    let first = ids
+        .iter()
+        .find(|id| d.item(id).is_some_and(|it| it.info.kind != Kind::Impl))
+        .or(ids.first());
+    match first {
+        Some(id) if g.tests.contains(id) || g.helpers.contains(id) => Group::Tests,
+        Some(id) if g.own_types().any(|t| t == id) => Group::Types,
+        _ => Group::Functions,
+    }
 }
 
 thread_local! {
@@ -972,6 +1028,44 @@ mod tests {
             .count();
         let placed: usize = secs.iter().flat_map(|s| &s.groups).map(Vec::len).sum();
         assert_eq!(placed, units);
+    }
+
+    /// A graph's own types and constants come before its functions, and
+    /// its tests after them.
+    #[test]
+    fn graph_types_come_first() {
+        use Status::*;
+        let mut test = item("c::tests::t", Kind::Fn, Added, &["c::run"]);
+        test.1.info.test = true;
+        let mut run = item("c::run", Kind::Fn, Changed, &["c::step"]);
+        for to in ["c::Ty", "c::MAX"] {
+            run.1.info.uses.insert(model::Use {
+                to: to.into(),
+                ctx: model::UseCtx::Body,
+            });
+        }
+        let d = data(vec![
+            run,
+            item("c::step", Kind::Fn, Added, &[]),
+            item("c::Ty", Kind::Struct, Changed, &[]),
+            item("c::MAX", Kind::Const, Added, &[]),
+            test,
+        ]);
+        let gs = crate::graphs::graphs(&d);
+        let secs = sections(&d, &gs);
+        let (part, groups) = &listed(&secs)[0];
+        assert_eq!(*part, Part::Graph(0));
+        assert_eq!(&groups[2..], [["c::run"], ["c::step"], ["c::tests::t"]]);
+        let mut types: Vec<&str> = groups[..2].iter().map(|g| g[0]).collect();
+        types.sort();
+        assert_eq!(types, ["c::MAX", "c::Ty"]);
+        let kinds: Vec<Group> = secs[0]
+            .groups
+            .iter()
+            .map(|g| group_kind(&d, &gs.graphs[0], g))
+            .collect();
+        use Group::*;
+        assert_eq!(kinds, [Types, Types, Functions, Functions, Tests]);
     }
 
     #[test]
