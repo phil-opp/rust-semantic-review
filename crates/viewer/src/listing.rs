@@ -250,8 +250,9 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
         String::new()
     } else {
         // With one graph or none, the sections are no diffs "by call graph"
-        // (as the summary says), and the graph's section is the one worth
-        // reading on its own, so there is nothing to step through.
+        // (as the summary says), and stepping section by section is left
+        // out: the graph's section is the only big one, and the others
+        // (other types, removed items, other changes) are usually short.
         let several = gs.graphs.len() > 1;
         format!(
             r#"<h2>{} {}{}</h2>{body}"#,
