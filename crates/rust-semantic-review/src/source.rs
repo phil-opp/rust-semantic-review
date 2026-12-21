@@ -203,6 +203,7 @@ impl Checkout {
                 clone.to_str().context("temporary path is not UTF-8")?,
             ],
         )?;
+        without_filters(&clone)?;
         for (rev, dir) in [(&base_rev, &base_tree), (&head_rev, &head_tree)] {
             run_git(
                 Some(&clone),
@@ -286,6 +287,7 @@ impl Checkout {
                 git_dir.to_str().unwrap(),
             ],
         )?;
+        without_filters(&git_dir)?;
         eprintln!("fetching pull request #{number}…");
         run_git(
             Some(&git_dir),
@@ -1140,6 +1142,25 @@ pub fn git_output(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?.trim().to_string())
 }
 
+/// Turns off the filter drivers of `.gitattributes`, such as Git LFS's,
+/// in a temporary clone, so that its checkouts hold the blobs as git stores
+/// them (an LFS file's pointer, not its content), as the staged and
+/// unstaged sides of `stage` do. A filter needs what the clone doesn't
+/// have: LFS downloads files that the repository never fetched from its
+/// remote (a temporary clone's remote is the local repository, which
+/// doesn't have them either), and fails if it can't. And the analysis has
+/// no use for those files' content.
+pub(crate) fn without_filters(git_dir: &Path) -> Result<()> {
+    // `info/attributes` comes before every `.gitattributes`.
+    let path = git_dir.join(git_output(
+        git_dir,
+        &["rev-parse", "--git-path", "info/attributes"],
+    )?);
+    std::fs::create_dir_all(path.parent().context("no info directory")?)?;
+    std::fs::write(&path, "* -filter\n")
+        .with_context(|| format!("could not write {}", path.display()))
+}
+
 /// A project key from its parts (see [`model::Meta::project`]).
 pub(crate) fn project_key(parts: &[&str]) -> String {
     format!("{:016x}", model::stable_hash(&parts.join("\n")))
@@ -1713,6 +1734,35 @@ fn walk_manifests(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A filter that fails, as Git LFS does for a file the repository
+    /// never fetched, doesn't stop the checkouts of a temporary clone.
+    #[test]
+    fn checkouts_skip_filters() {
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            git_output(
+                r,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+        };
+        git(&["init", "-q", "-b", "main"]).unwrap();
+        std::fs::write(r.join(".gitattributes"), "*.bin filter=broken\n").unwrap();
+        std::fs::write(r.join("a.bin"), "pointer\n").unwrap();
+        git(&["add", "."]).unwrap();
+        git(&["commit", "-q", "-m", "base"]).unwrap();
+        git(&["rm", "-q", "--cached", "a.bin"]).unwrap();
+        git(&["config", "filter.broken.smudge", "false"]).unwrap();
+        git(&["config", "filter.broken.required", "true"]).unwrap();
+        assert!(git(&["checkout", "-q", "HEAD", "--", "a.bin"]).is_err());
+        without_filters(r).unwrap();
+        git(&["checkout", "-q", "HEAD", "--", "a.bin"]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(r.join("a.bin")).unwrap(),
+            "pointer\n"
+        );
+    }
 
     /// `since_checkout` after merges, rebases and new commits of a PR.
     #[test]

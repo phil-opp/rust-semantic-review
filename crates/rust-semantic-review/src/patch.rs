@@ -5,7 +5,7 @@
 //! repository, its working tree and its refs stay as they are. Each step is
 //! printed on stderr.
 
-use crate::source::{Checkout, Trust, git_output, project_key, rev_parse, short};
+use crate::source::{Checkout, Trust, git_output, project_key, rev_parse, short, without_filters};
 use anyhow::{Context, Result, bail};
 use std::io::Read;
 use std::path::Path;
@@ -132,6 +132,7 @@ pub fn checkout(file: &Path, repo: &Path, base: &str, trust: Trust) -> Result<Ch
             clone_str,
         ],
     )?;
+    without_filters(&clone)?;
     eprintln!("checking out {}…", short(&base_rev));
     git_output(&clone, &["checkout", "--quiet", "--detach", &base_rev])?;
 
