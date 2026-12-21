@@ -99,7 +99,7 @@ pub struct Checkout {
     /// For `stage`: the staged changes, for a second page.
     pub staged: Option<Staged>,
     // Keeps temporary directories alive for as long as the checkout is used.
-    pub(crate) _temp: Option<tempfile::TempDir>,
+    pub(crate) _temp: Vec<tempfile::TempDir>,
 }
 
 impl Checkout {
@@ -159,7 +159,7 @@ impl Checkout {
             head_tree: None,
             stage: None,
             staged: None,
-            _temp: Some(temp),
+            _temp: vec![temp],
         })
     }
 
@@ -256,7 +256,7 @@ impl Checkout {
             head_tree: None,
             stage: None,
             staged: None,
-            _temp: Some(temp),
+            _temp: vec![temp],
         })
     }
 
@@ -474,7 +474,7 @@ impl Checkout {
             head_tree: Some(head_tree),
             stage: None,
             staged: None,
-            _temp: Some(temp),
+            _temp: vec![temp],
         })
     }
 }
@@ -1107,7 +1107,7 @@ pub fn parse_pr_spec(spec: &str) -> Result<(String, String, u64)> {
     bail!("expected `https://github.com/OWNER/REPO/pull/N` or `OWNER/REPO#N`, got `{spec}`")
 }
 
-fn short(rev: &str) -> &str {
+pub(crate) fn short(rev: &str) -> &str {
     &rev[..rev.len().min(10)]
 }
 
@@ -1145,7 +1145,7 @@ pub(crate) fn project_key(parts: &[&str]) -> String {
     format!("{:016x}", model::stable_hash(&parts.join("\n")))
 }
 
-fn rev_parse(repo: &Path, rev: &str) -> Result<String> {
+pub(crate) fn rev_parse(repo: &Path, rev: &str) -> Result<String> {
     git_output(
         repo,
         &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],

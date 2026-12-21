@@ -13,6 +13,7 @@ mod lockfile;
 mod merge;
 mod moved;
 mod parts;
+mod patch;
 #[cfg(feature = "semantic")]
 mod public_api;
 mod python;
@@ -154,6 +155,23 @@ enum Input {
     },
     /// Two directories with the old and new source tree.
     Dirs { base: PathBuf, head: PathBuf },
+    /// A patch file applied to a local repository.
+    ///
+    /// The file may hold emails from `git format-patch` (also GitHub's
+    /// `.patch` URLs), applied with `git am`, or a plain diff, applied with
+    /// `git apply`. It is applied in a temporary clone, so the repository
+    /// and its working tree are not changed. The page compares the
+    /// revision it was applied to with the result.
+    Patch {
+        /// The patch file, or `-` to read it from stdin.
+        file: PathBuf,
+        /// The repository, or a subdirectory of it to analyze only that.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// The revision to apply the patch to.
+        #[arg(long, default_value = "HEAD")]
+        base: String,
+    },
     /// Choose what to stage (and unstage) in a local repository.
     ///
     /// The page shows what `git add` would stage: the changes from the
@@ -237,6 +255,7 @@ fn main() -> Result<()> {
         }
         Input::Git { repo, base, head } => source::Checkout::from_git(repo, base, head, trust)?,
         Input::Dirs { base, head } => source::Checkout::from_dirs(base, head, trust)?,
+        Input::Patch { file, repo, base } => patch::checkout(file, repo, base, trust)?,
         Input::Stage {
             repo,
             apply: Some(from),
