@@ -249,11 +249,25 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
     let main = if secs.is_empty() {
         String::new()
     } else {
+        // With one graph or none, the sections are no diffs "by call graph"
+        // (as the summary says), and the graph's section is the one worth
+        // reading on its own, so there is nothing to step through.
+        let several = gs.graphs.len() > 1;
         format!(
-            r#"<h2>Diffs by call graph {} <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a></h2>{body}"#,
+            r#"<h2>{} {}{}</h2>{body}"#,
+            if several {
+                "Diffs by call graph"
+            } else {
+                "Diffs"
+            },
             crate::help::html(
                 "Every changed item with its diff, by call graph: each graph's functions in call order, then the types and constants only they use and the tests that reach it. Types and constants that several graphs use follow the graphs, once each, with the graphs that use them. A test of several graphs is shown under the first. Changes that no graph lists come last. Impls and members follow the item they belong to. Changed tests that reach no graph follow the changed files, at the end of the page."
-            )
+            ),
+            if several {
+                r#" <a class="btn cgi-focus-btn" data-cgi-focus title="Show the sections one at a time, with buttons to step through them"><span class="cgi-focus-on">One at a time</span><span class="cgi-focus-off">Show all</span></a>"#
+            } else {
+                ""
+            }
         )
     };
     let body: String = tests.iter().map(|s| section_html(d, gs, s)).collect();
