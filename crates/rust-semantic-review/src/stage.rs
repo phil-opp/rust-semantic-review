@@ -333,7 +333,7 @@ pub fn checkout(repo: &Path, untracked: bool, trust: Trust) -> Result<Checkout> 
         range_diff: None,
         head_tree: None,
         staged,
-        _temp: Some(temp),
+        _temp: vec![temp],
     })
 }
 
