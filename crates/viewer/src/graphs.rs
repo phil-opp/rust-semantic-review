@@ -79,7 +79,7 @@ pub struct Graph {
 }
 
 /// A changed function of a graph.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: String,
     /// Calls from its root, 0 for a root.
@@ -1740,11 +1740,26 @@ pub fn graph_html(
         let rows: Vec<String> = g.rows.iter().map(|r| r.id.clone()).collect();
         crate::canvas::preview_html(d, i, &rows, &via)
     };
+    let types = fact(
+        "Types and constants",
+        &bullets(
+            changed_links_tagged(
+                d,
+                &g.own_types().cloned().collect::<Vec<_>>(),
+                home,
+                root_module(d, g),
+                true,
+            ),
+            usize::MAX,
+            "",
+        ),
+    );
     if in_section {
-        // Under the section's heading, which names the graph: only its
-        // structure, since its types and tests follow as cards.
+        // Under the section's heading, which names the graph: its types
+        // and constants and its structure, in the order that the cards
+        // below list them. Its tests follow as cards.
         return format!(
-            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}{state}</div><div class="cg-facts">{calls}{reached}</div>{sketch}</div>"#,
+            r#"<div class="irow cgraph cgi-sum"><div class="cg-sub">{count}{state}</div><div class="cg-facts">{types}{calls}{reached}</div>{sketch}</div>"#,
         );
     }
     let (fold_class, fold_btn) = fold_html(&format!("g:{}", g.roots.join(",")), &ids, "graph");
@@ -1758,7 +1773,7 @@ pub fn graph_html(
         r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}{number}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
         <div class="cg-sub">{count}{state}</div>
-        <div class="cg-facts">{calls}{}{}{reached}</div>{sketch}</div>"#,
+        <div class="cg-facts">{calls}{types}{}{reached}</div>{sketch}</div>"#,
         crate::nav::href(&crate::nav::Route::Canvas(Some(
             crate::nav::OnCanvas::Items(g.rows.iter().map(|r| r.id.clone()).collect())
         ))),
@@ -1772,20 +1787,6 @@ pub fn graph_html(
         } else {
             "Canvas ▸"
         },
-        fact(
-            "Types and constants",
-            &bullets(
-                changed_links_tagged(
-                    d,
-                    &g.own_types().cloned().collect::<Vec<_>>(),
-                    home,
-                    root_module(d, g),
-                    true
-                ),
-                usize::MAX,
-                ""
-            )
-        ),
         fact(
             "Tests",
             &tests_html(d, &g.tests, &g.helpers, home, root_module(d, g), true)
