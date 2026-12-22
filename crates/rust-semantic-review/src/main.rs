@@ -8,6 +8,7 @@ mod css;
 mod decl_macros;
 mod default_features;
 mod files;
+mod hand_written;
 mod javascript;
 mod lockfile;
 mod merge;

@@ -3,7 +3,11 @@
 //! signature that only starts or stops using an alias is not taken for a
 //! changed one.
 
-use super::{Analyzer, ItemData, Node, Pending, collector::Collector, syntax::node_generics};
+use super::{
+    Analyzer, ItemData, Node, Ns, Pending,
+    collector::Collector,
+    syntax::{node_generics, path_segments},
+};
 use model::Kind;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
@@ -74,6 +78,14 @@ pub struct Expanded {
     pub via_alias: bool,
     /// For a type alias: the type it stands for, in the same form.
     pub alias_type: Option<String>,
+    /// For a trait impl and a type with a `#[derive]`: the signature as
+    /// code that can be parsed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The traits in `#[derive(…)]` that could be resolved: as written, and
+    /// written out in full.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub derives: BTreeMap<String, String>,
 }
 
 impl Analyzer {
@@ -94,7 +106,7 @@ impl Analyzer {
             // needed to tell where a new one was extracted from.
             let wanted = item.info.public || item.info.kind == Kind::TypeAlias;
             if !wanted
-                || matches!(item.info.kind, Kind::Mod | Kind::Macro | Kind::Impl)
+                || matches!(item.info.kind, Kind::Mod | Kind::Macro)
                 || !done.insert(p.id.as_str())
             {
                 continue;
@@ -118,13 +130,45 @@ impl Analyzer {
             let alias = (item.info.kind == Kind::TypeAlias)
                 .then(|| aliases.expand(&p.id))
                 .flatten();
+            let attrs: &[syn::Attribute] = match &p.node {
+                Node::Item(Item::Struct(i)) => &i.attrs,
+                Node::Item(Item::Enum(i)) => &i.attrs,
+                Node::Item(Item::Union(i)) => &i.attrs,
+                _ => &[],
+            };
+            let has_derive = attrs.iter().any(|a| a.path().is_ident("derive"));
+            let derives = derives(attrs)
+                .into_iter()
+                .filter_map(|segs| {
+                    let full = self.resolve(module, &segs, None, Some(Ns::Type))?;
+                    Some((segs.join("::"), full.path))
+                })
+                .collect();
             item.expanded = Some(Expanded {
+                code: (has_derive || item.info.kind == Kind::Impl).then_some(r.sig),
+                derives,
                 sig: canonical(tokens),
                 via_alias: sig_col.expanded_alias,
                 alias_type: alias.as_ref().map(|t| canonical(t.to_token_stream())),
             });
         }
     }
+}
+
+/// The paths in `#[derive(…)]`, as segments.
+pub(crate) fn derives(attrs: &[syn::Attribute]) -> Vec<Vec<String>> {
+    attrs
+        .iter()
+        .filter(|a| a.path().is_ident("derive"))
+        .filter_map(|a| {
+            a.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+            )
+            .ok()
+        })
+        .flatten()
+        .map(|p| path_segments(&p))
+        .collect()
 }
 
 /// A function without its body, which the signature doesn't need and

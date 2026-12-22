@@ -7,6 +7,7 @@
 //! labeled "check by hand" instead of guessed.
 
 use crate::analyze::ItemData;
+use crate::hand_written::{Impls, Replacement};
 use model::{ApiChange, ApiLevel, Kind, SigDiff};
 use quote::ToTokens;
 use std::collections::HashSet;
@@ -52,9 +53,8 @@ impl Verdict {
 pub struct Context<'a> {
     /// Ids of the items that were public in the base.
     pub base_public: &'a HashSet<String>,
-    /// The trait implementations written out in the head, as the id of the
-    /// type and the last segment of the trait's path (`Debug`).
-    pub head_impls: &'a HashSet<(String, String)>,
+    /// The trait implementations written out in the head.
+    pub head_impls: &'a Impls,
 }
 
 /// The API change of one item between base `b` and head `h`, if it is
@@ -97,12 +97,8 @@ pub fn classify(
                 match same_type(b, h) {
                     Some(reason) => v.compatible(reason),
                     None => {
-                        let implemented = |t: &str| {
-                            let name = t.rsplit("::").next().unwrap_or(t);
-                            ctx.head_impls
-                                .contains(&(h.info.id.clone(), name.to_string()))
-                        };
-                        signature(b, h, sig_diff, &implemented, &mut v)
+                        let replacement = |derive: &str| ctx.head_impls.replacement(derive, b, h);
+                        signature(b, h, sig_diff, &replacement, &mut v)
                     }
                 }
             }
@@ -187,13 +183,12 @@ fn same_type(b: &ItemData, h: &ItemData) -> Option<&'static str> {
 }
 
 /// A changed signature (or a name in it that now means another item).
-/// `implemented`: whether the head implements the trait of that name by
-/// hand, as for a derive replaced by an `impl`.
+/// `replacement`: what the head has instead of a derive that it dropped.
 fn signature(
     b: &ItemData,
     h: &ItemData,
     sig_diff: Option<&SigDiff>,
-    implemented: &dyn Fn(&str) -> bool,
+    replacement: &dyn Fn(&str) -> Replacement,
     v: &mut Verdict,
 ) {
     let (old, new) = (&b.info.sig, &h.info.sig);
@@ -215,21 +210,21 @@ fn signature(
             syn::parse_str::<syn::ItemStruct>(old),
             syn::parse_str::<syn::ItemStruct>(new),
         ) {
-            (Ok(o), Ok(n)) => structure(&o, &n, implemented, v),
+            (Ok(o), Ok(n)) => structure(&o, &n, replacement, v),
             _ => v.unknown("definition changed; it couldn't be compared"),
         },
         Kind::Union => match (
             syn::parse_str::<syn::ItemUnion>(old),
             syn::parse_str::<syn::ItemUnion>(new),
         ) {
-            (Ok(o), Ok(n)) => union(&o, &n, implemented, v),
+            (Ok(o), Ok(n)) => union(&o, &n, replacement, v),
             _ => v.unknown("definition changed; it couldn't be compared"),
         },
         Kind::Enum => match (
             syn::parse_str::<syn::ItemEnum>(old),
             syn::parse_str::<syn::ItemEnum>(new),
         ) {
-            (Ok(o), Ok(n)) => enumeration(&o, &n, implemented, v),
+            (Ok(o), Ok(n)) => enumeration(&o, &n, replacement, v),
             _ => v.unknown("definition changed; it couldn't be compared"),
         },
         Kind::Trait => match (
@@ -389,7 +384,7 @@ fn repr(attrs: &[syn::Attribute]) -> Vec<String> {
 fn type_attrs(
     old: &[syn::Attribute],
     new: &[syn::Attribute],
-    implemented: &dyn Fn(&str) -> bool,
+    replacement: &dyn Fn(&str) -> Replacement,
     v: &mut Verdict,
 ) {
     match (
@@ -407,12 +402,18 @@ fn type_attrs(
     }
     let (before, after) = (derives(old), derives(new));
     for d in before.iter().filter(|d| !after.contains(d)) {
-        if implemented(d) {
-            v.compatible(format!("implements `{d}` by hand instead of deriving it"));
-        } else {
-            v.breaking(format!(
+        let by_hand = format!("implements `{d}` by hand instead of deriving it");
+        match replacement(d) {
+            Replacement::None => v.breaking(format!(
                 "no longer derives `{d}`: code that relies on the impl breaks"
-            ));
+            )),
+            Replacement::Unsure(why) => v.unknown(format!("{by_hand}; {why}")),
+            // The compiler matches against a constant only if its type
+            // derives `PartialEq`. (`Eq` need not be derived.)
+            Replacement::Full if d.rsplit("::").next() == Some("PartialEq") => v.unknown(format!(
+                "{by_hand}: constants of this type can no longer be used as patterns"
+            )),
+            Replacement::Full => v.compatible(by_hand),
         }
     }
     for d in after.iter().filter(|d| !before.contains(d)) {
@@ -422,23 +423,9 @@ fn type_attrs(
 
 /// The traits in `#[derive(…)]`, as written (`Clone`, `serde::Serialize`).
 fn derives(attrs: &[syn::Attribute]) -> Vec<String> {
-    attrs
-        .iter()
-        .filter(|a| a.path().is_ident("derive"))
-        .filter_map(|a| {
-            a.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-            )
-            .ok()
-        })
-        .flatten()
-        .map(|p| {
-            p.segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect::<Vec<_>>()
-                .join("::")
-        })
+    crate::analyze::derives(attrs)
+        .into_iter()
+        .map(|p| p.join("::"))
         .collect()
 }
 
@@ -502,10 +489,10 @@ fn style(f: &syn::Fields) -> &'static str {
 fn structure(
     o: &syn::ItemStruct,
     n: &syn::ItemStruct,
-    implemented: &dyn Fn(&str) -> bool,
+    replacement: &dyn Fn(&str) -> Replacement,
     v: &mut Verdict,
 ) {
-    type_attrs(&o.attrs, &n.attrs, implemented, v);
+    type_attrs(&o.attrs, &n.attrs, replacement, v);
     generics(&o.generics, &n.generics, v);
     if style(&o.fields) != style(&n.fields) {
         v.breaking(format!(
@@ -532,10 +519,10 @@ fn structure(
 fn union(
     o: &syn::ItemUnion,
     n: &syn::ItemUnion,
-    implemented: &dyn Fn(&str) -> bool,
+    replacement: &dyn Fn(&str) -> Replacement,
     v: &mut Verdict,
 ) {
-    type_attrs(&o.attrs, &n.attrs, implemented, v);
+    type_attrs(&o.attrs, &n.attrs, replacement, v);
     generics(&o.generics, &n.generics, v);
     let (of, nf) = (
         fields(&syn::Fields::Named(o.fields.clone())),
@@ -592,10 +579,10 @@ fn compare_fields(old: &[Field], new: &[Field], constructible: bool, what: &str,
 fn enumeration(
     o: &syn::ItemEnum,
     n: &syn::ItemEnum,
-    implemented: &dyn Fn(&str) -> bool,
+    replacement: &dyn Fn(&str) -> Replacement,
     v: &mut Verdict,
 ) {
-    type_attrs(&o.attrs, &n.attrs, implemented, v);
+    type_attrs(&o.attrs, &n.attrs, replacement, v);
     generics(&o.generics, &n.generics, v);
     let exhaustive = !has_attr(&o.attrs, "non_exhaustive");
     for ov in &o.variants {
@@ -723,7 +710,7 @@ mod tests {
         let base_public = HashSet::new();
         let ctx = Context {
             base_public: &base_public,
-            head_impls: &HashSet::new(),
+            head_impls: &Impls::default(),
         };
         let b = item("t::x", kind, old, old, None);
         let h = item("t::x", kind, new, new, None);
@@ -881,7 +868,7 @@ mod tests {
             let base_public = HashSet::new();
             let ctx = Context {
                 base_public: &base_public,
-                head_impls: &HashSet::new(),
+                head_impls: &Impls::default(),
             };
             let b = item("t::f", Kind::Method, old, old, None);
             let h = item("t::f", Kind::Method, new, new, None);
@@ -912,7 +899,7 @@ mod tests {
         let base_public = HashSet::from(["t::T".to_string()]);
         let ctx = Context {
             base_public: &base_public,
-            head_impls: &HashSet::new(),
+            head_impls: &Impls::default(),
         };
         let new = |source: &str| {
             let h = item(
@@ -939,7 +926,7 @@ mod tests {
         let base_public = HashSet::new();
         let ctx = Context {
             base_public: &base_public,
-            head_impls: &HashSet::new(),
+            head_impls: &Impls::default(),
         };
         let b = item("t::f", Kind::Fn, "pub fn f()", "pub fn f() {}", None);
         let removed = classify(&ctx, Some(&b), None, &[], &[], None).unwrap();

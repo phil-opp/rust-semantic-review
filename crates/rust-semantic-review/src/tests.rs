@@ -994,6 +994,211 @@ fn a_derive_replaced_by_a_manual_impl_is_not_breaking() {
     );
 }
 
+/// The SemVer label of `S` when the head drops `derive` from its
+/// definition `def` and adds `code`. Both versions have the module `my` with
+/// a trait `Debug`.
+fn dropped_derive(derive: &str, def: &str, code: &str) -> (model::ApiLevel, String) {
+    let manifest = "[package]\nname = \"t\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep = \"1\"\n";
+    let my = "pub mod my {\n    pub trait Debug {}\n}\n";
+    let base = write_crate(&[
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", &format!("{my}#[derive({derive})]\n{def}\n")),
+    ]);
+    let head = write_crate(&[
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", &format!("{my}{def}\n{code}\n")),
+    ]);
+    let out = analyze_dirs(base.path(), head.path());
+    let api = out.items["t::S"].api.as_ref().unwrap();
+    (api.level, api.reasons.join("; "))
+}
+
+#[test]
+fn a_manual_impl_has_to_cover_what_the_derive_did() {
+    use model::ApiLevel::*;
+    let plain = "pub struct S(u8);";
+    let one = "pub struct S<T>(T);";
+    let two = "pub struct S<'a, T: Copy, U>(&'a T, U);";
+    for (derive, def, code, level) in [
+        // The same trait, however it is named.
+        ("Debug", plain, "impl std::fmt::Debug for S {}", Compatible),
+        ("Debug", plain, "impl core::fmt::Debug for S {}", Compatible),
+        (
+            "Debug",
+            plain,
+            "use std::fmt;\nimpl fmt::Debug for S {}",
+            Compatible,
+        ),
+        (
+            "std::fmt::Debug",
+            plain,
+            "impl core::fmt::Debug for S {}",
+            Compatible,
+        ),
+        ("Clone", plain, "impl Clone for S {}", Compatible),
+        // Another trait of that name.
+        ("Debug", plain, "impl my::Debug for S {}", Breaking),
+        (
+            "Debug",
+            plain,
+            "use my::Debug;\nimpl Debug for S {}",
+            Breaking,
+        ),
+        ("Debug", plain, "impl other::Debug for S {}", Unknown),
+        // Only a derived `PartialEq` allows constants as patterns.
+        ("PartialEq", plain, "impl PartialEq for S {}", Unknown),
+        ("Eq", plain, "impl Eq for S {}", Compatible),
+        // Comparing with another type is another trait.
+        ("PartialEq", plain, "impl PartialEq<u8> for S {}", Breaking),
+        (
+            "PartialOrd",
+            plain,
+            "impl PartialOrd<u8> for S {}",
+            Breaking,
+        ),
+        (
+            "PartialOrd",
+            plain,
+            "impl PartialOrd<S> for S {}",
+            Compatible,
+        ),
+        (
+            "PartialOrd",
+            one,
+            "impl<T: PartialOrd> PartialOrd<Self> for S<T> {}",
+            Compatible,
+        ),
+        (
+            "PartialOrd",
+            one,
+            "impl<T: PartialOrd> PartialOrd<S<u8>> for S<T> {}",
+            Unknown,
+        ),
+        (
+            "PartialOrd",
+            plain,
+            "impl<T> PartialOrd<T> for S {}",
+            Unknown,
+        ),
+        // The bounds of the derive, or fewer.
+        (
+            "Debug",
+            one,
+            "impl<T: std::fmt::Debug> std::fmt::Debug for S<T> {}",
+            Compatible,
+        ),
+        (
+            "Debug",
+            one,
+            "use std::fmt::{self, Debug};\nimpl<X> fmt::Debug for S<X> where X: Debug {}",
+            Compatible,
+        ),
+        (
+            "Debug",
+            one,
+            "impl<T> std::fmt::Debug for S<T> {}",
+            Compatible,
+        ),
+        (
+            "Copy",
+            one,
+            "impl<T: Clone + Copy> Copy for S<T> {}",
+            Compatible,
+        ),
+        (
+            "Debug",
+            two,
+            "impl<B, A: Copy> std::fmt::Debug for S<'_, A, B> {}",
+            Compatible,
+        ),
+        (
+            "Debug",
+            two,
+            "impl<'x, A: Copy, B> std::fmt::Debug for S<'x, A, B> {}",
+            Compatible,
+        ),
+        // Stricter ones.
+        (
+            "Debug",
+            one,
+            "impl<T: std::fmt::Display> std::fmt::Debug for S<T> {}",
+            Unknown,
+        ),
+        (
+            "Debug",
+            one,
+            "impl<T: my::Debug> std::fmt::Debug for S<T> {}",
+            Unknown,
+        ),
+        (
+            "Debug",
+            one,
+            "impl<T> std::fmt::Debug for S<T> where T: Send {}",
+            Unknown,
+        ),
+        ("Debug", one, "impl std::fmt::Debug for S<u8> {}", Unknown),
+        (
+            "Debug",
+            two,
+            "impl<T: Copy, U> std::fmt::Debug for S<'static, T, U> {}",
+            Unknown,
+        ),
+        (
+            "Debug",
+            two,
+            "impl<T: Copy> std::fmt::Debug for S<'_, T, T> {}",
+            Unknown,
+        ),
+        (
+            "Debug",
+            "pub struct S<T: ?Sized>(Box<T>);",
+            "impl<T> std::fmt::Debug for S<T> {}",
+            Unknown,
+        ),
+        // Not there in every build.
+        (
+            "Debug",
+            plain,
+            "#[cfg(feature = \"x\")] impl std::fmt::Debug for S {}",
+            Unknown,
+        ),
+        (
+            "Debug",
+            plain,
+            "#[cfg(test)] impl std::fmt::Debug for S {}",
+            Breaking,
+        ),
+        // Derives from other crates.
+        (
+            "dep::Encode",
+            plain,
+            "use dep::Encode;\nimpl Encode for S {}",
+            Compatible,
+        ),
+        (
+            "dep::Encode",
+            plain,
+            "impl dep::other::Encode for S {}",
+            Unknown,
+        ),
+        (
+            "dep::Decode",
+            one,
+            "impl<'de, T: dep::Decode<'de>> dep::Decode<'de> for S<T> {}",
+            Compatible,
+        ),
+        (
+            "dep::Decode",
+            plain,
+            "impl dep::Decode<'static> for S {}",
+            Unknown,
+        ),
+    ] {
+        let (got, reasons) = dropped_derive(derive, def, code);
+        assert_eq!(got, level, "{derive}, {def} {code}: {reasons}");
+    }
+}
+
 #[test]
 fn glob_imports_super_and_nested_files() {
     let dir = write_crate(&[
