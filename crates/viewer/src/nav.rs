@@ -568,6 +568,10 @@ fn existing(app: &App, wanted: Route) -> Route {
         Route::Module(m, a) if app.d.item(&m).is_some_and(|it| it.info.kind == Kind::Mod) => {
             Route::Module(m, a)
         }
+        // Another patch of the series added or removed the module.
+        Route::Module(..) if crate::patches::has(&app.d) => {
+            Route::Module(app.d.start_root().to_string(), None)
+        }
         Route::Module(..) => Route::Overview(None),
         // The overview lists every changed item; links to others (an
         // unchanged item that cargo-semver-checks labeled) open the module

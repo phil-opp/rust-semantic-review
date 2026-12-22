@@ -48,7 +48,8 @@ pub fn open(d: &Data, index: Option<usize>) {
 }
 
 /// The address of the page with patch `index`, from its current one: in the
-/// same view, but not at the same item, which the patch may not change.
+/// same view, and on the same module's page, but not at the same item,
+/// which the patch may not change.
 fn address(href: &str, index: Option<usize>) -> String {
     let (rest, hash) = href.split_once('#').unwrap_or((href, ""));
     let (page, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -62,8 +63,13 @@ fn address(href: &str, index: Option<usize>) -> String {
         q if q.is_empty() => q,
         q => format!("?{q}"),
     };
-    let view = hash.split('/').nth(1).unwrap_or("overview");
-    format!("{page}{query}#/{view}")
+    let mut route = hash.split('/').skip(1);
+    let view = route.next().unwrap_or("overview");
+    let module = match route.next() {
+        Some(m) if view == "module" => format!("/{m}"),
+        _ => String::new(),
+    };
+    format!("{page}{query}#/{view}{module}")
 }
 
 fn value(index: Option<usize>) -> String {
@@ -213,8 +219,11 @@ mod tests {
             format!("{page}?patch=1#/canvas")
         );
         assert_eq!(
-            address("https://x.org/r?sig=1&patch=2#/module/c", None),
-            "https://x.org/r?sig=1#/module"
+            address(
+                "https://x.org/r?sig=1&patch=2#/module/c%3A%3Am/item/c%3A%3Am%3A%3Af",
+                None
+            ),
+            "https://x.org/r?sig=1#/module/c%3A%3Am"
         );
     }
 }
