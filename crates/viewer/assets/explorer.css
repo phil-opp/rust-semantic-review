@@ -248,7 +248,7 @@ svg.lang-logo { width: 18px; height: 18px; fill: var(--muted); flex: none; trans
 .api-breaking { color: var(--removed); background: var(--removed-bg); border: 1px solid color-mix(in srgb, var(--removed) 45%, transparent); }
 .api-unknown { color: var(--changed); background: var(--changed-bg); border: 1px dashed color-mix(in srgb, var(--changed) 60%, transparent); }
 .api-compatible { color: var(--muted); background: var(--bg-alt); border: 1px dotted var(--control); }
-.api-why { margin: 0; padding-left: 18px; font-size: 13px; }
+.api-why { margin: 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
 .api-why.api-breaking, .api-why.api-unknown, .api-why.api-compatible { border: none; background: none; padding: 0 0 0 18px; display: block; cursor: auto; font: 13px var(--sans); color: var(--text); }
 .api-why.api-breaking li::marker { color: var(--removed); }
 .api-why.api-compatible { color: var(--muted); }
@@ -974,7 +974,7 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 .unsafe-why li::marker { content: "⚠ "; }
 .unsafe-why li.gone { color: var(--muted); }
 .unsafe-why li.gone::marker { content: "– "; }
-.api-list { margin: 4px 0; padding: 0; list-style: none; font-size: 14px; }
+.api-list { margin: 4px 0; padding: 0; list-style: none; font-size: 14px; overflow-wrap: anywhere; }
 .api-list li { padding: 3px 0; }
 .api-list .api { margin-right: 6px; }
 .api-list .kind { margin-right: 6px; }
