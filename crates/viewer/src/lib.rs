@@ -504,6 +504,12 @@ fn install_listeners() {
             if dom::closest(&el, "#views").is_some() {
                 nav::update_view_links(app);
             }
+            // Only the left and the middle button (and a finger) press
+            // something. The back and forward buttons are the browser's,
+            // the right one opens its menu.
+            if pev.button() > 1 {
+                return;
+            }
             // Search results are picked on press, before the input's blur hides them.
             if let Some(r) = dom::closest(&el, "#search-results [data-i]") {
                 let i = dom::data(&r, "i").and_then(|i| i.parse().ok()).unwrap_or(0);
