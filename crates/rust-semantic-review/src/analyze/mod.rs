@@ -3,6 +3,7 @@
 
 use crate::source::CrateSrc;
 pub use aliases::Expanded;
+pub(crate) use aliases::derives;
 use model::{ItemInfo, Kind, Ref, UseCtx};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
