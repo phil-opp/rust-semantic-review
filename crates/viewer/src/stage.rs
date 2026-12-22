@@ -271,7 +271,7 @@ pub fn module_note(d: &Data, m: &str) -> String {
             match h.kind {
                 model::HeldKind::ModDecl => decl = Some(&f.path),
                 model::HeldKind::ModuleDocs => docs = true,
-                model::HeldKind::ImplBlock => {}
+                model::HeldKind::ImplBlock | model::HeldKind::BlankLines => {}
             }
         }
     }

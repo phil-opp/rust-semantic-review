@@ -64,13 +64,14 @@ pub struct Diff<'a> {
 /// What stands for the unchanged lines before hunk `k`, which starts at
 /// `at` (base and head line) after the hunk that ends before head line
 /// `next`: the lines themselves, folded, if the page holds them; else a link
-/// to them on GitHub, or only where the hunk starts.
+/// to them on GitHub, or only `shown`, the number of the hunk's first line.
 fn gap_html(
     d: &Data,
     lang: &str,
     opts: &Diff,
     k: usize,
     (old_at, new_at): (usize, usize),
+    shown: usize,
     next: usize,
 ) -> String {
     let len = new_at.saturating_sub(next);
@@ -127,7 +128,7 @@ fn gap_html(
         }
         // Nothing left out before a hunk at the top of the file.
         _ if len == 0 && k == 0 => String::new(),
-        _ => format!(r#"<span class="ln skip">⋯ line {new_at}</span>"#),
+        _ => format!(r#"<span class="ln skip">⋯ line {shown}</span>"#),
     }
 }
 
@@ -214,7 +215,7 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
     // The `@` hunk the lines are in, and whether it is in a box.
     let mut at: Option<usize> = None;
     let mut boxed = false;
-    for (l, code) in lines.iter().zip(codes) {
+    for (i, (l, code)) in lines.iter().zip(codes).enumerate() {
         if l.0 == '@' {
             // The head line after the previous hunk.
             let next = new_line.max(1);
@@ -226,7 +227,13 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
             }
             let k = at.map_or(0, |k| k + 1);
             if !(opts.no_first_skip && at.is_none()) {
-                body.push_str(&gap_html(d, lang, opts, k, (old_line, new_line), next));
+                // A removed line has only a number in the base.
+                let shown = match lines.get(i + 1) {
+                    Some(l) if l.0 == '-' => old_line,
+                    _ => new_line,
+                };
+                let at = (old_line, new_line);
+                body.push_str(&gap_html(d, lang, opts, k, at, shown, next));
             }
             at = Some(k);
             if let Some(bar) = opts.hunk.and_then(|f| f(k)) {
@@ -2516,6 +2523,29 @@ mod tests {
             "{local}"
         );
         assert!(!local.contains("github.com"), "{local}");
+    }
+
+    #[test]
+    fn gaps_of_a_removed_file_have_the_numbers_of_its_lines() {
+        let l = |t: char, s: &str| SourceLine(t, s.into());
+        let hunks = [
+            l('@', "27 1"),
+            l('-', "// one"),
+            l('@', "86 1"),
+            l('-', "// two"),
+        ];
+        let d = Data::new(model::Output {
+            meta: Default::default(),
+            crates: Vec::new(),
+            items: Default::default(),
+            files: Vec::new(),
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let html = hunks_html(&d, &hunks, "text");
+        assert!(html.contains("⋯ line 86</span>"), "{html}");
+        assert!(!html.contains("line 1<"), "{html}");
     }
 
     #[test]
