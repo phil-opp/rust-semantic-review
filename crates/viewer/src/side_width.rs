@@ -62,6 +62,9 @@ pub fn install() {
         let Ok(pev) = ev.dyn_into::<PointerEvent>() else {
             return;
         };
+        if pev.button() != 0 {
+            return;
+        }
         pev.prevent_default();
         let _ = h.set_pointer_capture(pev.pointer_id());
         DRAG.with(|d| d.set(Some((f64::from(pev.client_x()), width()))));
