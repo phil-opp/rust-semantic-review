@@ -483,6 +483,11 @@ fn install_listeners() {
             with_app(|app| canvas::refit(&app.s.canvas));
         });
     }
+    dom::listen(&doc, "transitionend", |ev| {
+        if let Some(el) = dom::target_element(&ev) {
+            with_app(|app| canvas::on_transition_end(app, &el));
+        }
+    });
     dom::listen(&doc, "dblclick", |ev| {
         if let Some(el) = dom::target_element(&ev) {
             with_app(|app| {
@@ -503,6 +508,12 @@ fn install_listeners() {
             // (or its menu): what the view shows now.
             if dom::closest(&el, "#views").is_some() {
                 nav::update_view_links(app);
+            }
+            // Only the left and the middle button (and a finger) press
+            // something. The back and forward buttons are the browser's,
+            // the right one opens its menu.
+            if pev.button() > 1 {
+                return;
             }
             // Search results are picked on press, before the input's blur hides them.
             if let Some(r) = dom::closest(&el, "#search-results [data-i]") {

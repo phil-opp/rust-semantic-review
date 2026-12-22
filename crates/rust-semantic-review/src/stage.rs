@@ -1,7 +1,7 @@
-//! `stage`: a page of what `git add` would stage, the changes from the
+//! `local`: a page of what `git add` would stage, the changes from the
 //! index to the working tree, whose verdicts choose what to stage instead
 //! of making a review. The page can't write to the repository, so it hands
-//! its choices to `stage --apply` (see [`apply`]).
+//! its choices to `local --apply` (see [`apply`]).
 //!
 //! Both sides are snapshots taken with git itself, in a temporary object
 //! directory, so that taking them writes nothing to the repository: the
@@ -145,6 +145,22 @@ fn entries(out: &[u8], index: bool) -> Result<BTreeMap<String, Entry>> {
     Ok(map)
 }
 
+/// Whether `dir` is in a git repository. Only git's own "not a git
+/// repository" counts as no: other errors (no git, a repository of another
+/// user) are for the command that then runs git to report.
+pub fn in_repository(dir: &Path) -> bool {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--git-dir"])
+        // The message is matched below: not translated.
+        .env("LC_ALL", "C")
+        .output();
+    !out.is_ok_and(|o| {
+        !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("not a git repository")
+    })
+}
+
 /// `HEAD`, the index and the working tree as git trees.
 struct Snapshot {
     /// Runs git with the temporary object directory.
@@ -156,7 +172,7 @@ struct Snapshot {
     work: BTreeMap<String, Entry>,
 }
 
-fn snapshot(repo: &Path, untracked: bool, temp: &Path) -> Result<Snapshot> {
+fn snapshot(repo: &Path, untracked: bool, outputs: &[PathBuf], temp: &Path) -> Result<Snapshot> {
     let plain = Git {
         top: repo.to_path_buf(),
         env: Vec::new(),
@@ -191,7 +207,7 @@ fn snapshot(repo: &Path, untracked: bool, temp: &Path) -> Result<Snapshot> {
     git.env
         .push(("GIT_INDEX_FILE", index.clone().into_os_string()));
     // Fails on a merge conflict, which has no one version to stage onto.
-    entries(&git.run(&["ls-files", "-s", "-z"], &[])?, true)?;
+    let tracked = entries(&git.run(&["ls-files", "-s", "-z"], &[])?, true)?;
     let index_tree = git.text(&["write-tree"])?;
     let work_index = temp.join("work-index");
     if index.exists() {
@@ -200,10 +216,15 @@ fn snapshot(repo: &Path, untracked: bool, temp: &Path) -> Result<Snapshot> {
     git.env.pop();
     git.env
         .push(("GIT_INDEX_FILE", work_index.clone().into_os_string()));
-    git.run(
-        &["add", if untracked { "-A" } else { "-u" }, "--", ":/"],
-        &[],
-    )?;
+    let exclude: Vec<String> = outputs
+        .iter()
+        .filter_map(|p| path_in(&git.top, p))
+        .filter(|p| !tracked.contains_key(p))
+        .map(|p| format!(":(top,exclude,literal){p}"))
+        .collect();
+    let mut add = vec!["add", if untracked { "-A" } else { "-u" }, "--", ":/"];
+    add.extend(exclude.iter().map(String::as_str));
+    git.run(&add, &[])?;
     let work_tree = git.text(&["write-tree"])?;
     git.env.pop();
     let index_entries = git.tree(&index_tree)?;
@@ -215,6 +236,20 @@ fn snapshot(repo: &Path, untracked: bool, temp: &Path) -> Result<Snapshot> {
         index: index_entries,
         work,
     })
+}
+
+/// The path of a file in the repository at `top`, as git writes it. `None`
+/// if the file is elsewhere, or if its directory doesn't exist.
+fn path_in(top: &Path, file: &Path) -> Option<String> {
+    let file = std::path::absolute(file).ok()?;
+    let dir = file.parent()?.canonicalize().ok()?;
+    let dir = dir.strip_prefix(top.canonicalize().ok()?).ok()?;
+    let parts: Option<Vec<&str>> = dir
+        .iter()
+        .chain(file.file_name())
+        .map(|c| c.to_str())
+        .collect();
+    Some(parts?.join("/"))
 }
 
 /// The files of `HEAD`'s tree, none without a commit yet.
@@ -249,9 +284,18 @@ fn write_tree(git: &Git, tree: &BTreeMap<String, Entry>, dir: &Path) -> Result<(
 /// The checkout of a `stage` page: the index as the base, the working
 /// tree as the head. With the staged changes as a second page (from
 /// `HEAD` to the index) if there are any.
-pub fn checkout(repo: &Path, untracked: bool, trust: Trust) -> Result<Checkout> {
+///
+/// The files in `outputs`, which the tool writes, are left out unless they
+/// are tracked: else a page made in the repository would show up as an
+/// untracked file on the next one.
+pub fn checkout(
+    repo: &Path,
+    untracked: bool,
+    outputs: &[PathBuf],
+    trust: Trust,
+) -> Result<Checkout> {
     let temp = tempfile::tempdir()?;
-    let snap = snapshot(repo, untracked, temp.path())?;
+    let snap = snapshot(repo, untracked, outputs, temp.path())?;
     let tree = |name: &str| temp.path().join(name);
     let (commit_tree, base_tree, head_tree) = (tree("commit"), tree("base"), tree("head"));
     write_tree(&snap.git, &snap.index, &base_tree)?;
@@ -756,7 +800,7 @@ mod tests {
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
         let before = git(dir, &["rev-parse", "HEAD"]);
 
-        let c = checkout(dir, false, Trust::Untrusted).unwrap();
+        let c = checkout(dir, false, &[], Trust::Untrusted).unwrap();
         let paths: Vec<&str> = c.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a.txt", "gone.txt"], "untracked files are left out");
         // Taking the snapshot wrote nothing to the repository.
@@ -764,7 +808,7 @@ mod tests {
             git(dir, &["status", "--porcelain"]),
             " M a.txt\n D gone.txt\n?? new.txt\n"
         );
-        let c_all = checkout(dir, true, Trust::Untrusted).unwrap();
+        let c_all = checkout(dir, true, &[], Trust::Untrusted).unwrap();
         assert!(c_all.files.iter().any(|f| f.path == "new.txt"));
 
         let req = request(
@@ -804,7 +848,7 @@ mod tests {
 
         // An untracked file, staged in part.
         std::fs::write(dir.join("new.txt"), "keep\nlater\n").unwrap();
-        let c = checkout(dir, true, Trust::Untrusted).unwrap();
+        let c = checkout(dir, true, &[], Trust::Untrusted).unwrap();
         let req = request(
             &c,
             vec![model::StageFile {
@@ -817,7 +861,7 @@ mod tests {
         assert_eq!(git(dir, &["show", ":new.txt"]), "keep\n");
 
         // The staged changes' page: unstage all of them, in part or whole.
-        let c = checkout(dir, true, Trust::Untrusted).unwrap();
+        let c = checkout(dir, true, &[], Trust::Untrusted).unwrap();
         let staged = c.staged.as_ref().expect("staged changes");
         let paths: Vec<&str> = staged.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a.txt", "gone.txt", "new.txt"]);
@@ -853,7 +897,7 @@ mod tests {
             " M a.txt\n D gone.txt\n?? new.txt\n"
         );
         assert!(
-            checkout(dir, true, Trust::Untrusted)
+            checkout(dir, true, &[], Trust::Untrusted)
                 .unwrap()
                 .staged
                 .is_none()
@@ -864,5 +908,33 @@ mod tests {
         git(other.path(), &["init", "-q"]);
         let err = apply(other.path(), &req).unwrap_err().to_string();
         assert!(err.contains("another repository"), "{err}");
+    }
+
+    #[test]
+    fn leaves_out_the_untracked_outputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let git = Git {
+            top: dir.to_path_buf(),
+            env: Vec::new(),
+        };
+        git.run(&["init", "-q"], &[]).unwrap();
+        std::fs::create_dir(dir.join("out")).unwrap();
+        for f in ["tracked.html", "out/page.html", "page.html"] {
+            std::fs::write(dir.join(f), "1").unwrap();
+        }
+        git.run(&["add", "tracked.html"], &[]).unwrap();
+        std::fs::write(dir.join("tracked.html"), "2").unwrap();
+        let outputs = [
+            dir.join("tracked.html"),
+            dir.join("out/page.html"),
+            // Not written yet, not in the repository, not in a directory.
+            dir.join("page-staged.html"),
+            std::env::temp_dir().join("page.html"),
+            dir.join("missing/page.html"),
+        ];
+        let c = checkout(dir, true, &outputs, Trust::Untrusted).unwrap();
+        let files: Vec<&str> = c.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(files, ["page.html", "tracked.html"]);
     }
 }

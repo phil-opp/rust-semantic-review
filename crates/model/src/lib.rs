@@ -757,7 +757,7 @@ pub struct Meta {
     /// holds it. The page's permalinks point at that artifact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_url: Option<String>,
-    /// For `stage`: the page compares the git index with the working tree,
+    /// For `local`: the page compares the git index with the working tree,
     /// and its verdicts choose what to stage instead of a review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<StageMeta>,
@@ -838,7 +838,7 @@ pub struct StageBlobs {
 }
 
 /// What to stage (or unstage), as a `stage` page's command passes it to
-/// `stage --apply`.
+/// `local --apply`.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct StageRequest {
     /// [`Meta::project`] of the page, to refuse another repository.

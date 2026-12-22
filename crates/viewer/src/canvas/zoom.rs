@@ -1,11 +1,12 @@
 //! Zooming to a card by double-clicking (or double-tapping) it: the first
 //! time to a comfortable reading size, then one step closer each
-//! time, and after the closest step back to the reading size.
+//! time, and after the closest step back to the reading size. A double
+//! click on the canvas's background zooms in at the pointer.
 
 use super::{Pan, apply_pan, card_el, edges::draw_edges, events::SLOP};
 use crate::{App, dom, toast};
 use std::cell::Cell;
-use web_sys::PointerEvent;
+use web_sys::{Element, PointerEvent};
 
 /// Below this zoom a card's text is too small to read (13 pixel code is
 /// under 8 pixels), so its name is shown over it instead.
@@ -23,38 +24,55 @@ const MIN_K: f64 = 0.2;
 const MAX_K: f64 = 2.0;
 /// How much one click on the toolbar's + or − zooms.
 pub const BUTTON_STEP: f64 = 1.25;
+/// How much a double click on the background zooms in, as on maps.
+const POINT_STEP: f64 = 2.0;
 /// The longest press that still counts as a click, and the longest pause
 /// between the two clicks of a double click, in milliseconds.
 const CLICK_MS: f64 = 450.0;
 const DOUBLE_MS: f64 = 400.0;
 /// The space kept between the card and the edge of the view.
 const MARGIN: f64 = 24.0;
+/// When a glide counts as ended if the browser reports no end, in
+/// milliseconds: well after the transition of `#world.zooming`.
+const GLIDE_FALLBACK_MS: i32 = 600;
+
+/// What a double click zooms to.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Target {
+    /// The card with this group id.
+    Card(u32),
+    /// The point of the background under the pointer.
+    Point,
+}
 
 #[derive(Clone, Copy)]
 struct Press {
-    gid: u32,
+    target: Target,
     x: f64,
     y: f64,
     t: f64,
 }
 
 thread_local! {
-    /// The pointer pressed on a card and not yet lifted.
+    /// The pointer pressed on a card or the background and not yet lifted.
     static PRESS: Cell<Option<Press>> = const { Cell::new(None) };
-    /// The last click on a card, which a second one makes a
+    /// The last click on a card or the background, which a second one makes a
     /// double click.
     static CLICK: Cell<Option<Press>> = const { Cell::new(None) };
     /// The card the last double click zoomed to, and the zoom it set.
     static ZOOMED: Cell<Option<(u32, f64)>> = const { Cell::new(None) };
+    /// Counts the starts and ends of glides, so that a glide's fallback
+    /// timer does nothing once that glide ended or another one started.
+    static GLIDES: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Remembers a press on the card `gid`, which may be half of a double
-/// click. Where a press doesn't count (`gid` is `None`), it forgets the
-/// last one.
-pub fn on_press(gid: Option<u32>, ev: &PointerEvent) {
-    let gid = gid.filter(|_| ev.is_primary() && ev.button() == 0);
-    PRESS.set(gid.map(|gid| Press {
-        gid,
+/// Remembers a press on `target`, which may be half of a double click.
+/// Where a press doesn't count (`target` is `None`), it forgets the last
+/// one.
+pub fn on_press(target: Option<Target>, ev: &PointerEvent) {
+    let target = target.filter(|_| ev.is_primary() && ev.button() == 0);
+    PRESS.set(target.map(|target| Press {
+        target,
         x: ev.client_x() as f64,
         y: ev.client_y() as f64,
         t: js_sys::Date::now(),
@@ -67,9 +85,8 @@ pub fn cancel_press() {
     CLICK.set(None);
 }
 
-/// When the pointer is lifted: the card it double clicked,
-/// if it did.
-pub fn on_release(ev: &PointerEvent) -> Option<u32> {
+/// When the pointer is lifted: what it double clicked, if it did.
+pub fn on_release(ev: &PointerEvent) -> Option<Target> {
     let press = PRESS.take()?;
     if ev.type_() == "pointercancel" {
         CLICK.set(None);
@@ -86,11 +103,11 @@ pub fn on_release(ev: &PointerEvent) -> Option<u32> {
     }
     match CLICK.take() {
         Some(first)
-            if first.gid == press.gid
+            if first.target == press.target
                 && press.t - first.t < DOUBLE_MS
                 && (press.x - first.x).hypot(press.y - first.y) < 2.0 * SLOP =>
         {
-            Some(press.gid)
+            Some(press.target)
         }
         _ => {
             CLICK.set(Some(press));
@@ -199,19 +216,61 @@ pub fn zoom_to(app: &mut App, gid: u32) {
     let g = &c.groups[gi];
     c.pan = view_of(g.x, g.y, w, h, k, r.width(), r.height());
     ZOOMED.set(Some((gid, k)));
-    if let Some(world) = dom::by_id("world") {
-        dom::toggle_class(&world, "zooming", true);
-        // Connectors are placed by measuring the cards on screen, which
-        // is off while the zoom glides; draw them again once it ended.
-        dom::timeout(300, move || {
-            dom::toggle_class(&world, "zooming", false);
-            crate::with_app(|app| draw_edges(app));
-        });
-    }
+    glide();
     apply_pan(c);
     if closest && steps.len() > 1 {
         toast("Closest zoom. Double-click again to zoom back out, or use Fit");
     }
+}
+
+/// Zooms in at `x`, `y` (client coordinates), which stays where it is.
+pub fn zoom_in_at(app: &mut App, x: f64, y: f64) {
+    let Some(vp) = dom::by_id("viewport") else {
+        return;
+    };
+    let c = &mut app.s.canvas;
+    if c.pan.k >= MAX_K {
+        toast("Closest zoom. Use Fit to zoom back out");
+        return;
+    }
+    let r = vp.get_bounding_client_rect();
+    c.pan = zoomed(c.pan, POINT_STEP, x - r.left(), y - r.top());
+    glide();
+    apply_pan(c);
+}
+
+/// Makes the next change of the view glide rather than jump.
+fn glide() {
+    let Some(world) = dom::by_id("world") else {
+        return;
+    };
+    dom::toggle_class(&world, "zooming", true);
+    let glide = GLIDES.get() + 1;
+    GLIDES.set(glide);
+    // No transition runs with reduced motion, or if the view stays the same.
+    dom::timeout(GLIDE_FALLBACK_MS, move || {
+        if GLIDES.get() == glide {
+            crate::with_app(|app| end_glide(app));
+        }
+    });
+}
+
+/// When a transition ends on `el`: the end of a glide, if `el` is the
+/// canvas's world.
+pub fn on_transition_end(app: &App, el: &Element) {
+    if el.id() == "world" {
+        end_glide(app);
+    }
+}
+
+/// Connectors are placed by measuring the cards on screen, which is off
+/// while the zoom glides; draws them again once it ended.
+fn end_glide(app: &App) {
+    GLIDES.set(GLIDES.get() + 1);
+    if let Some(world) = dom::by_id("world") {
+        dom::toggle_class(&world, "zooming", false);
+    }
+    draw_edges(app);
 }
 
 #[cfg(test)]

@@ -264,6 +264,19 @@ try {
     await page.mouse.up();
     if (panning) failures.push("a press on a code block's scroll bar moves the view instead of the bar");
   }
+  // The mouse's back button is the browser's: pressing it on a card's header
+  // must not lift the card (Playwright's `mouse` has no such button).
+  const head = await card.locator(".card-h").first().boundingBox();
+  const cdp = await page.context().newCDPSession(page);
+  const back = (type, x, y, buttons) =>
+    cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "back", buttons, clickCount: 1 });
+  const place = () => card.evaluate((c) => `${c.style.left} ${c.style.top}`);
+  const [hx, hy] = [head.x + 3, head.y + 3];
+  const placed = await place();
+  await back("mousePressed", hx, hy, 8);
+  await back("mouseMoved", hx + 40, hy + 40, 8);
+  if ((await place()) !== placed) failures.push("the mouse's back button drags a card");
+  await back("mouseReleased", hx + 40, hy + 40, 0);
 } finally {
   await bars.close();
 }
