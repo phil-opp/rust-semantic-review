@@ -1754,20 +1754,21 @@ pub fn mark_together(d: &Data, id: &str) {
 }
 
 /// Whether the page is a `stage` page, whose verdicts choose what to
-/// stage: "Stage" and "Skip" instead of a review's verdicts.
+/// stage: an approved change gets staged, one with requested changes
+/// stays unstaged.
 pub fn staging() -> bool {
     REVIEW.with(|r| r.borrow().stage)
 }
 
-/// Whether the page is a `stage` page of the staged changes: "Approve"
-/// and "Unstage" instead.
+/// Whether the page is a `stage` page of the staged changes: an approved
+/// change stays staged, one with requested changes gets unstaged.
 pub fn unstaging() -> bool {
     REVIEW.with(|r| r.borrow().unstage)
 }
 
 /// Whether a unit (or hunk) is marked, up to date, with the verdict that
-/// acts on a `stage` page: "Stage", or on the staged changes' page
-/// "Unstage".
+/// acts on a `stage` page: an approval, or on the staged changes' page
+/// requested changes.
 pub fn chosen(id: &str) -> bool {
     let acts = if unstaging() {
         Verdict::Changes
@@ -2024,50 +2025,51 @@ fn actions(id: &str) -> String {
     ACTIONS.to_string()
 }
 
-/// The buttons of a `stage` page: stage or skip, without comments.
+/// The buttons of a `stage` page: those of a review, without comments.
+/// Their titles say what each does to the index.
 fn stage_actions(id: &str) -> String {
     let files = same_files(id).len();
-    let (what, scope) = if hunk_item(id).is_some() {
-        ("this change", String::new())
+    let hunks = hunks_of(id).len();
+    let is_file = id.starts_with("file:");
+    // What the buttons decide on, and what the approving one says after
+    // "Approve", as in a review.
+    let (what, label) = if hunk_item(id).is_some() {
+        ("this change", " change")
     } else if files > 0 {
-        (
-            "the change in all of them",
-            format!(
-                r#"<span class="rv-scope" title="These buttons decide for all {all} files with this change.">All {all} files:</span>"#,
-                all = files + 1
-            ),
-        )
+        ("the change in all of them", " all")
     } else {
-        let n = hunks_of(id).len();
-        let what = if id.starts_with("file:") {
-            "file"
-        } else {
-            "item"
-        };
-        if n > 1 {
-            (
-                if what == "file" {
-                    "the whole file"
-                } else {
-                    "the whole item"
-                },
-                format!(
-                    r#"<span class="rv-scope" title="These buttons decide for the whole {what}. Each change also has its own buttons.">Whole {what} ({n} changes):</span>"#
-                ),
-            )
-        } else if what == "file" {
-            ("this file", String::new())
-        } else {
-            ("this item", String::new())
+        match (is_file, hunks > 1) {
+            (true, true) => ("the whole file", " file"),
+            (true, false) => ("this file", ""),
+            (false, true) => ("the whole item", " item"),
+            (false, false) => ("this item", ""),
         }
     };
-    if unstaging() {
-        return format!(
-            r#"{scope}<button class="rv-btn approve" data-rv-act="approve" title="Keep {what} staged, and go on (a)">✓ Approve</button><button class="rv-btn changes" data-rv-act="changes" title="Unstage {what}, and go on (r)">↩ Unstage</button>"#
-        );
-    }
+    let scope = if files > 0 {
+        format!(
+            r#"<span class="rv-scope" title="These buttons decide for all {all} files with this change.">All {all} files:</span>"#,
+            all = files + 1
+        )
+    } else if hunks > 1 {
+        format!(
+            r#"<span class="rv-scope" title="These buttons decide for {what}. Each change also has its own buttons.">Whole{label} ({hunks} changes):</span>"#
+        )
+    } else {
+        String::new()
+    };
+    let (approve, changes) = if unstaging() {
+        (
+            format!("Approve: keep {what} staged"),
+            format!("Request changes: unstage {what}"),
+        )
+    } else {
+        (
+            format!("Approve: stage {what}"),
+            format!("Request changes: leave {what} unstaged"),
+        )
+    };
     format!(
-        r#"{scope}<button class="rv-btn approve" data-rv-act="approve" title="Stage {what}, and go on (a)">✓ Stage</button><button class="rv-btn changes" data-rv-act="changes" title="Leave {what} unstaged, and go on (r)">✗ Skip</button>"#
+        r#"{scope}<button class="rv-btn approve" data-rv-act="approve" title="{approve}, and go on (a)">✓ Approve{label}</button><button class="rv-btn changes" data-rv-act="changes" title="{changes}, and go on (r)">✗ Request changes</button>"#
     )
 }
 
@@ -2086,13 +2088,17 @@ fn control_inner(id: &str, m: Mark) -> String {
         Mark::Open => actions(id),
         Mark::Done => {
             let (class, label, what) = match n.verdict {
-                Verdict::Changes if unstaging() => ("changes", "↩ To unstage", "To unstage"),
-                Verdict::Approve if unstaging() => ("approved", "✓ Approved", "Stays staged"),
-                Verdict::Approve if staging() => ("approved", "✓ To stage", "To stage"),
-                Verdict::Changes if staging() => ("changes", "✗ Skipped", "Stays unstaged"),
                 Verdict::Approve => ("approved", "✓ Approved", "Approved"),
                 Verdict::Changes => ("changes", "✗ Changes requested", "You requested changes"),
                 Verdict::Comment => ("commented", "✎ Commented", "You commented"),
+            };
+            // On a `stage` page: what the verdict does to the index.
+            let effect = match n.verdict {
+                Verdict::Approve if unstaging() => ": stays staged",
+                Verdict::Changes if unstaging() => ": to unstage with Finish",
+                Verdict::Approve if staging() => ": to stage with Finish",
+                Verdict::Changes if staging() => ": stays unstaged",
+                _ => "",
             };
             let (unfolded, next) = REVIEW.with(|r| {
                 let r = r.borrow();
@@ -2103,7 +2109,7 @@ fn control_inner(id: &str, m: Mark) -> String {
                 (r.unfolded.contains(id), next)
             });
             format!(
-                r#"<button class="rv-chip {class}" data-rv-undo title="{what}. Click to remove the mark">{label}</button>{text}<button class="rv-edit" data-rv-edit title="Change the verdict or the comment">Edit</button><button class="rv-fold" data-rv-fold title="{}">{}</button>{next}"#,
+                r#"<button class="rv-chip {class}" data-rv-undo title="{what}{effect}. Click to remove the mark">{label}</button>{text}<button class="rv-edit" data-rv-edit title="Change the verdict or the comment">Edit</button><button class="rv-fold" data-rv-fold title="{}">{}</button>{next}"#,
                 if unfolded {
                     "Fold the item back to one line"
                 } else {
@@ -2276,7 +2282,8 @@ fn load_offer() -> String {
 }
 
 /// The progress and the review actions in the header: "Next" while
-/// something is left, then "Finish review…" as the main action. "Marks…",
+/// something is left, then "Finish review…" ("Finish" on a `stage` page)
+/// as the main action. "Marks…",
 /// the shortcut help and "Exit review" sit apart, in `.rv-aside`.
 pub fn update_progress() {
     update_groups();
@@ -2288,11 +2295,10 @@ pub fn update_progress() {
         ),
         Some(percent) => {
             let all = done == total;
-            let did = if staging() { "decided" } else { "reviewed" };
             let count = if all {
-                format!("✓ All {total} {did}")
+                format!("✓ All {total} reviewed")
             } else {
-                format!("{done} / {total} {did}")
+                format!("{done} / {total} reviewed")
             };
             let next = if all {
                 String::new()
@@ -2306,10 +2312,13 @@ pub fn update_progress() {
                 load = load_offer(),
                 finish = if staging() {
                     format!(
-                        r#"<button id="rv-finish" class="{}" title="Get the command that {}s what you chose">{}…</button>"#,
+                        r#"<button id="rv-finish" class="{}" title="Get the command that {}">Finish</button>"#,
                         if all { "primary" } else { "" },
-                        if unstaging() { "unstage" } else { "stage" },
-                        if unstaging() { "Unstage" } else { "Stage" },
+                        if unstaging() {
+                            "unstages what you requested changes on"
+                        } else {
+                            "stages what you approved"
+                        },
                     )
                 } else {
                     format!(

@@ -1152,8 +1152,8 @@ fn on_review_click(app: &mut App, el: &Element) -> bool {
                 dom::data(&btn, "rv-act").and_then(|a| review::Verdict::from_name(&a))
         {
             if act == review::Verdict::Approve || review::staging() {
-                // Keeps a comment written earlier. Skipping on a `stage`
-                // page needs none.
+                // Keeps a comment written earlier. Requested changes on
+                // a `stage` page need none.
                 let text = review::note(&id).text;
                 let all = dom::data(&btn, "rv-all").is_some();
                 save_verdict(app, &id, act, text, all);
@@ -1203,12 +1203,7 @@ fn on_review_click(app: &mut App, el: &Element) -> bool {
         return true;
     }
     if dom::closest(el, "#rv-finish").is_some() && review::staging() {
-        let title = if review::unstaging() {
-            "Unstage your choices"
-        } else {
-            "Stage your choices"
-        };
-        open_modal(title, &stage::dialog_html(&app.d));
+        open_modal("Finish your review", &stage::dialog_html(&app.d));
         return true;
     }
     if dom::closest(el, "#rv-finish").is_some() {

@@ -2,7 +2,11 @@
 //! stage`): which changed lines to stage, and the command that stages
 //! them with `rust-semantic-review stage --apply`.
 //!
-//! "Stage" on an item stages all of its changed lines, also the
+//! The page has the verdicts of a review: approved changes get staged, and
+//! on the page of the staged changes, those with requested changes get
+//! unstaged.
+//!
+//! Approving an item stages all of its changed lines, also the
 //! reformatted ones that a review doesn't count; on one change of it,
 //! that change's lines. A file's boxes and line hunks work the same way.
 //! A change to the imports that an item depends on (see
@@ -46,7 +50,8 @@ impl Lines {
 pub struct Plan {
     /// Per file: what to stage.
     pub files: Vec<StageFile>,
-    /// Units chosen to stage (also in part), skipped, and not decided.
+    /// Units chosen to stage (also in part), with the other verdict, and
+    /// not reviewed.
     pub staged: usize,
     pub skipped: usize,
     pub open: usize,
@@ -341,7 +346,7 @@ pub fn plan(d: &Data) -> Plan {
         let hunks = review::hunks_of(&unit);
         // Decisions on hunks come first: a unit's verdict that its hunks
         // add up to (see `review::hunks_verdict`) acts on all of them
-        // otherwise, as "Unstage" would if one hunk is unstaged.
+        // otherwise, as requested changes would if one hunk is unstaged.
         let by_hunk = hunks
             .iter()
             .any(|h| review::mark(&h.id) == Some(review::Mark::Done));
@@ -521,24 +526,32 @@ pub fn dialog_html(d: &Data) -> String {
     let p = plan(d);
     let unstage = d.out.meta.stage.as_ref().is_some_and(|s| s.staged);
     // The words for both kinds of page.
-    let (act, acted, rest, other, button) = if unstage {
-        ("unstage", "unstaged", "staged", "approved", "↩ Unstage")
+    let (act, acted, rest) = if unstage {
+        ("unstage", "unstaged", "staged")
     } else {
-        ("stage", "staged", "unstaged", "skipped", "✓ Stage")
+        ("stage", "staged", "unstaged")
     };
     let n = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
-    let mut facts = vec![
-        format!(
-            "{} to {act}",
-            n(p.staged, "item or file", "items and files")
-        ),
-        format!("{} {other}", p.skipped),
-    ];
+    let units = |k: usize| n(k, "item or file", "items and files");
+    let stay = |k: usize| if k == 1 { "stays" } else { "stay" };
+    let (chosen, other) = if unstage {
+        ("with changes requested", "approved")
+    } else {
+        ("approved", "with changes requested")
+    };
+    let mut facts = vec![format!("{} {chosen} (to {act})", units(p.staged))];
+    if p.skipped > 0 {
+        facts.push(format!(
+            "{} {other} ({} {rest})",
+            p.skipped,
+            stay(p.skipped)
+        ));
+    }
     if p.open > 0 {
         facts.push(format!(
-            "{} not decided yet, which {} {rest}",
+            "{} not reviewed yet ({} {rest})",
             p.open,
-            if p.open == 1 { "stays" } else { "stay" }
+            stay(p.open)
         ));
     }
     let left: String = p
@@ -580,9 +593,24 @@ pub fn dialog_html(d: &Data) -> String {
     } else {
         "Afterwards, <code>git diff --cached</code> shows what is staged, and <code>rust-semantic-review stage</code> makes a page of what is left."
     };
-    let action = if p.files.is_empty() {
+    let action = if p.files.is_empty() && p.staged > 0 {
+        // Such as an enum on the page only for a change to its impls.
         format!(
-            r#"<p class="sub">Nothing is chosen to {act} yet: <b>{button}</b> an item, a change or a file first.</p>"#
+            r#"<p class="sub">Nothing to {act} yet: what you {} has no {rest} lines of its own.</p>"#,
+            if unstage {
+                "requested changes on"
+            } else {
+                "approved"
+            }
+        )
+    } else if p.files.is_empty() {
+        format!(
+            r#"<p class="sub">Nothing to {act} yet: {} an item, a change or a file first.</p>"#,
+            if unstage {
+                "<b>✗ Request changes</b> on"
+            } else {
+                "<b>✓ Approve</b>"
+            }
         )
     } else {
         format!(
@@ -751,6 +779,7 @@ mod tests {
         let p = plan(&d);
         assert_eq!((p.staged, p.skipped, p.open), (0, 0, 3));
         assert!(p.files.is_empty());
+        assert!(dialog_html(&d).contains("<b>✓ Approve</b> an item"));
 
         // The function only: the import stays unstaged.
         review::set_for_test(&d, &[("c::f", Approve)]);
@@ -762,6 +791,15 @@ mod tests {
         assert_eq!((f.base.as_str(), f.head.as_str()), ("i1", "w1"));
         // `b();` replaces `a();`, the old line 4.
         assert_eq!(f.after, [Some(4)]);
+        let html = dialog_html(&d);
+        assert!(
+            html.contains("1 item or file approved (to stage)"),
+            "{html}"
+        );
+        assert!(
+            html.contains("2 not reviewed yet (stay unstaged)"),
+            "{html}"
+        );
 
         // And the import: everything, so the whole file.
         review::set_for_test(&d, &[("c::f", Approve), ("file:src/lib.rs", Approve)]);
@@ -801,7 +839,7 @@ mod tests {
         let p = plan(&d);
         assert!(p.files.is_empty());
         assert_eq!((p.staged, p.skipped, p.open), (0, 1, 2));
-        assert!(dialog_html(&d).contains("Nothing is chosen to unstage"));
+        assert!(dialog_html(&d).contains("Nothing to unstage yet"));
 
         // Unstaging the function: its lines, and where they go back to.
         review::set_for_test(&d, &[("c::f", Changes)]);
@@ -812,7 +850,10 @@ mod tests {
         assert_eq!((f.old.clone(), f.new.clone()), (vec![4], vec![5]));
         assert_eq!(f.after_old.len(), f.old.len());
         let html = dialog_html(&d);
-        assert!(html.contains("1 item or file to unstage"), "{html}");
+        assert!(
+            html.contains("1 item or file with changes requested (to unstage)"),
+            "{html}"
+        );
         assert!(html.contains("What gets unstaged"), "{html}");
         assert!(command(&d).contains("\"unstage\":true"));
     }
