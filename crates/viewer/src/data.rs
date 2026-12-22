@@ -1892,9 +1892,10 @@ impl Data {
                 .map(|r| match (split, old_side) {
                     (false, _) => {
                         let skip = match (&r.old, &r.new) {
-                            (Some(o), Some(n)) => {
-                                shared_segments(self.short_path(&o.path), self.short_path(&n.path))
-                            }
+                            (Some(o), Some(n)) => model::shared_segments(
+                                self.short_path(&o.path),
+                                self.short_path(&n.path),
+                            ),
                             _ => 0,
                         };
                         let ((old, old_path), (new, new_path)) =
@@ -2869,18 +2870,6 @@ pub fn stage_switch_html(d: &Data) -> String {
     )
 }
 
-/// How many leading path segments two paths share, keeping at least the
-/// last segment of each: `a::b::C::x` and `a::b::D::x` share `a::b`, 2.
-fn shared_segments(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<&str>, Vec<&str>) = (a.split("::").collect(), b.split("::").collect());
-    let max = a.len().min(b.len()).saturating_sub(1);
-    a.iter()
-        .zip(&b)
-        .take(max)
-        .take_while(|(x, y)| x == y)
-        .count()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2888,7 +2877,7 @@ mod tests {
 
     #[test]
     fn retarget_notes_leave_out_the_segments_both_paths_share() {
-        let shared = |a, b| shared_segments(a, b);
+        let shared = |a, b| model::shared_segments(a, b);
         assert_eq!(shared("a::b::C::x", "a::b::D::x"), 2);
         assert_eq!(shared("a::f", "a::tests::f"), 1);
         assert_eq!(shared("a::f", "b::f"), 0);

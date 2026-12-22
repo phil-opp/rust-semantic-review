@@ -256,10 +256,15 @@ pub fn structured_diff_html(
             };
             let users = field_users_html(d, of, n);
             format!(
-                r#"<li data-gs="{groups}"{}>{}{users}{docs}</li>"#,
+                r#"<li data-gs="{groups}"{}{}>{}{users}{docs}</li>"#,
                 n.change.map_or(String::new(), |c| format!(
                     r#" class="nc-{}""#,
                     change_name(c)
+                )),
+                // The full paths of a name's targets, without backticks.
+                n.full.as_ref().map_or(String::new(), |f| format!(
+                    r#" title="{}""#,
+                    esc(&f.replace('`', ""))
                 )),
                 match &n.replaced {
                     // `old` → `new` as one diff: shorter than both in full.

@@ -472,11 +472,20 @@ struct Cx<'r> {
     new_refs: &'r BTreeMap<String, Ref>,
     /// Descriptions of names found to refer to other items, for the note of
     /// the piece being diffed.
-    retargets: Vec<String>,
+    retargets: Vec<RetargetNote>,
     /// The field or variant the notes being made are about.
     member: Option<String>,
     /// The variant whose fields are being diffed, if any.
     variant: Option<String>,
+}
+
+/// The note that a name refers to another item.
+struct RetargetNote {
+    name: String,
+    /// Without the path segments that both targets share.
+    text: String,
+    /// With the full paths, if `text` leaves some out.
+    full: Option<String>,
 }
 
 /// How a type changed, for notes.
@@ -489,25 +498,36 @@ enum TypeChange {
 
 impl Cx<'_> {
     /// Names in two equal texts that refer to different items.
-    fn retargeted(&self, old: &str, new: &str) -> Vec<String> {
-        let mut out = Vec::new();
+    fn retargeted(&self, old: &str, new: &str) -> Vec<RetargetNote> {
+        let mut out: Vec<RetargetNote> = Vec::new();
         for name in path_tokens(new) {
             if !path_tokens(old).contains(&name) {
                 continue;
             }
             let o = self.old_refs.get(name).map(|r| r.path.as_str());
             let n = self.new_refs.get(name).map(|r| r.path.as_str());
-            if o != n
-                && !out
-                    .iter()
-                    .any(|d: &String| d.starts_with(&format!("`{name}` ")))
-            {
+            if o == n || out.iter().any(|d| d.name == name) {
+                continue;
+            }
+            let text = |o: Option<&str>, n: Option<&str>| {
                 let was = o.map_or("was not resolved".to_string(), |p| format!("was `{p}`"));
                 let now = n.map_or("is not resolved now".to_string(), |p| {
                     format!("now refers to `{p}`")
                 });
-                out.push(format!("`{name}` {now} ({was})"));
-            }
+                format!("`{name}` {now} ({was})")
+            };
+            let (short_o, short_n) = match (o, n) {
+                (Some(o), Some(n)) => {
+                    let (o, n) = model::without_shared_segments(o, n);
+                    (Some(o), Some(n))
+                }
+                _ => (o, n),
+            };
+            out.push(RetargetNote {
+                name: name.to_string(),
+                text: text(short_o, short_n),
+                full: (short_o != o).then(|| text(o, n)),
+            });
         }
         out
     }
@@ -526,12 +546,21 @@ impl Cx<'_> {
             text,
             groups,
             member: self.member.clone(),
+            full: None,
             docs: None,
             change: None,
             old_member: None,
             old_docs: None,
             replaced: None,
         });
+    }
+
+    /// A note that a name in `what` refers to another item.
+    fn retarget_note(&mut self, what: &str, r: RetargetNote, groups: Vec<u32>) {
+        self.note(format!("{what}: {}", r.text), groups);
+        if let Some(n) = self.notes.last_mut() {
+            n.full = r.full;
+        }
     }
 
     /// A note about a piece that was added or removed.
@@ -646,7 +675,7 @@ impl Cx<'_> {
                             // Mark just the name, inside the type.
                             let (spans, groups, _) = self.piece(old, new, op, np);
                             for r in std::mem::take(&mut self.retargets) {
-                                self.note(format!("{what}: {r}"), groups.clone());
+                                self.retarget_note(&what, r, groups.clone());
                             }
                             edits.push(Edit {
                                 range: np.range.clone(),
@@ -669,7 +698,7 @@ impl Cx<'_> {
                             ],
                         });
                         for c in changed {
-                            self.note(format!("{what}: {c}"), vec![g]);
+                            self.retarget_note(&what, c, vec![g]);
                         }
                         continue;
                     }
@@ -719,7 +748,7 @@ impl Cx<'_> {
                         }
                     }
                     for r in std::mem::take(&mut self.retargets) {
-                        self.note(format!("{what}: {r}"), groups.clone());
+                        self.retarget_note(&what, r, groups.clone());
                     }
                     edits.push(Edit {
                         range: np.range.clone(),
@@ -1355,8 +1384,12 @@ mod tests {
             notes(&d),
             [
                 "parameter `x: u8` added",
-                "return type: `Error` now refers to `c::b::Error` (was `c::a::Error`)"
+                "return type: `Error` now refers to `b::Error` (was `a::Error`)"
             ]
+        );
+        assert_eq!(
+            d.notes[1].full.as_deref(),
+            Some("`Error` now refers to `c::b::Error` (was `c::a::Error`)")
         );
     }
 
