@@ -483,6 +483,11 @@ fn install_listeners() {
             with_app(|app| canvas::refit(&app.s.canvas));
         });
     }
+    dom::listen(&doc, "transitionend", |ev| {
+        if let Some(el) = dom::target_element(&ev) {
+            with_app(|app| canvas::on_transition_end(app, &el));
+        }
+    });
     dom::listen(&doc, "dblclick", |ev| {
         if let Some(el) = dom::target_element(&ev) {
             with_app(|app| {

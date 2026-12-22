@@ -37,6 +37,7 @@ pub use layout::{show_impact, show_items, show_module_graph};
 pub use open::{open, open_for_review, reveal_item};
 pub use preview::html as preview_html;
 pub use undo::{Saved, after_change, before_change, restore, save, undo};
+pub use zoom::on_transition_end;
 
 use card::card_html;
 
