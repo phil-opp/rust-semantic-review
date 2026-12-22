@@ -2616,6 +2616,155 @@ fn leftover_blank_lines_go_with_the_items_next_to_them() {
     assert_eq!(only_blank.count, 1, "{:#?}", only_blank.held);
 }
 
+/// On a `stage` page, a private import that only follows items to where
+/// they moved is staged with them; other changes of imports that no item
+/// needs are summed up.
+#[test]
+fn imports_of_moved_items() {
+    let gauge = |name: &str, op: &str| {
+        format!(
+            "pub struct {name} {{\n    pub level: f32,\n    pub count: u32,\n}}\n\nimpl {name} {{\n    pub fn add(&mut self, reading: f32) {{\n        self.count += 1;\n        self.level = self.level.{op}(reading);\n    }}\n}}\n"
+        )
+    };
+    let (peak, low) = (gauge("PeakGauge", "max"), gauge("LowGauge", "min"));
+    let store = "pub struct Store;\npub struct Backup;\n";
+    let outside = |old: &str, new: &str| {
+        let base = write_crate(&[
+            (
+                "src/lib.rs",
+                "pub mod store;\npub mod peak;\npub mod low;\npub mod panel;\n",
+            ),
+            ("src/store.rs", store),
+            ("src/peak.rs", &peak),
+            ("src/low.rs", &low),
+            ("src/panel.rs", old),
+        ]);
+        let head = write_crate(&[
+            (
+                "src/lib.rs",
+                "pub mod store;\npub mod gauges;\npub mod panel;\n",
+            ),
+            ("src/store.rs", store),
+            ("src/gauges.rs", &format!("{peak}\n{low}")),
+            ("src/panel.rs", new),
+        ]);
+        let checkout =
+            crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+        let mut out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+        let path = "src/panel.rs";
+        let mut f = out.files.iter().find(|f| f.path == path).unwrap().clone();
+        // As `stage` makes them.
+        crate::attach_blank_lines(&mut out.items, path, (old, new));
+        let (o, n) = crate::item_lines(out.items.values(), path);
+        f.hunks = crate::files::hunks_apart(old, new, &o, &n);
+        crate::files::outside_items(&f, out.items.values(), (old, new), true)
+    };
+    let user = "\npub fn show(p: &PeakGauge, l: &LowGauge, _: &Store) -> f32 {\n    p.level + l.level\n}\n";
+    let old = format!(
+        "use super::{{\n    store::Store, peak::PeakGauge,\n    low::LowGauge,\n}};\n{user}"
+    );
+    // Only the paths of the moved items changed, and how the lines wrap.
+    let new = format!(
+        "use super::{{\n    store::Store,\n    gauges::{{LowGauge, PeakGauge}},\n}};\n{user}"
+    );
+    let moved = outside(&old, &new);
+    assert_eq!(moved.count, 0, "{:#?}", moved.hunks);
+    assert!(moved.hunks.is_empty() && moved.only_imports.is_none());
+    let [import] = &moved.imports[..] else {
+        panic!("{:#?}", moved.imports);
+    };
+    assert_eq!(
+        import.items,
+        ["t::gauges::PeakGauge", "t::gauges::LowGauge"]
+    );
+    assert_eq!(
+        (&import.old[..], &import.new[..]),
+        (&[2, 3][..], &[2, 3][..])
+    );
+
+    // The outer line of the declaration changed, not those of the names.
+    let two = |module: &str| {
+        format!("use crate::{module}::{{\n    PeakGauge,\n}};\nfn f(_: &PeakGauge) {{}}\n")
+    };
+    let moved = outside(&two("peak"), &two("gauges"));
+    assert_eq!(moved.count, 0, "{:#?}", moved.hunks);
+
+    // Another name that no item uses: shown, in one line.
+    let more = new.replace("    store::Store,", "    store::{Backup, Store},");
+    let more = outside(&old, &more);
+    assert_eq!(more.count, 4, "{:#?}", more.hunks);
+    let imports = more.only_imports.unwrap();
+    assert_eq!(imports.added, ["Backup"]);
+    assert!(imports.removed.is_empty() && imports.edited.is_empty());
+    let gauges = "gauges".to_string();
+    assert_eq!(
+        imports.repathed,
+        [
+            ("LowGauge".to_string(), format!("super::{gauges}")),
+            ("PeakGauge".to_string(), format!("super::{gauges}")),
+        ]
+    );
+    // Attributes, and the same import written differently.
+    let edited = outside(
+        "use super::store::Store;\nuse crate::store::Backup;\n",
+        "#[cfg(test)]\nuse super::store::Store;\nuse super::store::Backup;\n",
+    );
+    let imports = edited.only_imports.unwrap();
+    assert_eq!(imports.edited, ["Store"]);
+    assert!(imports.added.is_empty() && imports.repathed.is_empty());
+
+    // A re-export can change the public API: always shown as it is.
+    let public = outside(
+        "pub use super::peak::PeakGauge;\n",
+        "pub use super::gauges::PeakGauge;\n",
+    );
+    assert_eq!(public.count, 2, "{:#?}", public.hunks);
+    assert!(public.only_imports.is_none());
+    // Code next to the import: no summary of the imports alone.
+    let code = outside(
+        "use super::store::Store;\n",
+        "use super::store::Backup;\n// Panels.\n",
+    );
+    assert!(code.count > 0 && code.only_imports.is_none());
+}
+
+/// On a `stage` page, a module whose items all moved leaves nothing behind:
+/// its `use` lines and its declaration go with all of its items together.
+#[test]
+fn a_moved_module_leaves_no_lines_outside_items() {
+    let code = "use std::collections::BTreeMap;\nuse std::io::Write;\n\npub struct Log {\n    pub lines: BTreeMap<u32, String>,\n    pub level: u8,\n}\n\npub fn save(log: &Log, out: &mut Vec<u8>) {\n    for (at, line) in &log.lines {\n        writeln!(out, \"{at}: {line}\").unwrap();\n    }\n}\n";
+    let (old_lib, new_lib) = ("mod log;\n", "mod journal;\n");
+    let (base, head) = (
+        write_crate(&[("src/lib.rs", old_lib), ("src/log.rs", code)]),
+        write_crate(&[("src/lib.rs", new_lib), ("src/journal.rs", code)]),
+    );
+    let checkout =
+        crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+    let mut out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+    let mut outside = |path: &str, old: &str, new: &str| {
+        let mut f = out.files.iter().find(|f| f.path == path).unwrap().clone();
+        // As `stage` makes them.
+        crate::attach_blank_lines(&mut out.items, path, (old, new));
+        let (o, n) = crate::item_lines(out.items.values(), path);
+        f.hunks = crate::files::hunks_apart(old, new, &o, &n);
+        crate::files::outside_items(&f, out.items.values(), (old, new), true)
+    };
+    let items = ["t::journal::Log", "t::journal::save"];
+    let old = outside("src/log.rs", code, "");
+    assert_eq!(old.count, 0, "{:#?}", old.hunks);
+    let imports = &old.held[0];
+    assert_eq!(imports.kind, model::HeldKind::Imports);
+    assert_eq!((&imports.old[..], imports.all), (&[1, 2][..], true));
+    assert_eq!(imports.items, items);
+    let lib = outside("src/lib.rs", old_lib, new_lib);
+    assert_eq!(lib.count, 0, "{:#?}", lib.hunks);
+    let decls: Vec<(&str, bool)> = (lib.held.iter())
+        .map(|h| (h.module.as_deref().unwrap(), h.all))
+        .collect();
+    assert_eq!(decls, [("t::journal", false), ("t::log", true)]);
+    assert!(lib.held.iter().all(|h| h.items == items));
+}
+
 #[test]
 fn mutual_glob_imports_stay_fast() {
     let n = 10;
