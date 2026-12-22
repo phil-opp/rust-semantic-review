@@ -6,7 +6,7 @@
 use super::{Pan, apply_pan, card_el, edges::draw_edges, events::SLOP};
 use crate::{App, dom, toast};
 use std::cell::Cell;
-use web_sys::PointerEvent;
+use web_sys::{Element, PointerEvent};
 
 /// Below this zoom a card's text is too small to read (13 pixel code is
 /// under 8 pixels), so its name is shown over it instead.
@@ -32,6 +32,9 @@ const CLICK_MS: f64 = 450.0;
 const DOUBLE_MS: f64 = 400.0;
 /// The space kept between the card and the edge of the view.
 const MARGIN: f64 = 24.0;
+/// When a glide counts as ended if the browser reports no end, in
+/// milliseconds: well after the transition of `#world.zooming`.
+const GLIDE_FALLBACK_MS: i32 = 600;
 
 /// What a double click zooms to.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,6 +61,9 @@ thread_local! {
     static CLICK: Cell<Option<Press>> = const { Cell::new(None) };
     /// The card the last double click zoomed to, and the zoom it set.
     static ZOOMED: Cell<Option<(u32, f64)>> = const { Cell::new(None) };
+    /// Counts the starts and ends of glides, so that a glide's fallback
+    /// timer does nothing once that glide ended or another one started.
+    static GLIDES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Remembers a press on `target`, which may be half of a double click.
@@ -239,12 +245,32 @@ fn glide() {
         return;
     };
     dom::toggle_class(&world, "zooming", true);
-    // Connectors are placed by measuring the cards on screen, which is off
-    // while the zoom glides; draw them again once it ended.
-    dom::timeout(300, move || {
-        dom::toggle_class(&world, "zooming", false);
-        crate::with_app(|app| draw_edges(app));
+    let glide = GLIDES.get() + 1;
+    GLIDES.set(glide);
+    // No transition runs with reduced motion, or if the view stays the same.
+    dom::timeout(GLIDE_FALLBACK_MS, move || {
+        if GLIDES.get() == glide {
+            crate::with_app(|app| end_glide(app));
+        }
     });
+}
+
+/// When a transition ends on `el`: the end of a glide, if `el` is the
+/// canvas's world.
+pub fn on_transition_end(app: &App, el: &Element) {
+    if el.id() == "world" {
+        end_glide(app);
+    }
+}
+
+/// Connectors are placed by measuring the cards on screen, which is off
+/// while the zoom glides; draws them again once it ended.
+fn end_glide(app: &App) {
+    GLIDES.set(GLIDES.get() + 1);
+    if let Some(world) = dom::by_id("world") {
+        dom::toggle_class(&world, "zooming", false);
+    }
+    draw_edges(app);
 }
 
 #[cfg(test)]
