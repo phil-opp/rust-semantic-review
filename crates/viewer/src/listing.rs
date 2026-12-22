@@ -286,11 +286,14 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> (String, String) {
 }
 
 fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
-    // The module of all of a graph's items: its heading names it with the
-    // roots, so the cards leave it out.
-    let module = match s.part {
-        Part::Graph(_) => shared_module(d, s),
-        _ => None,
+    // The module that most items are in is named once, and the cards show
+    // only where an item is somewhere else.
+    let modules = match s.part {
+        // A graph's heading or call tree names the module of all its items.
+        Part::Graph(_) if shared_module(d, s).is_some() => Modules::Hidden,
+        // Under the heading of their module or integration test.
+        Part::Tests => Modules::Hidden,
+        _ => base_module(d, s).map_or(Modules::Full, Modules::Near),
     };
     // Each function's caller in the graph, named on top of its card.
     let callers: HashMap<&str, String> = match s.part {
@@ -318,7 +321,7 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
         _ => HashSet::new(),
     };
     // Tests that reach no graph are under the heading of their module or
-    // integration test, so their cards leave the module out.
+    // integration test.
     let by_module = s.part == Part::Tests;
     let mut last_module: Option<String> = None;
     // A graph's types and constants, functions and tests, each under a
@@ -374,9 +377,15 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
                     let paths = crate::impact::impact(d, id).paths;
                     !paths.is_empty() && paths.iter().all(|p| starts.contains(&p[0]))
                 });
-            sub + &heading + &group_html(d, g, &callers, module.is_none() && !by_module, above)
+            sub + &heading + &group_html(d, g, &callers, modules, above)
         })
         .collect();
+    if let Modules::Near(base) = modules {
+        groups = format!(
+            r#"<div class="cgi-base">Items are in <code>{}</code>, unless their name starts with another path.</div>"#,
+            esc_name(d.short_path(base))
+        ) + &groups;
+    }
     // The graph's structure, under the heading, so that the section can be
     // read without going back to the summaries.
     if let Part::Graph(i) = s.part {
@@ -678,7 +687,7 @@ fn group_html(
     d: &Data,
     ids: &[String],
     callers: &HashMap<&str, String>,
-    with_module: bool,
+    modules: Modules,
     reach_above: bool,
 ) -> String {
     let rows: Vec<String> = ids
@@ -689,13 +698,15 @@ fn group_html(
                 return String::new();
             };
             let caller = callers.get(it.info.id.as_str()).map_or("", String::as_str);
+            let module = modules.prefix(d, it);
+            let module = module.as_deref();
             let lead = format!("{caller}{}", trait_line_html(d, it, &ids[..k]));
             if k == 0 {
                 // On top of the group's card.
-                lead + &row_html(d, it, false, with_module, "")
+                lead + &row_html(d, it, false, module, "")
             } else {
                 // A member's: inside its own card, not between the cards.
-                row_html(d, it, true, with_module, &lead)
+                row_html(d, it, true, module, &lead)
             }
         })
         .collect();
@@ -908,11 +919,11 @@ fn fill(placeholder: &Element) {
     placeholder.set_outer_html(&html.unwrap_or_default());
 }
 
-fn row_html(d: &Data, it: &Item, member: bool, with_module: bool, lead: &str) -> String {
+fn row_html(d: &Data, it: &Item, member: bool, module: Option<&str>, lead: &str) -> String {
     if it.info.kind == Kind::Impl {
         return lead.to_string() + &crate::pages::impl_line(d, it, true);
     }
-    crate::pages::overview_row(d, it, member, with_module, lead)
+    crate::pages::overview_row(d, it, member, module, lead)
 }
 
 /// The module that all items of section `s` are in, if they share one and
@@ -928,6 +939,106 @@ fn shared_module<'a>(d: &'a Data, s: &Section) -> Option<&'a str> {
         .all(|it| it.info.module == m)
         .then(|| d.item(m).map(|it| it.info.id.as_str()))
         .flatten()
+}
+
+/// How the titles of a section's items show their modules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Modules<'a> {
+    /// Not at all: a heading names the module.
+    Hidden,
+    /// Each with its path.
+    Full,
+    /// Relative to this module, which is named above the items: nothing
+    /// for its own items (see [`path_near`]).
+    Near(&'a str),
+}
+
+impl Modules<'_> {
+    /// What the title of `it` has before the name, without the last `::`.
+    fn prefix(self, d: &Data, it: &Item) -> Option<String> {
+        let m = it.info.module.as_str();
+        match self {
+            _ if it.info.kind == Kind::Mod => None,
+            Modules::Hidden => None,
+            Modules::Full => {
+                let root = d.item(m).is_some_and(|m| d.is_root(m));
+                (!root).then(|| d.short_path(m).to_string())
+            }
+            Modules::Near(base) => path_near(m, base),
+        }
+    }
+}
+
+/// Module `m`'s path for the title of an item near module `base`, written
+/// as in the graph's call tree above (see `graphs::elsewhere`): `None` for
+/// `base` itself, the path within the crate ("`parser::env`") or, where that
+/// has fewer segments, relative to `base` ("`super::env`"), and the path
+/// with its crate for a module of another crate. The crate root is "`crate`",
+/// since a bare name stands for an item of `base`.
+fn path_near(m: &str, base: &str) -> Option<String> {
+    use crate::graphs::{crate_of, relative_path};
+    let k = crate_of(m);
+    if m == base {
+        return None;
+    }
+    if k != crate_of(base) {
+        return Some(m.to_string());
+    }
+    let Some(path) = m.strip_prefix(k).and_then(|r| r.strip_prefix("::")) else {
+        return Some("crate".to_string());
+    };
+    let relative = relative_path(m, base).filter(|r| segments(r) < segments(path));
+    Some(relative.unwrap_or_else(|| path.to_string()))
+}
+
+fn segments(path: &str) -> usize {
+    path.split("::").count()
+}
+
+/// The module to show the paths of section `s`'s items relative to: of
+/// the modules that hold more than half of the items (also in their
+/// submodules), the one that leaves the least to show. An item far away
+/// from the others thus gets a longer path without making theirs longer.
+/// `None` if the full paths have no more segments in total.
+fn base_module<'a>(d: &'a Data, s: &'a Section) -> Option<&'a str> {
+    let modules: Vec<&str> = s
+        .groups
+        .iter()
+        .flatten()
+        .filter_map(|id| d.item(id))
+        // The others' titles show no module.
+        .filter(|it| !matches!(it.info.kind, Kind::Mod | Kind::Impl))
+        .map(|it| it.info.module.as_str())
+        .collect();
+    let root = |m: &str| !m.contains("::");
+    // Each module with those it is in, but no crate roots.
+    let mut candidates: Vec<&str> = modules
+        .iter()
+        .flat_map(|m| std::iter::successors(Some(*m), |m| Some(m.rsplit_once("::")?.0)))
+        .filter(|m| !root(m))
+        .collect();
+    candidates.sort();
+    candidates.dedup();
+    let within = |m: &str, base: &str| {
+        m.strip_prefix(base)
+            .is_some_and(|r| r.is_empty() || r.starts_with("::"))
+    };
+    let full: usize = modules
+        .iter()
+        .filter(|m| !root(m))
+        .map(|m| segments(d.short_path(m)))
+        .sum();
+    candidates
+        .into_iter()
+        .filter(|base| modules.iter().filter(|m| within(m, base)).count() * 2 > modules.len())
+        .map(|base| {
+            let left = modules.iter().filter_map(|m| path_near(m, base));
+            let left: usize = left.map(|p| segments(&p)).sum();
+            (left + segments(d.short_path(base)), base)
+        })
+        .min()
+        .filter(|(shown, _)| *shown < full)
+        .map(|(_, base)| base)
 }
 
 #[cfg(test)]
@@ -1081,6 +1192,73 @@ mod tests {
             .collect();
         use Group::*;
         assert_eq!(kinds, [Types, Types, Functions, Functions, Tests]);
+    }
+
+    /// Most items share a module: it is named once, and one far away
+    /// doesn't make the others' paths long again.
+    #[test]
+    fn paths_are_relative_to_the_module_of_most_items() {
+        let at = |ids: &[&str]| {
+            let items = ids.iter().map(|id| {
+                let mut it = item(id, Kind::Fn, Status::Added, &[]);
+                it.1.info.module = id.rsplit_once("::").unwrap().0.into();
+                it
+            });
+            let d = data(items.collect());
+            let s = Section {
+                part: Part::Other,
+                groups: ids.iter().map(|id| vec![id.to_string()]).collect(),
+            };
+            let base = base_module(&d, &s).map(str::to_string);
+            let modules = base.as_deref().map_or(Modules::Full, Modules::Near);
+            let prefixes: Vec<String> = ids
+                .iter()
+                .map(|id| modules.prefix(&d, d.item(id).unwrap()).unwrap_or_default())
+                .collect();
+            (base, prefixes)
+        };
+        let (base, prefixes) = at(&[
+            "c::store::disk::cache::load",
+            "c::store::disk::cache::save",
+            "c::store::disk::cache::lru::evict",
+            "c::store::disk::index::find",
+            "c::cli::args::parse",
+            "c::main",
+            "c::store::disk::cache::clear",
+            "c::store::disk::cache::open",
+            "other::disk::open",
+        ]);
+        assert_eq!(base.as_deref(), Some("c::store::disk::cache"));
+        assert_eq!(
+            prefixes,
+            [
+                "",
+                "",
+                "self::lru",
+                "super::index",
+                "cli::args",
+                "crate",
+                "",
+                "",
+                "other::disk"
+            ]
+        );
+        // No module holds most of them, but one is around most.
+        let (base, prefixes) = at(&["c::a::b::d::x::f", "c::a::b::d::y::g", "c::a::b::d::z::h"]);
+        assert_eq!(base.as_deref(), Some("c::a::b::d"));
+        assert_eq!(prefixes, ["self::x", "self::y", "self::z"]);
+        // Not `super::span`, which is no shorter.
+        let (_, prefixes) = at(&[
+            "c::parsing::expr::f",
+            "c::parsing::expr::g",
+            "c::parsing::span::h",
+        ]);
+        assert_eq!(prefixes, ["", "", "parsing::span"]);
+        // Nothing to gain: one item, or no module in common.
+        assert_eq!(at(&["c::a::b::f"]).0, None);
+        let (base, prefixes) = at(&["c::a::f", "c::b::g", "c::h"]);
+        assert_eq!(base, None);
+        assert_eq!(prefixes, ["a", "b", "c"]);
     }
 
     #[test]

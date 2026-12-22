@@ -903,12 +903,22 @@ impl Data {
         }
     }
 
-    pub fn title_html(&self, it: &Item, with_module: bool) -> String {
-        let prefix = (with_module
-            && it.info.kind != Kind::Mod
-            && !self.item(&it.info.module).is_some_and(|m| self.is_root(m)))
-        .then(|| self.short_path(&it.info.module));
+    /// An item's title, with `prefix` (its module, say) dimmed before the
+    /// name.
+    pub fn title_html(&self, it: &Item, prefix: Option<&str>) -> String {
         self.title_html_with(it, prefix, false)
+    }
+
+    /// An item's name with its whole module path, for tooltips:
+    /// `core::lexer::Token::new`, or `<Token as Display>::fmt in
+    /// core::lexer` for an item of a trait impl.
+    pub fn full_name(&self, it: &Item) -> String {
+        let m = &it.info.module;
+        match self.qualified_name(it) {
+            Some(q) => format!("{q} in {m}"),
+            None if it.info.kind == Kind::Mod => it.info.id.clone(),
+            None => format!("{m}::{}", self.display_name(it)),
+        }
     }
 
     /// The type or trait that item `it` is a member of, if it has an item
@@ -938,16 +948,16 @@ impl Data {
         let prefix = prefix.map_or(String::new(), |p| {
             format!(r#"<span class="dim">{}::</span>"#, esc_name(p))
         });
-        // The trait of a trait impl's item, dimmed after its name, with
-        // the qualified path as the tooltip.
-        let (name, tr, title) = match (self.impl_member_name(it), self.qualified_name(it)) {
-            (Some((name, Some(tr))), Some(q)) => (
+        // The trait of a trait impl's item, dimmed after its name.
+        let (name, tr) = match self.impl_member_name(it) {
+            Some((name, Some(tr))) => (
                 name,
                 format!(r#" <span class="dim">({})</span>"#, esc_name(&tr)),
-                format!(r#" title="{}""#, esc(&q)),
             ),
-            _ => (self.display_name(it), String::new(), String::new()),
+            _ => (self.display_name(it), String::new()),
         };
+        // The prefix can be a part of the module's path, or missing.
+        let title = esc(&self.full_name(it));
         let owner = self.owner(it).filter(|_| link_owner);
         let name = match (owner, name.strip_suffix(&format!("::{}", it.info.name))) {
             (Some(o), Some(of)) => format!(
@@ -961,7 +971,7 @@ impl Data {
             _ => esc_name(&name),
         };
         format!(
-            r#"<span class="title-name"{title}>{prefix}<span class="k-{}">{name}</span>{tr}</span>"#,
+            r#"<span class="title-name" title="{title}">{prefix}<span class="k-{}">{name}</span>{tr}</span>"#,
             it.info.kind.css(),
         )
     }
@@ -3239,6 +3249,7 @@ mod tests {
                 kind,
                 name: name.to_string(),
                 parent: parent.map(str::to_string),
+                module: "c".to_string(),
                 sig: sig.to_string(),
                 self_ty: (kind == Kind::Impl).then(|| "c::Key".to_string()),
                 ..Default::default()
@@ -3292,9 +3303,9 @@ mod tests {
             d.qualified_name(from).as_deref(),
             Some("<Key as From<Raw>>::from")
         );
-        let html = d.title_html(from, false);
+        let html = d.title_html(from, None);
         assert!(
-            html.contains(r#"title="&lt;Key as From&lt;Raw&gt;&gt;::from""#),
+            html.contains(r#"title="&lt;Key as From&lt;Raw&gt;&gt;::from in c""#),
             "{html}"
         );
         let new = d.item("c::Key::<impl>::new").unwrap();
