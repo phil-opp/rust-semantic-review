@@ -2,7 +2,7 @@
 
 use super::open::Related;
 use super::{Canvas, Group};
-use crate::code::{Links, code_html, esc};
+use crate::code::esc;
 use crate::data::{Data, DocsFold, changed, kind_order};
 use crate::impact::CardImpact;
 use model::{Item, Kind, Status, UseCtx};
@@ -436,7 +436,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         .map(|h| {
             format!(
                 r#"<div class="card-impl">{}</div>"#,
-                code_html(d, h, Links::None)
+                crate::pages::member_impl_html(d, it, h)
             )
         })
         .unwrap_or_default();
@@ -479,7 +479,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         g.x,
         g.y,
         it.info.kind.label(),
-        d.title_html_with(it, prefix.as_deref()),
+        d.title_html_with(it, prefix.as_deref(), true),
         d.vis_html(it),
         d.status_html(it),
         crate::unsafety::tag(it),
