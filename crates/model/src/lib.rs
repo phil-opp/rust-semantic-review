@@ -137,7 +137,7 @@ pub struct Use {
 }
 
 /// Everything known about an item on one side (base or head) of a PR.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ItemInfo {
     pub id: String,
     pub kind: Kind,
@@ -243,7 +243,7 @@ impl Status {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Debug, Clone)]
+#[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
 pub struct Changes {
     pub signature: bool,
     pub body: bool,
@@ -570,7 +570,7 @@ pub struct Retarget {
 }
 
 /// An item as compared between base and head.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct Item {
     /// Head data, or base data for removed items.
     #[serde(flatten)]
@@ -765,6 +765,37 @@ pub struct Meta {
     /// checked against, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisory_db: Option<AdvisoryDb>,
+    /// For a series of patches (`patch` with several files): which of its
+    /// comparisons this is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<Series>,
+}
+
+/// A page of a series of patches holds several comparisons: the whole
+/// series, and each patch with the tree that the patches before it left.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct Series {
+    /// The patch that this comparison shows, as an index in `patches`;
+    /// `None` for the whole series.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<usize>,
+    /// All of its patches, in the order they were applied.
+    pub patches: Vec<Patch>,
+}
+
+/// One patch file of a [`Series`].
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct Patch {
+    /// The file's name.
+    pub file: String,
+    /// The subject of its commit; the file's name if it has none or holds
+    /// several commits.
+    pub title: String,
+    /// The rest of the commit's message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
 }
 
 /// A copy of the RustSec advisory database.
@@ -1132,6 +1163,69 @@ pub struct Output {
     /// What cargo-semver-checks found, if it was run (`--semver-checks`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semver_checks: Option<SemverChecks>,
+}
+
+/// One patch's comparison in the page of a [`Series`], without what it has
+/// in common with the whole series' one: most items of a large workspace
+/// are the same in every comparison, and repeating them would make the
+/// page several times as large.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct OutputDelta {
+    /// The comparison, with only those items and externals that the whole
+    /// series' one doesn't have or has differently.
+    pub output: Output,
+    /// The items that only the whole series' comparison has.
+    pub without_items: Vec<String>,
+    pub without_externals: Vec<String>,
+}
+
+impl OutputDelta {
+    /// Leaves out what `output` has in common with `whole`.
+    pub fn new(whole: &Output, mut output: Output) -> Self {
+        fn split<T: PartialEq>(
+            whole: &BTreeMap<String, T>,
+            own: &mut BTreeMap<String, T>,
+        ) -> Vec<String> {
+            let without = whole
+                .keys()
+                .filter(|id| !own.contains_key(*id))
+                .cloned()
+                .collect();
+            own.retain(|id, it| whole.get(id) != Some(it));
+            without
+        }
+        let without_items = split(&whole.items, &mut output.items);
+        let without_externals = split(&whole.externals, &mut output.externals);
+        OutputDelta {
+            output,
+            without_items,
+            without_externals,
+        }
+    }
+
+    /// The patch's whole comparison again, from the one it was made with.
+    pub fn apply(self, whole: Output) -> Output {
+        fn join<T>(
+            mut whole: BTreeMap<String, T>,
+            own: BTreeMap<String, T>,
+            without: &[String],
+        ) -> BTreeMap<String, T> {
+            for id in without {
+                whole.remove(id);
+            }
+            whole.extend(own);
+            whole
+        }
+        Output {
+            items: join(whole.items, self.output.items, &self.without_items),
+            externals: join(
+                whole.externals,
+                self.output.externals,
+                &self.without_externals,
+            ),
+            ..self.output
+        }
+    }
 }
 
 /// A run of cargo-semver-checks on the two versions. Its findings are

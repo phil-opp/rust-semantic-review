@@ -110,6 +110,7 @@ rust-semantic-review pr rust-lang/log#613   # needs git; gh adds the title and r
 rust-semantic-review git path/to/repo main my-branch
 rust-semantic-review dirs fixtures/demo/base fixtures/demo/head   # the demo, from a clone
 rust-semantic-review patch fix.patch --repo path/to/repo   # a patch file applied to HEAD, in a temporary clone
+rust-semantic-review patch series/*.patch                  # a series of patches, to review one by one
 rust-semantic-review stage path/to/repo   # choose what to stage, like `git add -p`, and what to unstage
 ```
 

@@ -330,7 +330,7 @@ pub fn cheat_sheet_html() -> String {
                 ("n / p", "Next / previous change (hunk) of the item"),
                 (
                     "] / [",
-                    "Next / previous commit, with the Commits menu in the header",
+                    "Next / previous commit or patch, with the Commits or Patches menu in the header",
                 ),
                 (
                     "Enter",

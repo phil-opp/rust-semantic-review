@@ -156,20 +156,26 @@ enum Input {
     },
     /// Two directories with the old and new source tree.
     Dirs { base: PathBuf, head: PathBuf },
-    /// A patch file applied to a local repository.
+    /// A patch file, or a series of them, applied to a local repository.
     ///
-    /// The file may hold emails from `git format-patch` (also GitHub's
+    /// A file may hold emails from `git format-patch` (also GitHub's
     /// `.patch` URLs), applied with `git am`, or a plain diff, applied with
     /// `git apply`. It is applied in a temporary clone, so the repository
     /// and its working tree are not changed. The page compares the
     /// revision it was applied to with the result.
+    ///
+    /// Several files are applied on top of each other, in the given order.
+    /// The page then has a menu to choose between the whole series and what
+    /// each patch changes on top of the ones before it.
     Patch {
-        /// The patch file, or `-` to read it from stdin.
-        file: PathBuf,
+        /// The patch files in the order to apply them, or `-` to read one
+        /// from stdin.
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
         /// The repository, or a subdirectory of it to analyze only that.
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        /// The revision to apply the patch to.
+        /// The revision to apply the patches to.
         #[arg(long, default_value = "HEAD")]
         base: String,
     },
@@ -256,7 +262,7 @@ fn main() -> Result<()> {
         }
         Input::Git { repo, base, head } => source::Checkout::from_git(repo, base, head, trust)?,
         Input::Dirs { base, head } => source::Checkout::from_dirs(base, head, trust)?,
-        Input::Patch { file, repo, base } => patch::checkout(file, repo, base, trust)?,
+        Input::Patch { files, repo, base } => patch::checkout(files, repo, base, trust)?,
         Input::Stage {
             repo,
             apply: Some(from),
@@ -297,12 +303,22 @@ fn main() -> Result<()> {
         #[cfg(feature = "semantic")]
         loaded: Default::default(),
     };
-    let (mut output, mut since) = analyze_all(&checkout, &how);
+    // `patch` with several files: what each one changes, for the same page.
+    let (mut output, mut since, mut patches) = if checkout.steps.is_empty() {
+        let (output, since) = analyze_all(&checkout, &how);
+        (output, since, Vec::new())
+    } else {
+        let (output, patches) = analyze_series(&checkout, &how);
+        (output, None, patches)
+    };
     #[cfg(feature = "semantic")]
     how.loaded.borrow_mut().leak();
     match advisories::open(cli.advisory_db.as_deref()) {
         Ok(Some(db)) => {
-            for o in std::iter::once(&mut output).chain(since.as_mut()) {
+            for o in std::iter::once(&mut output)
+                .chain(since.as_mut())
+                .chain(&mut patches)
+            {
                 advisories::apply(&db, o);
             }
         }
@@ -316,7 +332,15 @@ fn main() -> Result<()> {
         // Base and head: the page of the changes since an earlier commit
         // keeps the definitions' labels.
         semver_checks::run(&checkout.base_dir, &checkout.head_dir, &mut output);
-        if let Some(r) = &output.semver_checks {
+        let mut before = &checkout.base_dir;
+        for (step, o) in checkout.steps.iter().zip(&mut patches) {
+            semver_checks::run(before, &step.dir, o);
+            before = &step.dir;
+        }
+        for r in std::iter::once(&output)
+            .chain(&patches)
+            .filter_map(|o| o.semver_checks.as_ref())
+        {
             match &r.error {
                 Some(e) => eprintln!("warning: {e}"),
                 None => eprintln!(
@@ -341,7 +365,12 @@ fn main() -> Result<()> {
             s.other = name(&cli.out);
         }
     }
-    write_outputs(&output, &cli.out, cli.json.as_deref())?;
+    if let Some(json) = cli.json.as_deref() {
+        for (i, o) in patches.iter().enumerate() {
+            write_json(o, &with_suffix(json, &format!("-patch-{}", i + 1)))?;
+        }
+    }
+    write_page(&output, patches, &cli.out, cli.json.as_deref())?;
     if checkout.staged.is_some()
         && let Some(staged) = &since
     {
@@ -414,15 +443,29 @@ fn main() -> Result<()> {
 
 /// Writes the page, and the analysis as JSON if asked to.
 fn write_outputs(output: &model::Output, out: &Path, json: Option<&Path>) -> Result<()> {
+    write_page(output, Vec::new(), out, json)
+}
+
+/// Like [`write_outputs`], for a page that also has the comparison of each
+/// patch of a series.
+fn write_page(
+    output: &model::Output,
+    patches: Vec<model::Output>,
+    out: &Path,
+    json: Option<&Path>,
+) -> Result<()> {
     for w in &output.warnings {
         eprintln!("warning: {w}");
     }
     if let Some(path) = json {
-        std::fs::write(path, serde_json::to_string_pretty(output)?)
-            .with_context(|| format!("writing {}", path.display()))?;
+        write_json(output, path)?;
     }
     let data = serde_json::to_string(output)?;
-    std::fs::write(out, render_page(&output.meta.title, &data))
+    let patches = patches
+        .into_iter()
+        .map(|p| serde_json::to_string(&model::OutputDelta::new(output, p)))
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    std::fs::write(out, render_page(&output.meta.title, &data, &patches))
         .with_context(|| format!("writing {}", out.display()))?;
     let changed = output
         .items
@@ -435,6 +478,11 @@ fn write_outputs(output: &model::Output, out: &Path, json: Option<&Path>) -> Res
         out.display()
     );
     Ok(())
+}
+
+fn write_json(output: &model::Output, path: &Path) -> Result<()> {
+    std::fs::write(path, serde_json::to_string_pretty(output)?)
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// `dir/name.ext` → `dir/name{suffix}.ext`.
@@ -537,23 +585,7 @@ fn analyze_all(
             Err(e) => eprintln!("warning: could not save the head's analysis: {e:#}"),
         }
     }
-    let meta = |label: &str, pr: Option<model::PrMeta>| model::Meta {
-        title: checkout.title.clone(),
-        base: label.to_string(),
-        head: checkout.head_label.clone(),
-        url: checkout.url.clone(),
-        resolution: String::new(),
-        pr,
-        project: checkout.project.clone(),
-        commits: Vec::new(),
-        versions: Default::default(),
-        version_changes: Vec::new(),
-        semver_lint_changes: Vec::new(),
-        targets: Default::default(),
-        run_url: None,
-        stage: checkout.stage.clone(),
-        advisory_db: None,
-    };
+    let meta = |label: &str, pr| meta_of(checkout, label, pr);
     let since = match &checkout.since {
         Some(source::Since::Changes(s)) => {
             let pr = checkout.pr.clone().map(|pr| model::PrMeta {
@@ -647,6 +679,105 @@ fn analyze_all(
         checkout.git.as_ref(),
     );
     (output, since)
+}
+
+/// The analysis of a series of patches: the comparison of the base with all
+/// of them applied, then what each patch changes on top of the ones before
+/// it. Each tree is analyzed once and used for up to three comparisons.
+fn analyze_series(
+    checkout: &source::Checkout,
+    how: &Settings,
+) -> (model::Output, Vec<model::Output>) {
+    let dirs: Vec<&Path> = std::iter::once(&checkout.base_dir)
+        .chain(checkout.steps.iter().map(|s| &s.dir))
+        .map(PathBuf::as_path)
+        .collect();
+    let last = dirs.len() - 1;
+    let roots: Vec<Option<&Path>> = dirs.iter().copied().map(Some).collect();
+    let trees: Vec<Syntax> = syntax_all(&roots)
+        .into_iter()
+        .map(|t| t.expect("every root is given"))
+        .collect();
+    // The fields whose accesses each tree's semantic pass finds: those its
+    // own patch changes, and in the last tree those of the whole series.
+    let mut fields: Vec<BTreeMap<String, BTreeSet<String>>> = vec![BTreeMap::new()];
+    for pair in trees.windows(2) {
+        fields.push(analyze::changed_fields(&pair[0].1, &pair[1].1));
+    }
+    for (id, names) in analyze::changed_fields(&trees[0].1, &trees[last].1) {
+        fields[last].entry(id).or_default().extend(names);
+    }
+    let sides: Vec<(analyze::Analysis, String)> = trees
+        .into_iter()
+        .enumerate()
+        .map(|(i, tree)| {
+            let label = if i == 0 {
+                "base".to_string()
+            } else {
+                format!("patch {i} of {last}")
+            };
+            analyze_side(dirs[i], tree, checkout, how, &fields[i], &label)
+        })
+        .collect();
+    let patches: Vec<model::Patch> = checkout.steps.iter().map(|s| s.patch.clone()).collect();
+    let series = |current| {
+        Some(model::Series {
+            current,
+            patches: patches.clone(),
+        })
+    };
+    // No commits: the menu of the patches takes the place of theirs.
+    let output = compare(
+        (dirs[0], sides[0].clone()),
+        (dirs[last], sides[last].clone()),
+        checkout.files.clone(),
+        model::Meta {
+            series: series(None),
+            ..meta_of(checkout, &checkout.base_label, None)
+        },
+        None,
+    );
+    let outputs = checkout
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            compare(
+                (dirs[i], sides[i].clone()),
+                (dirs[i + 1], sides[i + 1].clone()),
+                step.files.clone(),
+                model::Meta {
+                    title: step.patch.title.clone(),
+                    base: match i {
+                        0 => checkout.base_label.clone(),
+                        1 => "patch 1".to_string(),
+                        _ => format!("patches 1 to {i}"),
+                    },
+                    head: format!("patch {} ({})", i + 1, step.patch.file),
+                    project: step.project.clone(),
+                    series: series(Some(i)),
+                    ..meta_of(checkout, "", None)
+                },
+                None,
+            )
+        })
+        .collect();
+    (output, outputs)
+}
+
+/// What a comparison of the checkout says about itself, with the label of
+/// its base.
+fn meta_of(checkout: &source::Checkout, base: &str, pr: Option<model::PrMeta>) -> model::Meta {
+    model::Meta {
+        title: checkout.title.clone(),
+        base: base.to_string(),
+        head: checkout.head_label.clone(),
+        url: checkout.url.clone(),
+        pr,
+        project: checkout.project.clone(),
+        stage: checkout.stage.clone(),
+        ..Default::default()
+    }
 }
 
 /// Compares two analyzed trees: the base and the head, each with the note
@@ -984,7 +1115,9 @@ fn analyze_side(
     }
 }
 
-fn render_page(title: &str, json: &str) -> String {
+/// The page with the analysis `json`, and for a series of patches the
+/// [`model::OutputDelta`] of each one.
+fn render_page(title: &str, json: &str, patches: &[String]) -> String {
     use base64::Engine;
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     // The wasm and the data are embedded gzipped and base64 encoded, and
@@ -992,6 +1125,15 @@ fn render_page(title: &str, json: &str) -> String {
     // plain size. Base64 also has no `<`, so the data can't end or change
     // the script element it is in.
     let data = b64(&gzip(json.as_bytes()));
+    let patches: String = patches
+        .iter()
+        .map(|p| {
+            format!(
+                "<script class=\"patch-data\" type=\"application/gzip\">{}</script>\n",
+                b64(&gzip(p.as_bytes()))
+            )
+        })
+        .collect();
     let wasm = b64(WASM_GZ);
     // The default code font, embedded so that the page works offline.
     let fonts: String = [(400, IOSEVKA_400), (700, IOSEVKA_700)]
@@ -1007,6 +1149,7 @@ fn render_page(title: &str, json: &str) -> String {
     // Base64 has no braces, so the data can't be taken for a placeholder.
     TEMPLATE
         .replace("{{DATA}}", &data)
+        .replace("<!--{{PATCHES}}-->\n", &patches)
         .replace("{{WASM}}", &wasm)
         .replace("/*{{FONTS}}*/", &fonts)
         .replace("/*{{STYLE}}*/", STYLE)

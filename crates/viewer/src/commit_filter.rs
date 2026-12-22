@@ -123,7 +123,7 @@ fn entries(d: &Data) -> usize {
 
 /// The entry one step from the selected one, if there is one there. From
 /// "All", the next entry is the first and the previous one the last.
-fn neighbor(selected: Option<usize>, entries: usize, forward: bool) -> Option<usize> {
+pub fn neighbor(selected: Option<usize>, entries: usize, forward: bool) -> Option<usize> {
     match (selected, forward) {
         _ if entries == 0 => None,
         (None, true) => Some(0),
