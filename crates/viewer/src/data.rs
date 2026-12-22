@@ -1559,6 +1559,9 @@ impl Data {
         // The removed lines that are shown with the added line they live
         // on in (see `code::pair_lines`).
         let mut paired_old: std::collections::HashSet<usize> = Default::default();
+        // Removed and added lines that are alike but couldn't pair without
+        // crossing other pairs (see below).
+        let mut crossed: Vec<(usize, usize)> = Vec::new();
         for (so, sn, reformatted) in segments {
             if reformatted {
                 // Inline, only the new version; side by side, both.
@@ -1601,6 +1604,18 @@ impl Data {
                         }
                         let pairs = crate::code::pair_lines(&was, &now);
                         paired_old.extend(pairs.iter().map(|p| o.start + p.0));
+                        // Lines that would pair but for the order, as a
+                        // `let` that moved into a loop whose header paired:
+                        // they stay where they are, with their changed
+                        // words marked against each other.
+                        let (mut was, mut now) = (was, now);
+                        for &(i, j) in &pairs {
+                            (was[i], now[j]) = ("", "");
+                        }
+                        for (i, j) in crate::code::pair_lines(&was, &now) {
+                            crossed.push((o.start + i, n.start + j));
+                            paired_old.insert(o.start + i);
+                        }
                         rows.extend(crate::code::paired_rows(o, n, &pairs, split));
                     }
                     _ => {
@@ -1749,6 +1764,24 @@ impl Data {
                 if let Some((ma, mb)) = crate::code::mark_changed_lines(&old_html, &new_html) {
                     marked_old.extend(o.into_iter().zip(ma));
                     marked_new.extend(n.into_iter().zip(mb));
+                }
+            }
+            // A crossed pair is marked on its own: the block's word diff
+            // follows the order of its lines, which these two don't keep.
+            for &(a, b) in &crossed {
+                let old_html = code_html(self, old[a], old_links(a));
+                let new_html = code_html(
+                    self,
+                    new[b],
+                    Links::Source {
+                        line: new_start + b,
+                        refs: &it.info.source_refs,
+                        of: &it.info.id,
+                    },
+                );
+                if let Some((ma, mb)) = crate::code::mark_changed_lines(&[old_html], &[new_html]) {
+                    marked_old.extend(ma.into_iter().map(|h| (a, h)));
+                    marked_new.extend(mb.into_iter().map(|h| (b, h)));
                 }
             }
         }
