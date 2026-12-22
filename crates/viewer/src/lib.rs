@@ -29,6 +29,7 @@ mod map;
 mod nav;
 mod outline;
 mod pages;
+mod patches;
 mod post;
 mod release;
 mod review;
@@ -157,7 +158,13 @@ pub fn start() {
     let Some(json) = dom::by_id("data").and_then(|el| el.text_content()) else {
         return;
     };
-    let out: model::Output = match serde_json::from_str(&json) {
+    // One patch of a series: what differs from the whole series.
+    let patch = dom::by_id("patch").and_then(|el| el.text_content());
+    let out = serde_json::from_str::<model::Output>(&json).and_then(|whole| match patch {
+        Some(json) => Ok(serde_json::from_str::<model::OutputDelta>(&json)?.apply(whole)),
+        None => Ok(whole),
+    });
+    let out = match out {
         Ok(out) => out,
         Err(e) => {
             dom::set_html(
@@ -201,7 +208,11 @@ pub fn start() {
     let title = app.d.header_html();
     dom::set_html("pr-title", &title);
     dom::set_html("stage-switch", &data::stage_switch_html(&app.d));
-    dom::set_html("commit-menu", &commit_filter::menu_html(&app.d));
+    // A series of patches has no commits (see `patches`).
+    dom::set_html(
+        "commit-menu",
+        &(commit_filter::menu_html(&app.d) + &patches::menu_html(&app.d)),
+    );
     APP.with(|a| *a.borrow_mut() = Some(app));
     install_listeners();
     help::install();
@@ -210,8 +221,15 @@ pub fn start() {
     with_app(nav::start);
 }
 
-/// Selects the next or previous entry of the commit menu, if there is one.
+/// Selects the next or previous entry of the commit menu (or the menu of
+/// a series' patches), if there is one.
 pub fn step_commit(app: &mut App, forward: bool) {
+    if patches::has(&app.d) {
+        if let Some(i) = patches::step(&app.d, forward) {
+            patches::open(&app.d, Some(i));
+        }
+        return;
+    }
     if let Some(i) = commit_filter::step(&app.d, forward) {
         commit_filter::select(&app.d, Some(i));
         set_view(app, app.s.view);
@@ -584,6 +602,12 @@ fn install_listeners() {
                     .unwrap_or_default();
                 commit_filter::select(&app.d, value.parse().ok());
                 set_view(app, app.s.view);
+            } else if el.id() == "patch-pick" {
+                let value = el
+                    .dyn_ref::<web_sys::HtmlSelectElement>()
+                    .map(|s| s.value())
+                    .unwrap_or_default();
+                patches::open(&app.d, value.parse().ok());
             } else if el.id() == "show-unchanged" {
                 app.s.show_unchanged = el
                     .dyn_ref::<web_sys::HtmlInputElement>()
@@ -845,6 +869,14 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
     if dom::closest(el, "[data-commit-clear]").is_some() {
         commit_filter::select(&app.d, None);
         set_view(app, app.s.view);
+        return;
+    }
+    if dom::closest(el, "[data-patch-clear]").is_some() {
+        patches::open(&app.d, None);
+        return;
+    }
+    if let Some(b) = dom::closest(el, "[data-patch-step]") {
+        step_commit(app, dom::data(&b, "patch-step").as_deref() == Some("next"));
         return;
     }
     if let Some(b) = dom::closest(el, "[data-commit-step]") {

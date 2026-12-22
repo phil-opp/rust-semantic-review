@@ -98,6 +98,9 @@ pub struct Checkout {
     pub stage: Option<model::StageMeta>,
     /// For `stage`: the staged changes, for a second page.
     pub staged: Option<Staged>,
+    /// For a series of patches: what each one changes, in order. The
+    /// first starts at `base_dir`, and the last ends at `head_dir`.
+    pub steps: Vec<Step>,
     // Keeps temporary directories alive for as long as the checkout is used.
     pub(crate) _temp: Vec<tempfile::TempDir>,
 }
@@ -159,6 +162,7 @@ impl Checkout {
             head_tree: None,
             stage: None,
             staged: None,
+            steps: Vec::new(),
             _temp: vec![temp],
         })
     }
@@ -167,6 +171,14 @@ impl Checkout {
     /// subdirectory of the repository: then only that subdirectory is
     /// analyzed and listed.
     pub fn from_git(repo: &Path, base: &str, head: &str, trust: Trust) -> Result<Self> {
+        Self::from_git_steps(repo, base, &[head], trust)
+    }
+
+    /// Like [`Checkout::from_git`], for several revisions that follow each
+    /// other: the checkout compares `base` with the last of `revs`, and has
+    /// a [`Step`] for each of them if there is more than one.
+    pub fn from_git_steps(repo: &Path, base: &str, revs: &[&str], trust: Trust) -> Result<Self> {
+        let (&head, between) = revs.split_last().context("no revision to compare with")?;
         let temp = tempfile::tempdir()?;
         let base_rev = rev_parse(repo, base)?;
         let head_rev = rev_parse(repo, head)?;
@@ -204,7 +216,13 @@ impl Checkout {
             ],
         )?;
         without_filters(&clone)?;
-        for (rev, dir) in [(&base_rev, &base_tree), (&head_rev, &head_tree)] {
+        let mut trees = vec![(base_rev.clone(), base_tree.clone())];
+        for (i, rev) in between.iter().enumerate() {
+            let dir = temp.path().join(format!("step-{}", i + 1));
+            trees.push((rev_parse(repo, rev)?, dir));
+        }
+        trees.push((head_rev.clone(), head_tree.clone()));
+        for (rev, dir) in &trees {
             run_git(
                 Some(&clone),
                 &[
@@ -218,15 +236,29 @@ impl Checkout {
             )?;
         }
         let (base_dir, head_dir) = (base_tree.join(&prefix), head_tree.join(&prefix));
-        for dir in [&base_dir, &head_dir] {
+        let dirs: Vec<PathBuf> = trees.iter().map(|(_, tree)| tree.join(&prefix)).collect();
+        for dir in &dirs {
             // The subdirectory may not exist in one of the revisions.
             std::fs::create_dir_all(dir)?;
         }
         let files = crate::files::changed_files(&base_dir, &head_dir, &[]);
+        let steps = if between.is_empty() {
+            Vec::new()
+        } else {
+            dirs.windows(2)
+                .map(|pair| Step {
+                    dir: pair[1].clone(),
+                    files: crate::files::changed_files(&pair[0], &pair[1], &[]),
+                    patch: Default::default(),
+                    project: None,
+                })
+                .collect()
+        };
         // The whole trees: cargo and rustup also read configuration from
         // directories above the analyzed one.
-        sanitize(&base_tree, trust)?;
-        sanitize(&head_tree, trust)?;
+        for (_, tree) in &trees {
+            sanitize(tree, trust)?;
+        }
         let within = match prefix.trim_end_matches('/') {
             "" => String::new(),
             p => format!(" in {p}"),
@@ -257,6 +289,7 @@ impl Checkout {
             head_tree: None,
             stage: None,
             staged: None,
+            steps,
             _temp: vec![temp],
         })
     }
@@ -476,9 +509,21 @@ impl Checkout {
             head_tree: Some(head_tree),
             stage: None,
             staged: None,
+            steps: Vec::new(),
             _temp: vec![temp],
         })
     }
+}
+
+/// One patch of a series: from the tree before it to the one with it.
+pub struct Step {
+    /// The files with the patch (and the ones before it) applied.
+    pub dir: PathBuf,
+    /// Every file the patch changes.
+    pub files: Vec<model::ChangedFile>,
+    pub patch: model::Patch,
+    /// [`model::Meta::project`] of the patch: its marks are its own.
+    pub project: Option<String>,
 }
 
 /// The staged changes of a `stage` checkout: from `HEAD` to the index,

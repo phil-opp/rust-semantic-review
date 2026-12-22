@@ -28,6 +28,7 @@ fn analyze_dirs(base: &Path, head: &Path) -> Output {
             run_url: None,
             stage: None,
             advisory_db: None,
+            series: None,
         },
     )
 }
@@ -1718,7 +1719,7 @@ fn embedded_data_cannot_end_its_script_element() {
     use std::io::Read;
     let json =
         serde_json::to_string("Strips `<!--<script>` prefixes. </script> {{TITLE}}").unwrap();
-    let page = crate::render_page("t", &json);
+    let page = crate::render_page("t", &json, &[]);
     let start = page
         .find(r#"<script id="data" type="application/gzip">"#)
         .unwrap();

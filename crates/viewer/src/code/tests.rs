@@ -24,6 +24,7 @@ fn empty() -> Data {
             run_url: None,
             stage: None,
             advisory_db: None,
+            series: None,
         },
         crates: vec!["c".into()],
         items: BTreeMap::new(),

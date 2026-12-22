@@ -720,7 +720,7 @@ pub fn render_overview(app: &App) {
             c if c.is_empty() => c,
             c => format!(r#"<div class="sub pr-meta">{c}</div>"#),
         },
-        crate::commit_filter::banner_html(d),
+        crate::commit_filter::banner_html(d) + &crate::patches::banner_html(d, true),
         // A new version can trigger a release: right below the PR's
         // details, before anything else.
         crate::release::overview_html(d),
@@ -1116,12 +1116,19 @@ fn semver_checks_html(d: &Data) -> String {
 /// Descriptions up to this many lines are shown open.
 const SHORT_DESCRIPTION: usize = 20;
 
-/// The PR's description, rendered as Markdown like a doc comment: raw HTML
+/// The PR's description (the commit message of the shown patch, for a
+/// series of patches), rendered as Markdown like a doc comment: raw HTML
 /// is shown as text, except HTML comments, which GitHub doesn't show
 /// either (PR templates use them for instructions). Images are left out,
 /// so the page never loads anything from elsewhere.
 fn description_html(d: &Data) -> String {
-    let Some(body) = d.out.meta.pr.as_ref().and_then(|p| p.body.as_deref()) else {
+    let meta = &d.out.meta;
+    let message = || {
+        let series = meta.series.as_ref()?;
+        Some(series.patches.get(series.current?)?.message.as_str())
+    };
+    let body = meta.pr.as_ref().and_then(|p| p.body.as_deref());
+    let Some(body) = body.or_else(message) else {
         return String::new();
     };
     let text = strip_html_comments(&body.replace("\r\n", "\n"));
@@ -1347,7 +1354,7 @@ pub fn render_module_page(app: &App) {
           <a class="btn" id="mod-graph"{}>Internal call graph{} ▸</a></div>
         {}{}
         {sections}"#,
-        crate::commit_filter::banner_html(d),
+        crate::commit_filter::banner_html(d) + &crate::patches::banner_html(d, false),
         match (d.is_root(module), module.info.id.contains(':')) {
             // `binary repl`, `test calc`: the title says what it is.
             (true, true) => "",
