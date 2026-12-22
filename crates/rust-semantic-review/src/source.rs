@@ -94,9 +94,9 @@ pub struct Checkout {
     /// The git tree of the head, for PRs: an analysis of it can be reused
     /// for any commit with the same tree (see [`crate::reuse`]).
     pub head_tree: Option<String>,
-    /// For `stage`: what the page compares (see [`model::StageMeta`]).
+    /// For `local`: what the page compares (see [`model::StageMeta`]).
     pub stage: Option<model::StageMeta>,
-    /// For `stage`: the staged changes, for a second page.
+    /// For `local`: the staged changes, for a second page.
     pub staged: Option<Staged>,
     /// For a series of patches: what each one changes, in order. The
     /// first starts at `base_dir`, and the last ends at `head_dir`.
@@ -106,7 +106,7 @@ pub struct Checkout {
 }
 
 impl Checkout {
-    /// The analyzed subdirectory of the repository (`git` and `stage`
+    /// The analyzed subdirectory of the repository (`git` and `local`
     /// from a subdirectory), e.g. `crates/foo/`; empty for all of it.
     pub fn prefix(&self) -> &str {
         match (&self.git, &self.stage) {

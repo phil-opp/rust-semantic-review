@@ -3839,3 +3839,41 @@ fn crate_targets_name_the_package_and_target() {
         )
     );
 }
+
+/// The command is optional, and `stage`, the old name of `local`, still
+/// works: the commands of existing pages use it.
+#[test]
+fn local_is_the_default_command() {
+    use crate::{Cli, Input};
+    use clap::Parser;
+    let parse = |args: &[&str]| {
+        Cli::try_parse_from(std::iter::once(&"rust-semantic-review").chain(args))
+            .map(|cli| cli.input)
+    };
+    assert!(matches!(parse(&[]), Ok(None)));
+    assert!(matches!(parse(&["-o", "x.html"]), Ok(None)));
+    for name in ["local", "stage"] {
+        let Ok(Some(Input::Local { repo, apply, .. })) = parse(&[name, "--apply", "-"]) else {
+            panic!("`{name} --apply -` does not parse");
+        };
+        assert_eq!(repo, Path::new("."));
+        assert_eq!(apply.as_deref(), Some(Path::new("-")));
+    }
+    // Not taken for a path.
+    assert!(parse(&["../other"]).is_err());
+}
+
+#[test]
+fn finds_whether_a_directory_is_in_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    assert!(!crate::stage::in_repository(&sub));
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(dir.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    assert!(crate::stage::in_repository(&sub));
+}
