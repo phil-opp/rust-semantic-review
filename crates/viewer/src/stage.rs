@@ -539,21 +539,25 @@ pub fn dialog_html(d: &Data) -> String {
     } else {
         ("approved", "with changes requested")
     };
-    let mut facts = vec![format!("{} {chosen} (to {act})", units(p.staged))];
-    if p.skipped > 0 {
-        facts.push(format!(
-            "{} {other} ({} {rest})",
-            p.skipped,
-            stay(p.skipped)
-        ));
-    }
-    if p.open > 0 {
-        facts.push(format!(
-            "{} not reviewed yet ({} {rest})",
+    // Only the first one says what is counted, and none counts to 0.
+    let counts = [
+        (p.staged, chosen, format!("to {act}")),
+        (p.skipped, other, format!("{} {rest}", stay(p.skipped))),
+        (
             p.open,
-            stay(p.open)
-        ));
-    }
+            "not reviewed yet",
+            format!("{} {rest}", stay(p.open)),
+        ),
+    ];
+    let facts: Vec<String> = counts
+        .iter()
+        .filter(|(k, ..)| *k > 0)
+        .enumerate()
+        .map(|(i, (k, what, effect))| {
+            let count = if i == 0 { units(*k) } else { k.to_string() };
+            format!("{count} {what} ({effect})")
+        })
+        .collect();
     let left: String = p
         .left
         .iter()
@@ -779,7 +783,12 @@ mod tests {
         let p = plan(&d);
         assert_eq!((p.staged, p.skipped, p.open), (0, 0, 3));
         assert!(p.files.is_empty());
-        assert!(dialog_html(&d).contains("<b>✓ Approve</b> an item"));
+        let html = dialog_html(&d);
+        assert!(html.contains("<b>✓ Approve</b> an item"), "{html}");
+        assert!(
+            html.contains("<p>3 items and files not reviewed yet (stay unstaged).</p>"),
+            "{html}"
+        );
 
         // The function only: the import stays unstaged.
         review::set_for_test(&d, &[("c::f", Approve)]);
