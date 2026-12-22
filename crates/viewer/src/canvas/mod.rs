@@ -756,8 +756,10 @@ pub fn render(app: &mut App) {
         .filter(|g| visible(&d, c, g))
         .map(|g| card_html(&d, c, g))
         .collect();
+    let scrolled = tab_scrolls();
     dom::set_html("cards", &cards);
     refit(c);
+    restore_tab_scrolls(&scrolled);
     reflow::observe_cards();
     let any = c.groups.iter().any(|g| visible(&d, c, g));
     dom::set_html(
@@ -778,6 +780,53 @@ pub fn render(app: &mut App) {
     dom::raf(|| {
         crate::with_app(|app| mark_on_canvas(app));
     });
+}
+
+/// How far the tabs of each card are scrolled sideways, by card.
+fn tab_scrolls() -> BTreeMap<String, i32> {
+    dom::query_all("#cards .card-tabs")
+        .into_iter()
+        .filter_map(|t| {
+            let gid = dom::data(&dom::closest(&t, ".card")?, "gid")?;
+            Some((gid, t.scroll_left()))
+        })
+        .collect()
+}
+
+/// After the cards were rendered again: scrolls their tabs back to where
+/// they were, and as far as needed to show the active one.
+fn restore_tab_scrolls(scrolled: &BTreeMap<String, i32>) {
+    for active in dom::query_all("#cards .card-tab.active") {
+        let Some(tabs) = dom::closest(&active, ".card-tabs") else {
+            continue;
+        };
+        let before = dom::closest(&tabs, ".card")
+            .and_then(|c| dom::data(&c, "gid"))
+            .and_then(|gid| scrolled.get(&gid).copied());
+        if let Some(left) = before {
+            tabs.set_scroll_left(left);
+        }
+        // On screen, so scaled by the zoom.
+        let (t, a) = (
+            tabs.get_bounding_client_rect(),
+            active.get_bounding_client_rect(),
+        );
+        if t.width() == 0.0 {
+            // The canvas is not shown.
+            continue;
+        }
+        let k = t.width() / dom::offset_size(&tabs).0;
+        let by = if a.left() < t.left() {
+            a.left() - t.left()
+        } else {
+            (a.right() - t.right()).max(0.0).min(a.left() - t.left())
+        };
+        if by != 0.0 {
+            let by = by / k;
+            let by = if by < 0.0 { by.floor() } else { by.ceil() };
+            tabs.set_scroll_left(tabs.scroll_left() + by as i32);
+        }
+    }
 }
 
 thread_local! {

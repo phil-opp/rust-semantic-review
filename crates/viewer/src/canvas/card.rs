@@ -297,7 +297,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
                 ),
             ));
         }
-        if !it.info.children.is_empty() {
+        if !super::open::tab_members(d, c, it).is_empty() {
             acts.push_str(
                 r#"<button data-act="tabs" title="Open members as tabs">members as tabs</button>"#,
             );

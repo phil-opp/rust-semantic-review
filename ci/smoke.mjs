@@ -40,7 +40,8 @@ async function check_contrast(page, scheme, where) {
   const nodes = await page.evaluate(async () => {
     // Removed lines that nothing lives on of are faded on purpose, to
     // about 3:1, so that they read as gone (see `.ln.del.gone`).
-    const r = await window.axe.run({ exclude: [".ln.del.gone"] }, {
+    // A toast is checked at a random point of its fade-out.
+    const r = await window.axe.run({ exclude: [".ln.del.gone", "#toast"] }, {
       runOnly: { type: "rule", values: ["color-contrast"] },
       resultTypes: ["violations"],
     });
@@ -153,6 +154,42 @@ try {
         fail(`opening an item shows no card on the canvas: ${e.message.split("\n")[0]}`);
       }
     }
+
+    // "members as tabs" opens a tabbed card in view, and a click on a tab
+    // shows its item. With real mouse events: a press on a tab can also
+    // start dragging the card.
+    await page.click('#views [data-view="overview"]');
+    const listed = [...new Set(await page.$$eval(items, (els) => els.map((e) => e.dataset.open)))];
+    let tabbed = false;
+    for (const id of listed) {
+      await page.click('#views [data-view="canvas"]');
+      await page.click("#cv-clear");
+      await page.click('#views [data-view="overview"]');
+      await page.locator(`${items}[data-open="${id}"]`).first().click();
+      const members = page.locator('#cards [data-act="tabs"]').first();
+      await page.locator("#cards .card").first().waitFor({ state: "visible", timeout: 5_000 });
+      if ((await members.count()) === 0) continue;
+      await page.click("#cv-fit");
+      await page.waitForTimeout(300);
+      await members.click();
+      const tab = page.locator("#cards .card-tab:not(.active)").first();
+      if ((await tab.count()) === 0) continue;
+      tabbed = true;
+      const want = await tab.getAttribute("data-tab");
+      // The view moves in the next frame.
+      await page.waitForTimeout(300);
+      const box = await tab.boundingBox();
+      const view = await page.locator("#viewport").boundingBox();
+      if (box.y < view.y || box.y + box.height > view.y + view.height) {
+        fail(`"members as tabs" of ${id} opens a card out of view`);
+        continue;
+      }
+      await page.mouse.click(box.x + 20, box.y + box.height / 2);
+      const active = await page.locator("#cards .card-tab.active").first().getAttribute("data-tab");
+      if (active !== want) fail(`a click on the tab of ${want} shows ${active}`);
+      break;
+    }
+    if (!tabbed) fail('no item has a "members as tabs" button that opens tabs');
 
     // Approving a changed file folds it to its header row, also when its
     // diff is split into parts (the demo's YAML workflow), and Expand shows
