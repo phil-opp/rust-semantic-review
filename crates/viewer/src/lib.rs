@@ -26,6 +26,7 @@ mod line_notes;
 mod listing;
 mod logos;
 mod map;
+mod moves;
 mod nav;
 mod outline;
 mod pages;
@@ -1395,7 +1396,7 @@ fn stay(app: &mut App, unit: &str) {
 /// a changed file on the overview.
 fn next_steps_html(app: &App, unit: &str) -> String {
     let d = &app.d;
-    let name = |id: &str| esc_name(&d.display_name_of(id));
+    let name = |id: &str| esc_name(&post::unit_name(d, id));
     // The way back first, so that its ◂ points away from the way on.
     let back = graphs::graph_of(d, unit).map_or(String::new(), |i| {
         format!(
@@ -1420,6 +1421,10 @@ fn next_steps_html(app: &App, unit: &str) -> String {
                 Some(path) => format!(
                     r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. Changed files that are not Rust code have no card: opens the overview at the next file that needs a review (j)">Next file on the overview: <code>{}</code> ▸</button>"#,
                     esc(path)
+                ),
+                None if d.moved_along(&next) => format!(
+                    r#"<button class="rv-go-btn" data-rv-go-next title="Only modules and types that moved unchanged are left: opens the overview at the next one (j)">Next moved on the overview: <code>{}</code> ▸</button>"#,
+                    name(&next)
                 ),
                 None => format!(
                     r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. A module's changed documentation has no card: opens the overview at the next one that needs a review (j)">Next module docs on the overview: <code>{}</code> ▸</button>"#,
@@ -1478,10 +1483,12 @@ fn canvas_next(d: &Data, cards: &HashSet<String>, from: Option<&str>) -> CanvasN
     }
 }
 
-/// Whether a review unit has no card on the canvas: a changed file, or a
-/// module whose documentation changed. The overview lists it.
+/// Whether a review unit is not brought to the canvas: a changed file, a
+/// module whose documentation changed, or a module or type that moved
+/// unchanged. The overview lists it.
 fn only_on_overview(d: &Data, unit: &str) -> bool {
     unit.starts_with("file:")
+        || d.moved_along(unit)
         || d.item(unit)
             .is_some_and(|it| it.info.kind == model::Kind::Mod)
 }
@@ -1930,9 +1937,15 @@ fn row_on_page(link: &Element, id: &str) -> Option<Element> {
 }
 
 fn item_row_in(view: &Element, id: &str) -> Option<Element> {
-    dom::query_all_in(&view.clone().into(), ".irow[data-id], .impl-line[data-id]")
-        .into_iter()
-        .find(|row| dom::data(row, "id").as_deref() == Some(id))
+    dom::query_all_in(
+        &view.clone().into(),
+        ".irow[data-id], .impl-line[data-id], .mv-item[data-id]",
+    )
+    .into_iter()
+    // An item inside a moved module's entry, before the entry itself,
+    // which has the id of its first item.
+    .rev()
+    .find(|row| dom::data(row, "id").as_deref() == Some(id))
 }
 
 /// The element on a page that an anchor of its history entry names.
@@ -1969,6 +1982,10 @@ fn mark_current_later() {
 /// Scrolls the row of a review control into view and highlights it.
 fn reveal(control: &Element) {
     open_groups_around(control);
+    // An item of a moved module is shown with its code.
+    if control.class_list().contains("mv-item") {
+        let _ = control.set_attribute("open", "");
+    }
     graphs::unfold_around(control);
     listing::focus_around(control);
     let row = keys::row_of(control);
@@ -2020,10 +2037,17 @@ fn clear_stuck_headers(row: &Element) {
     }
 }
 
-/// The height of the tallest header that sticks to the top of the page
-/// above `row`, and may cover its top.
+/// How far down the page the headers reach that stick to its top above
+/// `row`, and may cover its top. Some stick below another one.
 fn stuck_cover(row: &Element) -> f64 {
     let win = dom::window();
+    let px = |el: &Element, prop: &str| -> Option<f64> {
+        let style = win.get_computed_style(el).ok()??;
+        let v = style.get_property_value(prop).ok()?;
+        v.strip_suffix("px")?.parse().ok()
+    };
+    // `top` counts from below the page's padding.
+    let padding = dom::closest(row, ".page").and_then(|p| px(&p, "padding-top"));
     let mut cover = 0.0f64;
     let mut up = row.parent_element();
     while let Some(a) = up {
@@ -2038,9 +2062,9 @@ fn stuck_cover(row: &Element) -> f64 {
                 continue;
             };
             let sticky = style.get_property_value("position").ok().as_deref() == Some("sticky");
-            let at_top = style.get_property_value("top").ok().as_deref() != Some("auto");
-            if sticky && at_top {
-                cover = cover.max(k.get_bounding_client_rect().height());
+            if sticky && let Some(top) = px(&k, "top") {
+                let height = k.get_bounding_client_rect().height();
+                cover = cover.max(padding.unwrap_or(0.0) + top + height);
             }
         }
         if a.class_list().contains("page") {

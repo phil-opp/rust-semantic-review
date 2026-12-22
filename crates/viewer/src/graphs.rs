@@ -138,9 +138,11 @@ fn is_test(it: &Item) -> bool {
 }
 
 /// A changed item the summary lists: no modules and impls (their members
-/// are listed), no items of other crates.
+/// are listed), no items of other crates, and none that moved unchanged with
+/// their module or type, which have an entry of their own.
 fn listed(d: &Data, it: &Item) -> bool {
     changed(it)
+        && !d.moved_along(&it.info.id)
         && !matches!(it.info.kind, Kind::Mod | Kind::Impl)
         && d.external(&it.info.id).is_none()
 }
@@ -258,7 +260,10 @@ pub fn graphs(d: &Data) -> Graphs {
             };
             if nodes.contains(p) {
                 add(p, None);
-            } else if d.item(p).is_some_and(|it| !changed(it) && !is_test(it)) {
+            } else if d
+                .item(p)
+                .is_some_and(|it| (!changed(it) || d.moved_along(&it.info.id)) && !is_test(it))
+            {
                 for pp in callers_of(d, p) {
                     if nodes.contains(pp) && pp != c {
                         add(pp, Some(p));

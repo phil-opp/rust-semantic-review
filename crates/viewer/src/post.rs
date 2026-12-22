@@ -558,9 +558,11 @@ pub fn unit_name(d: &Data, unit: &str) -> String {
     }
     match unit.strip_prefix("file:") {
         Some(path) => path.to_string(),
-        None => d
-            .item(unit)
-            .map_or_else(|| unit.to_string(), |it| d.display_name(it)),
+        // A comment on a module that moved.
+        None => match crate::moves::of_step(d, unit) {
+            Some(m) if m.kind == model::Kind::Mod => d.mod_label(&m.new),
+            _ => d.display_name_of(unit),
+        },
     }
 }
 
@@ -778,10 +780,11 @@ pub fn summary(d: &Data) -> Summary {
             s.stale_comments += usize::from(has_text);
             continue;
         }
-        // Hunks add their comments; their item counts.
+        // Hunks add their comments; their item counts. Items that moved
+        // together count once, like in the progress.
         if review::hunk_item(&unit).is_some() {
             s.hunk_changes |= verdict == Verdict::Changes;
-        } else {
+        } else if review::is_step(&unit) {
             s.open -= 1;
             match verdict {
                 Verdict::Approve => s.approved += 1,

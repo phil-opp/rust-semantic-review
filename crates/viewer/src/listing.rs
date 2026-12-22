@@ -34,6 +34,9 @@ use web_sys::{
 /// What a section of the list holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
+    /// Modules and types that moved with unchanged items, a group each
+    /// (see [`crate::moves`]).
+    Moved,
     /// The `i`th changed call graph.
     Graph(usize),
     /// Changed types and constants that several graphs use.
@@ -62,6 +65,7 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     // Section and group of every placed item.
     let mut at: HashMap<String, (usize, usize)> = HashMap::new();
+    let moved: Vec<Vec<String>> = crate::moves::shown(d).map(|m| m.items.clone()).collect();
     for (i, g) in gs.graphs.iter().enumerate() {
         for id in graph_ids(d, g) {
             match listed_trait(d, id) {
@@ -82,6 +86,7 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
         .items()
         .filter(|it| shown(it))
         .filter(|it| !at.contains_key(&it.info.id))
+        .filter(|it| !d.moved_along(&it.info.id))
         .filter(|it| !rest.iter().any(|(_, r)| *r == it.info.id))
         .collect();
     unlisted.sort_by(|a, b| d.reading_order(a, b));
@@ -120,6 +125,16 @@ pub fn sections(d: &Data, gs: &Graphs) -> Vec<Section> {
             });
         }
     }
+    // Quick to review, and good to know before the rest is read.
+    if !moved.is_empty() {
+        out.insert(
+            0,
+            Section {
+                part: Part::Moved,
+                groups: moved,
+            },
+        );
+    }
     out
 }
 
@@ -148,7 +163,8 @@ fn listed_trait<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
         return None;
     }
     let tr = d.item(it.info.parent.as_deref()?)?;
-    (tr.info.kind == Kind::Trait && shown(tr)).then_some(tr.info.id.as_str())
+    (tr.info.kind == Kind::Trait && shown(tr) && !d.moved_along(&tr.info.id))
+        .then_some(tr.info.id.as_str())
 }
 
 /// Places trait member `id` of a graph in the group of its trait `tr`,
@@ -377,6 +393,11 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
             sub + &heading + &group_html(d, g, &callers, module.is_none() && !by_module, above)
         })
         .collect();
+    if s.part == Part::Moved {
+        groups = crate::moves::shown(d)
+            .map(|m| crate::moves::entry_html(d, m))
+            .collect();
+    }
     // The graph's structure, under the heading, so that the section can be
     // read without going back to the summaries.
     if let Part::Graph(i) = s.part {
@@ -394,6 +415,11 @@ fn section_html(d: &Data, gs: &Graphs, s: &Section) -> String {
         Part::Graph(i) => (format!("cgitems-{i}"), graph_head(d, i, gs, &gs.graphs[i])),
         part => {
             let (key, title, what) = match part {
+                Part::Moved => (
+                    "moved",
+                    "Moved",
+                    "modules and types whose code is unchanged",
+                ),
                 Part::Shared => (
                     "shared",
                     "Used by several graphs",
@@ -884,6 +910,8 @@ pub fn fill_in(el: &Element) {
     if el.class_list().contains("lazy-body") {
         waiting.push(el.clone());
     }
+    // A closed item of a moved module has no height to get right.
+    waiting.retain(|w| crate::dom::closest(w, ".mv-item:not([open])").is_none());
     for w in waiting {
         OBSERVER.with(|o| {
             if let Some(o) = o.borrow().as_ref() {
@@ -905,7 +933,15 @@ fn fill(placeholder: &Element) {
         Some(crate::pages::row_body(d, it, &it.info.module))
     });
     FILLED.with(|f| f.borrow_mut().insert(id));
+    let moved = crate::dom::closest(placeholder, ".mv-item");
     placeholder.set_outer_html(&html.unwrap_or_default());
+    // An item of a moved module was opened to see its code.
+    for src in moved
+        .iter()
+        .flat_map(|m| crate::dom::query_all_in(m, "details.src"))
+    {
+        let _ = src.set_attribute("open", "");
+    }
 }
 
 fn row_html(d: &Data, it: &Item, member: bool, with_module: bool, lead: &str) -> String {
