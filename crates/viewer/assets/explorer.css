@@ -1922,6 +1922,9 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-mod-h:first-child { margin-top: 0; }
 .cg-mod-h code { color: var(--text, inherit); }
 .cgi-mod-h { font-size: 14px; margin: 14px 0 6px; }
+/* The module that a section's items are in, named once above them. */
+.cgi-base { font: 400 13px var(--sans); color: var(--muted); margin: 12px 0 6px; overflow-wrap: anywhere; }
+.cgi-base code { color: var(--text, inherit); }
 .cg-at { font: 400 13px var(--sans); color: var(--muted); margin-left: 6px; }
 .cg-tag { font: 500 11px var(--sans); color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; margin-left: 4px; vertical-align: 1px; }
 .cgraph .cg-roots { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
