@@ -662,9 +662,9 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
   background: color-mix(in srgb, var(--bg) 92%, transparent);
   font: calc(15px / var(--k)) / 1.25 var(--mono); color: var(--text);
 }
-/* The label covers the links in the header and the `impl` line below it:
-   a click there must not open what can't be seen. */
-#world.far .card-h a.ref, #world.far .card-impl a.ref { pointer-events: none; }
+/* The label covers the tabs, the links in the header and the `impl` line
+   below it: a click there must not open what can't be seen. */
+#world.far .card-tab, #world.far .card-h a.ref, #world.far .card-impl a.ref { pointer-events: none; }
 #world.far .card-far > span { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 #world.far .card-far .kind { font-size: .7em; font-weight: 400; color: var(--muted); }
 #world.far .card-far .cf-name { font-weight: 700; }

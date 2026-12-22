@@ -19,6 +19,10 @@ const HOLD_MS: i32 = 450;
 /// when lifted, as a tap rather than a pan).
 pub(super) const SLOP: f64 = 10.0;
 
+/// How far the pointer has to move, in pixels, before a pressed card moves
+/// along. Until then the press is a click, on a tab of the card, say.
+const DRAG_SLOP: f64 = 4.0;
+
 /// A finger resting on what a mouse would drag right away: a card's
 /// header or a module frame. On a touch screen a drag there pans the view
 /// like anywhere else, so that moving the view doesn't move cards by
@@ -568,10 +572,6 @@ fn start_lift(c: &mut super::Canvas, d: &crate::data::Data, what: Lift, x: f64, 
                 gx: g.x,
                 gy: g.y,
             });
-            if let Some(card) = card_el(gid) {
-                dom::set_style(&card, "z-index", "10");
-                dom::set_style(&card, "pointer-events", "none");
-            }
         }
     }
 }
@@ -654,6 +654,18 @@ pub fn on_pointer_move(app: &mut App, ev: &PointerEvent) {
             gy,
         }) => {
             let Some(gi) = c.by_gid(gid) else { return };
+            if !c.panned {
+                if (x - sx).hypot(y - sy) <= DRAG_SLOP {
+                    return;
+                }
+                // Only now, so that a click without a drag still hits what
+                // it was pressed on. Under the pointer from here on is what
+                // the card would be dropped on.
+                if let Some(card) = card_el(gid) {
+                    dom::set_style(&card, "z-index", "10");
+                    dom::set_style(&card, "pointer-events", "none");
+                }
+            }
             c.panned = true;
             let g = &mut c.groups[gi];
             g.x = gx + (x - sx) / c.pan.k;
@@ -789,7 +801,11 @@ pub fn on_pointer_up(app: &mut App, ev: &PointerEvent) {
     for el in dom::query_all(".card.hover-target") {
         dom::toggle_class(&el, "hover-target", false);
     }
-    if let Drag::Card { gid, .. } = drag {
+    // Not for a press that didn't move the card: rendering would replace the
+    // tab that was pressed before the browser sends its click.
+    if let Drag::Card { gid, .. } = drag
+        && app.s.canvas.panned
+    {
         // Look for a drop target while the dragged card ignores the pointer.
         let target = drop_target(x, y, gid)
             .and_then(|t| dom::data(&t, "gid"))

@@ -271,6 +271,12 @@ fn spot_next_to(d: &Data, c: &Canvas, gi: usize, fi: usize) -> (f64, f64) {
 /// so that the card the link was clicked in stays where it is as far as
 /// possible.
 fn nudge_into_view(gid: u32) {
+    nudge(gid, 1.0 / 3.0);
+}
+
+/// Pans only as far as needed to show the card, down by at most `max_down`
+/// of the view's height.
+fn nudge(gid: u32, max_down: f64) {
     const MARGIN: f64 = 24.0;
     dom::raf(move || {
         crate::with_app(|app| {
@@ -294,10 +300,9 @@ fn nudge_into_view(gid: u32) {
             };
             // Vertically when the card is cut off: pushed below other
             // cards, or above the view when the link was far down in a long
-            // card (then by at most a third of the view, so the link stays
-            // in sight).
+            // card (then by at most `max_down`, so the link stays in sight).
             let dy = if top < 0.0 {
-                (MARGIN - top).min(r.height() / 3.0)
+                (MARGIN - top).min(r.height() * max_down)
             } else {
                 bring_end_in(top, bottom, r.height())
             };
@@ -765,16 +770,22 @@ fn open_chains(app: &mut App, id: &str) {
     toast(&(what + &hidden_note));
 }
 
-/// Opens all members of a type in one tabbed card.
+/// The members of `it` that "members as tabs" opens: not its trait impls,
+/// which have no card of their own to show, nor what the privacy view hides.
+pub(super) fn tab_members<'a>(d: &'a Data, c: &Canvas, it: &Item) -> Vec<&'a Item> {
+    d.members(it)
+        .into_iter()
+        .filter(|m| m.info.kind != Kind::Impl && c.shows(d, &m.info.id))
+        .collect()
+}
+
+/// Opens all members of a type in one tabbed card, below the type's card,
+/// and brings it into view.
 pub(super) fn members_as_tabs(app: &mut App, id: &str) {
     let d = app.d.clone();
     let Some(it) = d.item(id) else { return };
     let c = &mut app.s.canvas;
-    let members: Vec<&Item> = d
-        .members(it)
-        .into_iter()
-        .filter(|m| m.info.kind != Kind::Impl && c.shows(&d, &m.info.id))
-        .collect();
+    let members = tab_members(&d, c, it);
     if members.is_empty() {
         return;
     }
@@ -821,4 +832,9 @@ pub(super) fn members_as_tabs(app: &mut App, id: &str) {
         .find(|m| changed(m))
         .map_or_else(|| c.groups[gi].tabs[0].clone(), |m| m.info.id.clone());
     render(app);
+    // The members' card is below the type's, so often past the bottom of
+    // the view. If a member already had a card, that one can be anywhere.
+    flash(gid);
+    settle(gid);
+    nudge(gid, f64::INFINITY);
 }
