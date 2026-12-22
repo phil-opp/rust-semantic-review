@@ -5,7 +5,11 @@
 //! only writes the review down, in the form GitHub's API for creating a
 //! review takes (`POST /repos/{owner}/{repo}/pulls/{number}/reviews`), and
 //! the reviewer posts it with their own GitHub CLI login. The review can
-//! also be copied as Markdown, to paste as an ordinary comment.
+//! also be copied as Markdown, to paste as an ordinary comment. A page
+//! built with a review relay (`review-relay/` in the repository) also
+//! has a "Post review" button, which sends the review there in a new tab:
+//! the relay shows it in full and posts it with the reviewer's GitHub
+//! account once they confirm, with a token that only it ever holds.
 //!
 //! A comment goes on lines of its item that GitHub's diff shows: on a
 //! hunk, or an item with one change, from that change's first added
@@ -1085,6 +1089,51 @@ post() {{ {post}; }}
     ))
 }
 
+/// What the "Post review" button sends to the review relay (see
+/// `review-relay/` in the repository): the pull request, and the review
+/// as GitHub's API takes it, with `marks` (see `carry::for_review`). If
+/// GitHub refuses a comment's line, the relay posts the review again
+/// with every comment in its text, as the command's fallback does (see
+/// `command`); it builds that version itself from this one, so that it
+/// can't differ from what the reviewer confirmed.
+pub fn relay_draft(
+    d: &Data,
+    comments: &[Comment],
+    own: &str,
+    event: Verdict,
+    marks: &str,
+) -> Option<String> {
+    let pr = d.out.meta.pr.as_ref()?;
+    Some(
+        json!({
+            "v": 1,
+            "repo": pr.repo,
+            "number": pr.number,
+            "review": review_value(comments, own, event, &pr.head_commit, true, marks),
+        })
+        .to_string(),
+    )
+}
+
+/// The "Post review" button, which sends the review to the review relay
+/// in a new tab, where it is shown in full and posted only once confirmed.
+/// A form, so that the browser opens the tab as part of the tap (see
+/// `finish_output`, which fills in the review on the click before the form
+/// is sent). Nothing without a relay.
+fn relay_html(d: &Data) -> String {
+    let (Some(relay), Some(_)) = (&d.out.meta.review_relay, &d.out.meta.pr) else {
+        return String::new();
+    };
+    let host = relay.split_once("://").map_or(relay.as_str(), |(_, h)| h);
+    format!(
+        r#"<div class="rv-relay"><h4>Post it to the pull request</h4>
+<form method="post" action="{action}" target="_blank" rel="noopener"><input type="hidden" name="review" id="rv-relay-review"><div class="rv-row"><button type="submit" data-rv-out="relay" class="primary">Post review…</button></div></form>
+<p class="sub">Opens <b>{host}</b> in a new tab. It shows the whole review and posts it with your GitHub account once you confirm there. It keeps no token.</p></div>"#,
+        action = esc(&format!("{relay}/review")),
+        host = esc(host),
+    )
+}
+
 /// Lines of the command's script that say so when the PR is no longer at
 /// the commit the page shows: the page is a file that can't look that up,
 /// and a reviewer may have opened it hours ago. Only a note, since a review
@@ -1254,13 +1303,18 @@ pub fn finish_html(d: &Data) -> String {
         .collect();
     let post = match &d.out.meta.pr {
         Some(pr) => format!(
-            r#"<h4 class="rv-desk">Post it to the pull request</h4><h4 class="rv-touch">Or post it from a terminal</h4>
+            r#"{heading}
 <p class="sub">This page has no access to GitHub and holds no token. Copy the command and run it in a terminal: it posts the review with the <a href="https://cli.github.com" target="_blank" rel="noopener">GitHub CLI</a>, using your own login. It works in bash, zsh and fish.</p>
 <p id="rv-what">{what}</p>
 <div class="rv-row"><button data-rv-out="cmd" class="primary">Copy command</button><button data-rv-out="json">Copy JSON</button></div>
 <div id="rv-marks-note">{marks}</div>
 <p class="sub">The comments go on the commit this page shows ({rev}). If the PR got new commits since, the command says so before it posts, and GitHub shows the comments where those lines are now, or as outdated.{custom}</p>
 <div id="rv-fallback">{fallback}</div>"#,
+            heading = if d.out.meta.review_relay.is_some() {
+                r#"<h4>Or post it from a terminal</h4>"#
+            } else {
+                r#"<h4 class="rv-desk">Post it to the pull request</h4><h4 class="rv-touch">Or post it from a terminal</h4>"#
+            },
             what = posts_html(&s.comments, "", suggested),
             marks = crate::carry::review_note_html(
                 crate::carry::for_review(marks_room(&s.comments, "", suggested, true)).left_out
@@ -1306,10 +1360,11 @@ pub fn finish_html(d: &Data) -> String {
 <h4>Summary</h4>
 <textarea id="rv-body" rows="4" placeholder="Leave a comment for the whole review (optional)"></textarea>
 {comments}
+{relay}
 <div{outs}>
 <div class="rv-post">{post}</div>
 <div class="rv-copy">
-<h4 class="rv-desk">Or copy it as a comment</h4><h4 class="rv-touch">Copy it as a comment</h4>
+{copy_heading}
 <div class="rv-row"><button data-rv-out="md">Copy as Markdown</button>{open}</div>{open_note}
 <textarea id="rv-out" class="hidden" rows="8" readonly></textarea>
 </div>
@@ -1325,6 +1380,12 @@ pub fn finish_html(d: &Data) -> String {
             n => format!("these {n} comments"),
         },
         quick = quick_html(d, &s.comments),
+        relay = relay_html(d),
+        copy_heading = if d.out.meta.review_relay.is_some() && d.out.meta.pr.is_some() {
+            r#"<h4>Or copy it as a comment</h4>"#
+        } else {
+            r#"<h4 class="rv-desk">Or copy it as a comment</h4><h4 class="rv-touch">Copy it as a comment</h4>"#
+        },
         outs = if d.out.meta.pr.is_some() {
             r#" class="rv-outs""#
         } else {
@@ -2015,6 +2076,64 @@ mod tests {
         assert!(!s.contains("\\\\"));
         assert!(!s.contains("\\'"));
         assert_eq!(serde_json::from_str::<Value>(&s).unwrap(), v);
+    }
+
+    #[test]
+    fn relay_gets_the_review() {
+        let d = |pr: Option<PrMeta>, relay: Option<&str>| {
+            Data::new(Output {
+                meta: model::Meta {
+                    pr,
+                    review_relay: relay.map(Into::into),
+                    ..Default::default()
+                },
+                crates: Vec::new(),
+                items: Default::default(),
+                files: Vec::new(),
+                externals: Default::default(),
+                warnings: Vec::new(),
+                semver_checks: None,
+            })
+        };
+        let pr = || {
+            Some(PrMeta {
+                repo: "o/r".into(),
+                number: 7,
+                head_commit: "c0ffee".into(),
+                ..Default::default()
+            })
+        };
+        let page = d(pr(), Some("https://relay.example.dev"));
+        let c = comment("x", at("a.rs", None, 3, "RIGHT"));
+        let sent = relay_draft(
+            &page,
+            std::slice::from_ref(&c),
+            "Sum",
+            Verdict::Changes,
+            "M",
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&sent).unwrap(),
+            json!({
+                "v": 1,
+                "repo": "o/r",
+                "number": 7,
+                "review": review_value(&[c], "Sum", Verdict::Changes, "c0ffee", true, "M"),
+            })
+        );
+
+        let html = relay_html(&page);
+        assert!(html.contains(
+            r#"action="https://relay.example.dev/review" target="_blank" rel="noopener""#
+        ));
+        assert!(html.contains("<b>relay.example.dev</b>"));
+        assert_eq!(relay_html(&d(pr(), None)), "");
+        assert_eq!(relay_html(&d(None, Some("https://relay.example.dev"))), "");
+        assert_eq!(
+            relay_draft(&d(None, None), &[], "", Verdict::Comment, ""),
+            None
+        );
     }
 
     #[test]

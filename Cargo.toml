@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/model", "crates/rust-semantic-review", "crates/viewer"]
-exclude = ["fixtures"]
+exclude = ["fixtures", "review-relay"]
 default-members = ["crates/model", "crates/rust-semantic-review"]
 
 [workspace.package]

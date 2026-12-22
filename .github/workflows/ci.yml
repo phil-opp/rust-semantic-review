@@ -20,6 +20,15 @@ jobs:
       - run: cargo clippy -p viewer --target wasm32-unknown-unknown -- -D warnings
       - run: cargo check -p rust-semantic-review --no-default-features
       - run: cargo test --workspace
+      # The review relay (a Cloudflare Worker) is a crate of its own,
+      # outside the workspace.
+      - name: Review relay
+        working-directory: review-relay
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --target wasm32-unknown-unknown -- -D warnings
+          cargo test
       # A debug build (the dependencies are optimized, see `Cargo.toml`). With
       # `--workspace`, it reuses the tests' build of the build script and the
       # viewer's wasm: a plain `cargo run` builds only the default members,
