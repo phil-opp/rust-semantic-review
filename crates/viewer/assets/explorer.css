@@ -671,6 +671,25 @@ button.help:hover, button.help[aria-expanded="true"] { background: none; color: 
 #world.far .card-far .cf-owner { color: var(--type); }
 #world.far .card-far .cf-trait { font-size: .85em; color: var(--muted); }
 #world.far .card-far .mod-tag { display: table; margin-top: .2em; font-size: .7em; }
+/* A card with several tabs: a small tab for each sticks out above the card,
+   clear of its label, the shown one filled and higher. */
+.cf-tabs {
+  position: absolute; left: calc(4px / var(--k)); right: calc(4px / var(--k)); bottom: calc(100% + 4px);
+  display: flex; align-items: flex-end; gap: calc(2px / var(--k));
+}
+.cf-tabs i {
+  --c: var(--muted); flex: 0 1 calc(14px / var(--k)); min-width: 0; height: calc(5px / var(--k)); box-sizing: border-box;
+  border: calc(1px / var(--k)) solid var(--c); border-bottom: none;
+  border-radius: calc(2px / var(--k)) calc(2px / var(--k)) 0 0; background: var(--bg);
+}
+.cf-tabs i.active { height: calc(7px / var(--k)); background: var(--c); }
+.cf-tabs i.added { --c: var(--added); }
+.cf-tabs i.changed { --c: var(--changed); }
+.cf-tabs i.removed { --c: var(--removed); }
+#world.far .card-far .cf-count {
+  float: right; margin-left: .5em; padding: 0 .4em; border: calc(1px / var(--k)) solid var(--border); border-radius: .5em;
+  background: var(--panel); color: var(--muted); font-size: .7em; white-space: nowrap;
+}
 #world.far .card.cs-removed .card-far .cf-name { text-decoration: line-through; text-decoration-color: var(--removed); }
 /* Module frames' names too, at 12 pixels on screen, but no larger than
    fits above the frame's content (see `frame_boxes`): the name moves

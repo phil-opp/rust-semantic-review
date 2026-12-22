@@ -201,6 +201,27 @@ fn mod_hue(m: &str) -> u32 {
     (h % 12) * 30
 }
 
+/// The tabs of a card with several, for its label while the canvas is zoomed
+/// out: one small tab each, in the color of the item's status, and their
+/// number.
+fn far_tabs_html(d: &Data, g: &Group) -> String {
+    let tabs: Vec<&Item> = g.tabs.iter().filter_map(|t| d.item(t)).collect();
+    if tabs.len() < 2 {
+        return String::new();
+    }
+    let ears: String = tabs
+        .iter()
+        .map(|t| {
+            let active = if t.info.id == g.active { " active" } else { "" };
+            format!(r#"<i class="{}{active}"></i>"#, t.status.css())
+        })
+        .collect();
+    format!(
+        r#"<div class="cf-tabs">{ears}</div><span class="cf-count">{} tabs</span>"#,
+        tabs.len()
+    )
+}
+
 pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     let Some(it) = d.item(&g.active) else {
         return String::new();
@@ -450,7 +471,8 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
     // too far to read it (see `zoom::far`). The header has it already.
     let prefix = clash_prefix(d, c, it);
     let far = format!(
-        r#"<div class="card-far" aria-hidden="true"><span class="kind">{}</span> {}{}</div>"#,
+        r#"<div class="card-far" aria-hidden="true">{}<span class="kind">{}</span> {}{}</div>"#,
+        far_tabs_html(d, g),
         it.info.kind.label(),
         far_name_html(&match &prefix {
             Some(p) => format!("{p}::{}", d.display_name(it)),
