@@ -150,7 +150,6 @@ struct Snapshot {
     /// Runs git with the temporary object directory.
     git: Git,
     prefix: String,
-    index_tree: String,
     /// Empty without a commit yet.
     head: BTreeMap<String, Entry>,
     index: BTreeMap<String, Entry>,
@@ -213,7 +212,6 @@ fn snapshot(repo: &Path, untracked: bool, temp: &Path) -> Result<Snapshot> {
         head: head_tree(&git)?,
         git,
         prefix,
-        index_tree,
         index: index_entries,
         work,
     })
@@ -288,7 +286,6 @@ pub fn checkout(repo: &Path, untracked: bool, trust: Trust) -> Result<Checkout> 
         StageMeta {
             staged,
             prefix: snap.prefix.clone(),
-            index_tree: snap.index_tree.clone(),
             files: files
                 .iter()
                 .map(|f| {
