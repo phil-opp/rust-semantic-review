@@ -46,7 +46,7 @@ mod unsafety;
 mod yaml;
 mod yaml_summary;
 
-use code::{esc, esc_name};
+use code::{esc, esc_name, esc_path};
 use data::{Data, changed};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -1395,7 +1395,11 @@ fn stay(app: &mut App, unit: &str) {
 /// a changed file on the overview.
 fn next_steps_html(app: &App, unit: &str) -> String {
     let d = &app.d;
-    let name = |id: &str| esc_name(&d.display_name_of(id));
+    // A file by its path, without the prefix of its review unit.
+    let name = |id: &str| match id.strip_prefix("file:") {
+        Some(path) => esc_path(path),
+        None => esc_name(&d.display_name_of(id)),
+    };
     // The way back first, so that its ◂ points away from the way on.
     let back = graphs::graph_of(d, unit).map_or(String::new(), |i| {
         format!(
@@ -1405,24 +1409,24 @@ fn next_steps_html(app: &App, unit: &str) -> String {
     let on = if app.s.view == View::Canvas {
         match canvas_next(d, &canvas_items(app), Some(unit)) {
             CanvasNext::Card(next) => format!(
-                r#"<button class="rv-go-btn" data-rv-go-next title="The next card on the canvas that needs a review, in review order (j)">Next unreviewed: <code>{}</code> ▸</button>"#,
+                r#"<button class="rv-go-btn" data-rv-go-next title="The next card on the canvas that needs a review, in review order (j)">Next unreviewed: <code>{}</code>&nbsp;▸</button>"#,
                 name(&next)
             ),
             CanvasNext::Add(next) => format!(
-                r#"<button class="rv-go-btn" data-rv-go-next title="Every card on the canvas is reviewed. Adds the next item that needs a review, in review order, next to the cards it is connected to (j)">Add <code>{}</code> ▸</button>"#,
+                r#"<button class="rv-go-btn" data-rv-go-next title="Every card on the canvas is reviewed. Adds the next item that needs a review, in review order, next to the cards it is connected to (j)">Add <code>{}</code>&nbsp;▸</button>"#,
                 name(&next)
             ),
             CanvasNext::NewCanvas(next) => format!(
-                r#"<button class="rv-go-btn" data-rv-go-next title="Every card on the canvas is reviewed, and the next item that needs a review isn't connected to them: opens its call graph on a new canvas, in place of these cards (Ctrl+Z brings them back) (j)">Next call graph on a new canvas: <code>{}</code> ▸</button>"#,
+                r#"<button class="rv-go-btn" data-rv-go-next title="Every card on the canvas is reviewed, and the next item that needs a review isn't connected to them: opens its call graph on a new canvas, in place of these cards (Ctrl+Z brings them back) (j)">Next call graph on a new canvas: <code>{}</code>&nbsp;▸</button>"#,
                 name(&next)
             ),
             CanvasNext::Overview(next) => match next.strip_prefix("file:") {
                 Some(path) => format!(
-                    r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. Changed files that are not Rust code have no card: opens the overview at the next file that needs a review (j)">Next file on the overview: <code>{}</code> ▸</button>"#,
-                    esc(path)
+                    r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. Changed files that are not Rust code have no card: opens the overview at the next file that needs a review (j)">Next file on the overview: <code>{}</code>&nbsp;▸</button>"#,
+                    esc_path(path)
                 ),
                 None => format!(
-                    r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. A module's changed documentation has no card: opens the overview at the next one that needs a review (j)">Next module docs on the overview: <code>{}</code> ▸</button>"#,
+                    r#"<button class="rv-go-btn" data-rv-go-next title="Every item is reviewed. A module's changed documentation has no card: opens the overview at the next one that needs a review (j)">Next module docs on the overview: <code>{}</code>&nbsp;▸</button>"#,
                     name(&next)
                 ),
             },
@@ -1435,7 +1439,7 @@ fn next_steps_html(app: &App, unit: &str) -> String {
         };
         next.map_or(String::new(), |next| {
             format!(
-                r#"<button class="rv-go-btn" data-rv-go-next title="The next item that needs a review, in review order (j)">Next unreviewed: <code>{}</code> ▸</button>"#,
+                r#"<button class="rv-go-btn" data-rv-go-next title="The next item that needs a review, in review order (j)">Next unreviewed: <code>{}</code>&nbsp;▸</button>"#,
                 name(&next)
             )
         })

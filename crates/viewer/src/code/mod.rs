@@ -109,6 +109,11 @@ pub fn plain_text(html: &str) -> Option<String> {
     Some(text)
 }
 
+/// Escapes a file path, which wraps after a `/` rather than inside a name.
+pub fn esc_path(s: &str) -> String {
+    esc(s).replace('/', "/<wbr>")
+}
+
 /// Escapes an item name or path, with line break opportunities (`<wbr>`)
 /// where a long name reads best when it wraps on a narrow screen: after
 /// `::`, after an `_` between words, and between the words of a CamelCase

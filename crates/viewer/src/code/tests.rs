@@ -1715,6 +1715,7 @@ fn inline_diffs_number_old_and_new_lines() {
 
 #[test]
 fn long_names_get_line_break_opportunities() {
+    assert_eq!(esc_path("a/<b>/c_d.rs"), "a/<wbr>&lt;b&gt;/<wbr>c_d.rs");
     assert_eq!(
         esc_name("dora_message::version_tests::release_candidate"),
         "dora_<wbr>message::<wbr>version_<wbr>tests::<wbr>release_<wbr>candidate"

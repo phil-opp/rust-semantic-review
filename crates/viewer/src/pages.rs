@@ -1,7 +1,7 @@
 //! The sidebar, the overview and the module pages.
 
 use crate::App;
-use crate::code::{esc, esc_name};
+use crate::code::{esc, esc_name, esc_path};
 use crate::data::{Data, changed, kind_order};
 use crate::dom;
 use model::{ChangedFile, Item, Kind, Status};
@@ -91,8 +91,7 @@ fn files_html(d: &Data) -> String {
                     .unwrap_or_default(),
                 f.status.css(),
                 esc(name),
-                // Wraps after a `/` rather than inside a name.
-                esc(&dir).replace('/', "/<wbr>"),
+                esc_path(&dir),
             )
         })
         .chain(loose_row)
