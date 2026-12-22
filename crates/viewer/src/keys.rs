@@ -218,9 +218,9 @@ fn verdict(app: &mut App, v: Verdict) {
     }
     if v == Verdict::Comment && review::staging() {
         crate::toast(if review::unstaging() {
-            "This page chooses what to unstage: a approves, r unstages."
+            "No comments on this page: a approves (stays staged), r requests changes (unstages)."
         } else {
-            "This page chooses what to stage: a stages, r skips."
+            "No comments on this page: a approves (stages), r requests changes (stays unstaged)."
         });
         return;
     }
@@ -319,6 +319,34 @@ fn follow_call(app: &mut App) {
 
 /// The list that `?` shows.
 pub fn cheat_sheet_html() -> String {
+    // A `stage` page has no comments, and its verdicts change the index.
+    let review: &[(&str, &str)] = if review::unstaging() {
+        &[
+            (
+                "a",
+                "Approve the current item or change (stays staged), and go on",
+            ),
+            ("r", "Request changes (to unstage), and go on"),
+        ]
+    } else if review::staging() {
+        &[
+            (
+                "a",
+                "Approve the current item or change (to stage), and go on",
+            ),
+            ("r", "Request changes (stays unstaged), and go on"),
+        ]
+    } else {
+        &[
+            (
+                "a",
+                "Approve the current item or change, and go on (on the canvas: stay, j goes on)",
+            ),
+            ("r", "Request changes (asks for a comment)"),
+            ("c", "Comment"),
+            ("Ctrl+Enter", "Save the comment"),
+        ]
+    };
     let groups: [(&str, &[(&str, &str)]); 4] = [
         (
             "Move",
@@ -338,18 +366,7 @@ pub fn cheat_sheet_html() -> String {
                 ),
             ],
         ),
-        (
-            "Review",
-            &[
-                (
-                    "a",
-                    "Approve the current item or change, and go on (on the canvas: stay, j goes on)",
-                ),
-                ("r", "Request changes (asks for a comment)"),
-                ("c", "Comment"),
-                ("Ctrl+Enter", "Save the comment"),
-            ],
-        ),
+        ("Review", review),
         (
             "Canvas",
             &[
