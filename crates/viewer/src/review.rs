@@ -179,6 +179,20 @@ struct Members {
     methods: bool,
 }
 
+/// Where a change of an item is shown, and has its review controls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Part {
+    /// In the source diff, also when it starts in the docs or signature.
+    #[default]
+    Source,
+    /// Only the signature, which is shown above the source.
+    Signature,
+    /// Only the documentation, which is shown above the source too.
+    Docs,
+    /// The documentation and the signature, but no other code.
+    Header,
+}
+
 /// One separate change in an item's or a file's diff.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hunk {
@@ -196,6 +210,8 @@ pub struct Hunk {
     /// `files::review_hunks`).
     pub name: String,
     pub key: String,
+    /// For an item: the part of it that shows the change.
+    pub part: Part,
 }
 
 impl Hunk {
@@ -216,13 +232,58 @@ impl Hunk {
 /// least two folded lines).
 const HUNK_GAP: usize = 8;
 
-/// The hunks of a changed item, if it has more than one.
+/// The hunks of a changed item, if it has more than one, in the order
+/// they are shown in: the signature comes before the docs there.
 pub fn hunks(it: &Item) -> Vec<Hunk> {
-    let out = changes(it);
+    let mut out = changes(it);
     if out.len() < 2 {
         return Vec::new();
     }
+    set_parts(it, &mut out);
+    if !out.iter().any(|h| h.part == Part::Header) {
+        out.sort_by_key(|h| match h.part {
+            Part::Signature => 0,
+            Part::Docs | Part::Header => 1,
+            Part::Source => 2,
+        });
+    }
     out
+}
+
+/// Finds the part of the item that shows each of its hunks.
+fn set_parts(it: &Item, hunks: &mut [Hunk]) {
+    let side = |skip: char| -> Vec<&str> {
+        it.source
+            .iter()
+            .filter(|l| l.0 != skip)
+            .map(|l| l.1.as_str())
+            .collect()
+    };
+    let ((od, nd), sig) = Data::header_ends(it, &side('+'), &side('-'));
+    let (oh, nh) = sig.unwrap_or((od, nd));
+    let (o0, n0) = (it.old_line.unwrap_or(it.info.line), it.info.line);
+    for h in hunks {
+        // Its lines counted from the item's first one, each with where the
+        // docs and the header end on its side.
+        let lines: Vec<(usize, usize, usize)> = (h.old.iter().map(|l| (l - o0, od, oh)))
+            .chain(h.new.iter().map(|l| (l - n0, nd, nh)))
+            .collect();
+        if lines.iter().any(|&(l, _, header)| l >= header) {
+            continue;
+        }
+        let docs = lines.iter().any(|&(l, docs, _)| l < docs);
+        let signature = lines.iter().any(|&(l, docs, _)| l >= docs);
+        // What isn't shown as changed above the source keeps its controls
+        // there.
+        if docs && !it.changes.docs || signature && !it.changes.signature {
+            continue;
+        }
+        h.part = match (docs, signature) {
+            (true, true) => Part::Header,
+            (true, false) => Part::Docs,
+            _ => Part::Signature,
+        };
+    }
 }
 
 /// The separate changes of a changed item, also when it has only one.
@@ -358,9 +419,11 @@ pub fn hunks_verdict(item: &str) -> Verdict {
 /// The review controls of the hunks of `item` that start on one of the
 /// given lines (removed lines by their base line number, added lines by
 /// their new one): what goes at the top of one hunk of the source view.
+/// Hunks that are shown above the source have theirs there.
 pub fn hunk_controls(item: &str, old: &[usize], new: &[usize]) -> String {
     hunks_of(item)
         .iter()
+        .filter(|h| h.part == Part::Source)
         .filter(|h| {
             if h.starts_added {
                 new.contains(&h.new[0])
@@ -368,17 +431,27 @@ pub fn hunk_controls(item: &str, old: &[usize], new: &[usize]) -> String {
                 old.contains(&h.old[0])
             }
         })
-        .map(|h| {
-            let all = hunks_of(item);
-            let k = all.iter().position(|o| o.id == h.id).map_or(0, |i| i + 1);
-            format!(
-                r#"<span class="hunk-at">Change {k} of {} <span class="dim">· line {}</span></span>{}"#,
-                all.len(),
-                h.first_line(),
-                control_html(&h.id)
-            )
-        })
+        .map(|h| hunk_control(item, h))
         .collect()
+}
+
+/// The review controls of one hunk of `item`: which change of how many it
+/// is, where it is, and the verdict buttons.
+pub fn hunk_control(item: &str, h: &Hunk) -> String {
+    let all = hunks_of(item);
+    let k = all.iter().position(|o| o.id == h.id).map_or(0, |i| i + 1);
+    let part = match h.part {
+        Part::Source => "",
+        Part::Signature => "signature, ",
+        Part::Docs => "docs, ",
+        Part::Header => "signature and docs, ",
+    };
+    format!(
+        r#"<span class="hunk-at">Change {k} of {} <span class="dim">· {part}line {}</span></span>{}"#,
+        all.len(),
+        h.first_line(),
+        control_html(&h.id)
+    )
 }
 
 /// Sets up the review state of a page with these verdicts (on units or
@@ -3121,6 +3194,77 @@ mod tests {
         let mut added = it;
         added.status = Status::Added;
         assert!(hunks(&added).is_empty());
+    }
+
+    /// Has a change to its docs, its signature and its body, each far
+    /// enough from the next one.
+    fn header_hunks() -> Item {
+        let mut it = two_hunks();
+        it.info.id = "c::root_fn".into();
+        it.info.module = "c".into();
+        it.changes.docs = true;
+        it.changes.signature = true;
+        it.old_docs = Some("One.".into());
+        it.info.docs = "Two.".into();
+        it.old_sig = Some("fn f(a: u8)".into());
+        it.info.sig = "fn f(a: u16)".into();
+        it.source = vec![sl('-', "/// One."), sl('+', "/// Two.")];
+        it.source.extend((0..8).map(|_| sl(' ', "///")));
+        it.source
+            .extend([sl('-', "fn f(a: u8) {"), sl('+', "fn f(a: u16) {")]);
+        it.source
+            .extend((0..9).map(|i| sl(' ', &format!("    x{i}();"))));
+        it.source.extend([sl('-', "    b();"), sl(' ', "}")]);
+        it
+    }
+
+    #[test]
+    fn hunks_of_the_signature_and_docs_are_reviewed_above_the_source() {
+        let parts = |it: &Item| hunks(it).iter().map(|h| h.part).collect::<Vec<_>>();
+        let it = header_hunks();
+        // In the order they are shown in.
+        assert_eq!(parts(&it), [Part::Signature, Part::Docs, Part::Source]);
+        let body = |it: &Item| {
+            let mut d = data();
+            d.out.items.insert("c::root_fn".into(), it.clone());
+            let d = Data::new(d.out);
+            set(&d, &[]);
+            let it = d.item("c::root_fn").unwrap();
+            let src = d.source_seg(it, Some(true), true, &Default::default());
+            let full = d.item_body_html(it, "c", crate::data::DocsFold::Card(false), src);
+            let (above, source) = full.split_once("<details class=\"src").unwrap();
+            (above.to_string(), source.to_string())
+        };
+        let (above, source) = body(&it);
+        let sig = above.find("· signature, line 21<").unwrap();
+        let docs = above.find("· docs, line 12<").unwrap();
+        assert!(sig < docs, "{above}");
+        assert!(above.contains("Change 1 of 3") && above.contains("Change 2 of 3"));
+        assert_eq!(source.matches("hunk-at").count(), 1, "{source}");
+        assert!(source.contains("Change 3 of 3"), "{source}");
+        // The row that stands for the lines above is in no change's box.
+        assert!(
+            source.find("shown above").unwrap() < source.find(r#"class="hunk""#).unwrap(),
+            "{source}"
+        );
+
+        // Docs and signature that changed together are one change.
+        let mut near = it.clone();
+        near.source.drain(3..9);
+        assert_eq!(parts(&near), [Part::Header, Part::Source]);
+        let (above, source) = body(&near);
+        assert_eq!(above.matches("hunk-at").count(), 1, "{above}");
+        assert!(above.contains("signature and docs, line 12"), "{above}");
+        assert_eq!(source.matches("hunk-at").count(), 1, "{source}");
+
+        // A change that goes on into the body stays in the source, and so
+        // does one that isn't shown above it.
+        let mut into = it.clone();
+        into.source.insert(13, sl('+', "    x();"));
+        assert_eq!(parts(&into), [Part::Docs, Part::Source, Part::Source]);
+        let mut hidden = it;
+        hidden.changes.signature = false;
+        assert_eq!(parts(&hidden), [Part::Docs, Part::Source, Part::Source]);
     }
 
     #[test]
