@@ -403,14 +403,67 @@ impl Data {
         docs: DocsFold,
         tail: impl IntoIterator<Item = Seg>,
     ) -> String {
-        let mut segs = Vec::new();
+        use crate::review::Part;
+        let mut sig = Vec::new();
         if it.info.kind != Kind::Mod {
-            segs.extend(self.sig_segs(it, scope));
+            sig = self.sig_segs(it, scope);
         }
-        segs.extend(self.exports_segs(it));
-        segs.extend(self.docs_segs(it, docs));
+        let exports = self.exports_segs(it);
+        let docs = self.docs_segs(it, docs);
+        // The separate changes to the signature and the docs have their
+        // review controls here, where the changes are shown, and not in the
+        // source, which folds these lines. One change to both goes around
+        // both, and then so do the others.
+        let boxed = |parts: &[Part], segs: Vec<Seg>| -> Vec<Seg> {
+            let bars: String = crate::review::hunks_of(&it.info.id)
+                .iter()
+                .filter(|h| parts.contains(&h.part))
+                .map(|h| {
+                    format!(
+                        r#"<div class="hunk-rv">{}{}</div>"#,
+                        crate::review::hunk_control(&it.info.id, h),
+                        self.hunk_link(it, h)
+                    )
+                })
+                .collect();
+            if bars.is_empty() {
+                return segs;
+            }
+            vec![Seg::new(
+                "",
+                format!(
+                    r#"<div class="hunk fhunk hhunk">{bars}{}</div>"#,
+                    marked_html(segs)
+                ),
+            )]
+        };
+        let both = crate::review::hunks_of(&it.info.id)
+            .iter()
+            .any(|h| h.part == Part::Header);
+        let mut segs = if both {
+            boxed(
+                &[Part::Signature, Part::Docs, Part::Header],
+                sig.into_iter().chain(exports).chain(docs).collect(),
+            )
+        } else {
+            let mut segs = boxed(&[Part::Signature], sig);
+            segs.extend(exports);
+            segs.extend(boxed(&[Part::Docs], docs));
+            segs
+        };
         segs.extend(tail);
         marked_html(segs)
+    }
+
+    /// A link to a change's first line on GitHub, for its review bar.
+    fn hunk_link(&self, it: &Item, h: &crate::review::Hunk) -> String {
+        crate::post::github_link(
+            self,
+            crate::post::hunk_loc(&self.out.files, it, h),
+            "gh-link",
+            "GitHub ↗",
+            "this change",
+        )
     }
 
     /// On a `stage` page: the changes to imports that the item depends on,
@@ -1320,6 +1373,19 @@ impl Data {
         vec![Seg::new(bar, html)]
     }
 
+    /// Where the lines that are shown above an item's source end in both
+    /// versions of it: its doc comment, and its signature if that is shown
+    /// there in place of its lines (see [`Self::signature_ends`]).
+    #[allow(clippy::type_complexity)]
+    pub fn header_ends(
+        it: &Item,
+        old: &[&str],
+        new: &[&str],
+    ) -> ((usize, usize), Option<(usize, usize)>) {
+        let (od, nd) = (leading_doc_lines(old), leading_doc_lines(new));
+        ((od, nd), Self::signature_ends(it, old, new, od, nd))
+    }
+
     /// Where a function's signature ends in both versions of its
     /// source, after their first `od` and `nd` lines (its doc comment):
     /// past the line that opens its body. `None` where the signature box
@@ -1327,7 +1393,6 @@ impl Data {
     /// signature's line or none, a comment in the signature, and a
     /// changed attribute that the box leaves out (such as `#[inline]`).
     fn signature_ends(
-        &self,
         it: &Item,
         old: &[&str],
         new: &[&str],
@@ -1453,8 +1518,7 @@ impl Data {
         // are shown above the source: their lines are diffed apart from
         // the code and from each other, so that they never pair with
         // other lines, and folded (see below).
-        let (od, nd) = (leading_doc_lines(&old), leading_doc_lines(&new));
-        let sig = self.signature_ends(it, &old, &new, od, nd);
+        let ((od, nd), sig) = Self::header_ends(it, &old, &new);
         let (oh, nh) = sig.unwrap_or((od, nd));
         // With the signature, the brace that closes the body goes too.
         let brace = |lines: &[&str], h: usize| {
@@ -2298,13 +2362,7 @@ impl Data {
                 starts_added: first_added,
                 ..Default::default()
             };
-            let gh = crate::post::github_link(
-                self,
-                crate::post::hunk_loc(&self.out.files, it, &hunk),
-                "gh-link",
-                "GitHub ↗",
-                "this change",
-            );
+            let gh = self.hunk_link(it, &hunk);
             match crate::review::hunk_controls(&it.info.id, &olds, &news) {
                 // Outside review mode, a change has no link of its own: the
                 // item's link (in a card's header or an item's row) leads to
@@ -2321,8 +2379,20 @@ impl Data {
         let mut body = String::new();
         let mut r = 0;
         // The doc comment's row, which goes in the part after it: a change
-        // can go on from the docs into the code.
+        // can go on from the docs into the code. A change to the docs or
+        // signature alone has its controls above the source (see
+        // `item_body_html`), so the row is then in no change's box.
         let mut docs_row = String::new();
+        let docs_apart = {
+            use crate::review::Part;
+            let hunks = crate::review::hunks_of(&it.info.id);
+            hunks.iter().any(|h| h.part != Part::Source)
+                && !hunks.iter().any(|h| {
+                    h.part == Part::Source
+                        && (h.old.iter().any(|&l| l < old_start + oh)
+                            || h.new.iter().any(|&l| l < new_start + nh))
+                })
+        };
         for g in &gaps {
             if !(doc_fold && g.start == 0) {
                 let from = if docs_row.is_empty() { r } else { 0 };
@@ -2362,6 +2432,9 @@ impl Data {
                         if split { "skip " } else { "ln skip " },
                     )
                 };
+                if docs_apart {
+                    body += &std::mem::take(&mut docs_row);
+                }
                 r = g.end;
                 continue;
             }

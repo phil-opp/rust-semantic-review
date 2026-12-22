@@ -1519,6 +1519,13 @@ body.reviewing .hunk.fhunk, .hunk.fhunk:has(> .hunk-rv .rvc.done, > .hunk-rv .rv
 .hunk.fhunk > .hunk-rv { position: static; width: auto; justify-self: stretch; }
 body.reviewing .hunk.fhunk > :not(.hunk-rv), .hunk.fhunk:has(> .hunk-rv .rvc.done, > .hunk-rv .rvc.stale) > :not(.hunk-rv) { margin-left: 10px; margin-right: 8px; }
 body.reviewing .hunk.fhunk > .irow.member, .hunk.fhunk:has(> .hunk-rv .rvc.done, > .hunk-rv .rvc.stale) > .irow.member { margin: 0; border: 0; border-radius: 0; }
+/* The box of a change to an item's signature or docs, above its source. */
+.irow > .hhunk { grid-column: 1 / -1; }
+body.reviewing .hunk.hhunk, .hunk.hhunk:has(> .hunk-rv .rvc.done, > .hunk-rv .rvc.stale) { display: flex; flex-direction: column; gap: 10px; margin: 4px 0; padding-bottom: 10px; }
+/* Two separate changes to long docs: their bars stay together. */
+.hunk.hhunk > .hunk-rv + .hunk-rv { margin-top: -10px; }
+/* The folded docs and signature, apart from the folded lines after them. */
+.src-code .docs-fold:has(+ .fold + .unfold) { margin-bottom: 4px; }
 /* The hunk that the keys act on: the whole box, not only its bar. */
 .reviewing .hunk:has(> .hunk-rv.rv-cur) { border-color: var(--link); box-shadow: 0 0 0 1px var(--link); }
 .reviewing .hunk > .hunk-rv.rv-cur { outline: none; }
