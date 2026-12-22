@@ -615,6 +615,47 @@ pub fn impl_header_html(d: &Data, m: &Item) -> String {
     )
 }
 
+/// The header `header` of the impl that `it` is a member of, linked as in
+/// [`impl_header_html`]. An impl without a trait has no item of its own:
+/// there, only the type it is for links to its item.
+pub fn member_impl_html(d: &Data, it: &Item, header: &str) -> String {
+    use crate::code::{Links, code_html};
+    if let Some(parent) = it.info.parent.as_deref().and_then(|p| d.item(p))
+        && parent.info.kind == Kind::Impl
+    {
+        return impl_header_html(d, parent);
+    }
+    let line = header.lines().next().unwrap_or("");
+    let line = line.split(" where ").next().unwrap_or(line).trim_end();
+    // The type is what the line ends with: `impl<T> Key<T>`.
+    let ty = crate::data::impl_parts(header).1.unwrap_or_default();
+    let (Some(start), Some(of)) = (
+        line.strip_suffix(ty.as_str()),
+        it.info.self_ty.as_deref().and_then(|t| d.item(t)),
+    ) else {
+        return code_html(d, header, Links::None);
+    };
+    let name = ty.split('<').next().unwrap_or(&ty);
+    let refs = std::collections::BTreeMap::from([(
+        name.to_string(),
+        model::Ref {
+            id: Some(of.info.id.clone()),
+            path: of.info.id.clone(),
+            member: None,
+        },
+    )]);
+    code_html(
+        d,
+        header,
+        Links::Sig {
+            refs: &refs,
+            at: &[start.chars().count() as u32],
+            base: 0,
+            diff_of: None,
+        },
+    )
+}
+
 /// The status a module marks as a whole (new or removed), if any.
 fn group_status(module: &Item) -> Option<Status> {
     matches!(module.status, Status::Added | Status::Removed).then_some(module.status)

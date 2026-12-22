@@ -855,11 +855,25 @@ impl Data {
             && it.info.kind != Kind::Mod
             && !self.item(&it.info.module).is_some_and(|m| self.is_root(m)))
         .then(|| self.short_path(&it.info.module));
-        self.title_html_with(it, prefix)
+        self.title_html_with(it, prefix, false)
     }
 
-    /// [`Self::title_html`] with `prefix` dimmed before the name.
-    pub fn title_html_with(&self, it: &Item, prefix: Option<&str>) -> String {
+    /// The type or trait that item `it` is a member of, if it has an item
+    /// of its own: `Key` for a method of `impl From<Raw> for Key`.
+    fn owner(&self, it: &Item) -> Option<&Item> {
+        if matches!(it.info.kind, Kind::Mod | Kind::Impl) {
+            return None;
+        }
+        let parent = self.item(it.info.parent.as_deref()?)?;
+        match parent.info.kind {
+            Kind::Impl => self.item(parent.info.self_ty.as_deref()?),
+            _ => Some(parent),
+        }
+    }
+
+    /// [`Self::title_html`] with `prefix` dimmed before the name. With
+    /// `link_owner`, the type before a member's name links to its item.
+    pub fn title_html_with(&self, it: &Item, prefix: Option<&str>, link_owner: bool) -> String {
         if let Some(e) = self.external(&it.info.id) {
             return format!(
                 r#"<span class="title-name"><span class="dim">{}::</span><span class="k-{}">{}</span></span>"#,
@@ -881,10 +895,21 @@ impl Data {
             ),
             _ => (self.display_name(it), String::new(), String::new()),
         };
+        let owner = self.owner(it).filter(|_| link_owner);
+        let name = match (owner, name.strip_suffix(&format!("::{}", it.info.name))) {
+            (Some(o), Some(of)) => format!(
+                r#"<a class="ref" data-id="{0}" data-kind="{1}" data-path="{0}"{2}>{3}</a>::<wbr>{4}"#,
+                esc(&o.info.id),
+                o.info.kind.css(),
+                crate::nav::item_href(&o.info.id),
+                esc_name(of),
+                esc_name(&it.info.name)
+            ),
+            _ => esc_name(&name),
+        };
         format!(
-            r#"<span class="title-name"{title}>{prefix}<span class="k-{}">{}</span>{tr}</span>"#,
+            r#"<span class="title-name"{title}>{prefix}<span class="k-{}">{name}</span>{tr}</span>"#,
             it.info.kind.css(),
-            esc_name(&name)
         )
     }
 
@@ -2954,6 +2979,7 @@ mod tests {
                 name: name.to_string(),
                 parent: parent.map(str::to_string),
                 sig: sig.to_string(),
+                self_ty: (kind == Kind::Impl).then(|| "c::Key".to_string()),
                 ..Default::default()
             };
             (
@@ -3013,6 +3039,26 @@ mod tests {
         let new = d.item("c::Key::<impl>::new").unwrap();
         assert_eq!(d.display_name(new), "Key::new");
         assert_eq!(d.qualified_name(new), None);
+
+        // On a canvas card, the type links to its own card.
+        assert!(!html.contains("<a "), "{html}");
+        for (it, own) in [(from, "from"), (new, "new")] {
+            let html = d.title_html_with(it, None, true);
+            assert!(html.contains(r#"data-id="c::Key""#), "{html}");
+            assert!(
+                html.contains(&format!(">Key</a>::<wbr>{own}</span>")),
+                "{html}"
+            );
+        }
+        // So does the type in its impl's header, not a parameter's name.
+        let mut plain = new.clone();
+        plain.info.parent = Some("c::Key".to_string());
+        plain.info.self_ty = Some("c::Key".to_string());
+        let html = crate::pages::member_impl_html(&d, &plain, "impl<K: Key> Key<K>");
+        assert_eq!(html.matches("<a ").count(), 1, "{html}");
+        assert!(html.contains(">Key</a>&lt;K&gt;"), "{html}");
+        let key = d.item("c::Key").unwrap();
+        assert!(!d.title_html_with(key, None, true).contains("<a "));
     }
 
     #[test]
