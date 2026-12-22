@@ -392,10 +392,16 @@ pub(super) fn toggle_hide_reviewed(app: &mut App) {
 
 /// Before opening `ids`: while reviewed cards are hidden, the reviewed
 /// ones among them stay shown. Hiding never hides a card the reader asks
-/// for.
+/// for. Items not reviewed yet aren't kept: reviewing them later, after
+/// **Next ▸** or a click on their name opened them, hides their card.
 pub(super) fn keep_reviewed(c: &mut Canvas, ids: &[String]) {
+    use crate::review::{Mark, mark};
     if c.hide_reviewed {
-        c.kept.extend(ids.iter().cloned());
+        c.kept.extend(
+            ids.iter()
+                .filter(|id| mark(id) == Some(Mark::Done))
+                .cloned(),
+        );
     }
 }
 
@@ -935,6 +941,12 @@ mod tests {
         keep_reviewed(&mut c, &["c::done".to_string()]);
         assert_eq!(shown(&d, &c), all);
         c.kept.clear();
+        // One opened before it was reviewed (by Next, say) is hidden once
+        // it is reviewed.
+        keep_reviewed(&mut c, &["c::open".to_string()]);
+        review::set_for_test(&d, &[("c::done", Approve), ("c::open", Approve)]);
+        assert_eq!(shown(&d, &c), ["c::same"]);
+        review::set_for_test(&d, &[("c::done", Approve)]);
         // The isolated card stays shown too.
         c.isolate = Some(Isolate::for_test(c.groups[0].gid));
         assert_eq!(shown(&d, &c), all);
