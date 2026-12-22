@@ -368,13 +368,24 @@ fn item_row_in(
             d.status_html(it)
         } else {
             String::new()
-        },
+        } + &new_or_gone_moved(d, it),
         crate::unsafety::tag(it),
         d.api_badge(it),
         crate::review::control_html(&it.info.id),
         crate::post::item_links(d, it),
         open_btn(&it.info.id),
     )
+}
+
+/// For a new or removed item whose lines all moved: where from or to. Its
+/// status doesn't say so, unlike that of an item paired with its old
+/// version.
+pub fn new_or_gone_moved(d: &Data, it: &Item) -> String {
+    if matches!(it.status, Status::Added | Status::Removed) {
+        format!(" {}", d.moved_html(it))
+    } else {
+        String::new()
+    }
 }
 
 /// The button that opens an item on the canvas, or in the call view on a
@@ -566,7 +577,7 @@ fn implementers_seg(d: &Data, it: &Item) -> Option<crate::code::Seg> {
 
 /// An item row's source section: what changed in the body or the
 /// definition, expandable to the diff; the whole source of new and
-/// removed items, and of items with review threads. A changed type's
+/// removed items, of moved ones, and of items with review threads. A changed type's
 /// signature diff shows its new definition, but only the source has its
 /// lines, with their numbers, comments and attributes, and the hunk
 /// reviews and line comments on them.
@@ -574,6 +585,7 @@ pub fn row_source(d: &Data, it: &Item) -> Option<crate::code::Seg> {
     let shown = it.changes.body
         || it.changes.signature
         || it.changes.cosmetic
+        || it.changes.moved_from.is_some()
         || matches!(it.status, Status::Added | Status::Removed)
         || !d.item_threads(&it.info.id).is_empty();
     shown

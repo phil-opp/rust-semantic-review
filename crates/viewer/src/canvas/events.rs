@@ -982,6 +982,15 @@ pub fn on_unfold(app: &mut App, button: &Element) {
         starts.extend(dom::data(&b, "unfold").and_then(|s| s.parse::<usize>().ok()));
         b.remove();
     }
+    // With the signature shown, a moved block that starts there has its
+    // note there, not on the first line after it.
+    if starts.contains(&0) {
+        for note in dom::query_all_in(&code, ".mv-lead") {
+            dom::toggle_class(&note, "mv-lead", false);
+            dom::toggle_class(&note, "mv-cont", true);
+            note.set_inner_html("");
+        }
+    }
     if dom::query_all_in(&code, "[data-unfold]").is_empty() {
         for b in dom::query_all_in(&code, "[data-unfold-all]") {
             b.remove();

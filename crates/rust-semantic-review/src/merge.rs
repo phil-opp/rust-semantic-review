@@ -502,18 +502,138 @@ fn find_moves(
             &item.sig_norm
         }
     }
-    let mut moves = HashMap::new();
-    for (k, new_ids) in added {
-        if let [new_id] = new_ids.as_slice()
-            && let Some([old_id]) = removed.get(&k).map(Vec::as_slice)
-        {
-            let (old, new) = (&base[*old_id], &head[*new_id]);
-            // Names of items that moved along (siblings, `Self`) point into
-            // the new module: compare with the old module's paths rewritten.
-            let old_code = rewrite_module(code(old), &old.info.module, &new.info.module);
-            if old_code == code(new) || similar_code(&old_code, code(new)) {
-                moves.insert((*new_id).clone(), (*old_id).clone());
+    // Names of items that moved along (siblings, `Self`) point into the new
+    // module: compare with the old module's paths rewritten.
+    let same = |old_id: &str, new_id: &str| {
+        let (old, new) = (&base[old_id], &head[new_id]);
+        rewrite_module(code(old), &old.info.module, &new.info.module) == code(new)
+    };
+    let similar = |old_id: &str, new_id: &str| {
+        let (old, new) = (&base[old_id], &head[new_id]);
+        let old_code = rewrite_module(code(old), &old.info.module, &new.info.module);
+        old_code == code(new) || similar_code(&old_code, code(new))
+    };
+    let parent = |items: &BTreeMap<String, ItemData>, id: &str| items[id].info.parent.clone();
+
+    let mut moves: HashMap<String, String> = HashMap::new();
+    // Pairs that are too different, which later rounds need not compare.
+    let mut rejected: HashSet<(String, String)> = HashSet::new();
+    // Each pair can settle others: the members of a moved type, or the
+    // candidates that are left once the exact copies are paired.
+    loop {
+        let mut found: Vec<(String, String)> = Vec::new();
+        // Where most of each module's paired items were before.
+        let mut came_from: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+        for (new_id, old_id) in &moves {
+            let (old, new) = (&base[old_id].info.module, &head[new_id].info.module);
+            *came_from.entry(new).or_default().entry(old).or_default() += 1;
+        }
+        let came_from = |new_id: &str| -> Option<&str> {
+            let from = came_from.get(head[new_id].info.module.as_str())?;
+            let total: usize = from.values().sum();
+            let (old, n) = from.iter().max_by_key(|(_, n)| **n)?;
+            (2 * n > total).then_some(*old)
+        };
+        for (k, new_ids) in &added {
+            let Some(old_ids) = removed.get(k) else {
+                continue;
+            };
+            let mut pair = |old_id: &str, new_id: &str| {
+                if rejected.contains(&(old_id.to_string(), new_id.to_string())) {
+                    return false;
+                }
+                let ok = similar(old_id, new_id);
+                if ok {
+                    found.push((new_id.to_string(), old_id.to_string()));
+                } else {
+                    rejected.insert((old_id.to_string(), new_id.to_string()));
+                }
+                ok
+            };
+            if let ([old_id], [new_id]) = (old_ids.as_slice(), new_ids.as_slice()) {
+                pair(old_id, new_id);
+                continue;
             }
+            // Several items of this name moved: first the members of a type
+            // that moved, then those with the same code.
+            let mut done = false;
+            for new_id in new_ids {
+                let from = parent(head, new_id).and_then(|p| moves.get(&p).cloned());
+                let Some(from) = from else {
+                    continue;
+                };
+                let mut of_type = old_ids
+                    .iter()
+                    .filter(|o| parent(base, o).as_ref() == Some(&from));
+                if let (Some(old_id), None) = (of_type.next(), of_type.next()) {
+                    done |= pair(old_id, new_id);
+                }
+            }
+            if done {
+                continue;
+            }
+            for new_id in new_ids {
+                // Short code can be the same by chance.
+                if code(&head[*new_id]).split_whitespace().count() < MIN_SHARED_TOKENS {
+                    continue;
+                }
+                let mut olds = old_ids.iter().filter(|o| same(o, new_id));
+                let (Some(old_id), None) = (olds.next(), olds.next()) else {
+                    continue;
+                };
+                // Not if it was copied to several places.
+                if new_ids.iter().filter(|n| same(old_id, n)).count() == 1 {
+                    done |= pair(old_id, new_id);
+                }
+            }
+            if done {
+                continue;
+            }
+            // Then those from the module that the items around them are from.
+            for new_id in new_ids {
+                let Some(from) = came_from(new_id) else {
+                    continue;
+                };
+                let mut olds = old_ids.iter().filter(|o| base[**o].info.module == from);
+                let (Some(old_id), None) = (olds.next(), olds.next()) else {
+                    continue;
+                };
+                let rivals = new_ids.iter().filter(|n| came_from(n) == Some(from));
+                if rivals.count() == 1 {
+                    done |= pair(old_id, new_id);
+                }
+            }
+            if done {
+                continue;
+            }
+            // Then those whose modules have the same name: they moved with
+            // them, as when `peak` and `total` move into `folds`.
+            let module = |items: &BTreeMap<String, ItemData>, id: &str| {
+                let module = &items[id].info.module;
+                module.rsplit("::").next().unwrap_or(module).to_string()
+            };
+            for new_id in new_ids {
+                let name = module(head, new_id);
+                let mut olds = old_ids.iter().filter(|o| module(base, o) == name);
+                let (Some(old_id), None) = (olds.next(), olds.next()) else {
+                    continue;
+                };
+                if new_ids.iter().filter(|n| module(head, n) == name).count() == 1 {
+                    pair(old_id, new_id);
+                }
+            }
+        }
+        if found.is_empty() {
+            break;
+        }
+        for (new_id, old_id) in found {
+            for ids in added.values_mut() {
+                ids.retain(|i| **i != new_id);
+            }
+            for ids in removed.values_mut() {
+                ids.retain(|i| **i != old_id);
+            }
+            moves.insert(new_id, old_id);
         }
     }
     moves
