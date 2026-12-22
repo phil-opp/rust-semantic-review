@@ -40,7 +40,8 @@ async function check_contrast(page, scheme, where) {
   const nodes = await page.evaluate(async () => {
     // Removed lines that nothing lives on of are faded on purpose, to
     // about 3:1, so that they read as gone (see `.ln.del.gone`).
-    const r = await window.axe.run({ exclude: [".ln.del.gone"] }, {
+    // A toast is checked at a random point of its fade-out.
+    const r = await window.axe.run({ exclude: [".ln.del.gone", "#toast"] }, {
       runOnly: { type: "rule", values: ["color-contrast"] },
       resultTypes: ["violations"],
     });
