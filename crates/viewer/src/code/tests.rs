@@ -2775,6 +2775,46 @@ fn pairs_keep_the_order_of_both_sides() {
 }
 
 #[test]
+fn block_headers_pair_before_a_line_that_moved_into_the_block() {
+    use super::pairing::pair_lines;
+    // A loop that got an `.enumerate()`, with a `let` from before it moved
+    // into it and changed: the `let` lines are more alike, but the loop's
+    // headers pair, so that its lines stay below its header.
+    let old = [
+        "    let mut total = scale(base, 2);",
+        "    for row in grid.rows() {",
+    ];
+    let new = [
+        "    for (i, row) in grid.rows().enumerate() {",
+        "        let offset = offsets[i];",
+        "        let mut total = scale(base + offset, 2);",
+    ];
+    assert_eq!(pair_lines(&old, &new), [(1, 0)]);
+    // Headers of different kinds get nothing extra.
+    let old = [
+        "    let mut total = scale(base, 2);",
+        "    if row in grid {",
+    ];
+    let new = [
+        "    while row in grid.next() {",
+        "        let mut total = scale(base + 1, 2);",
+    ];
+    assert_eq!(pair_lines(&old, &new), [(0, 1)]);
+    // A header doesn't win over two pairs that it would cost.
+    let old = [
+        "    let mut total = scale(base, 2);",
+        "    let limit = bound(total, 9);",
+        "    for row in grid.rows() {",
+    ];
+    let new = [
+        "    for (i, row) in grid.rows().enumerate() {",
+        "        let mut total = scale(base + i, 2);",
+        "        let limit = bound(total, 9);",
+    ];
+    assert_eq!(pair_lines(&old, &new), [(0, 1), (1, 2)]);
+}
+
+#[test]
 fn paired_lines_are_rows_next_to_each_other() {
     use super::pairing::paired_rows;
     let (o, n) = (|a| (Some(a), None), |b| (None, Some(b)));
