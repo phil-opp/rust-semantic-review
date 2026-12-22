@@ -1,6 +1,6 @@
 //! The embedded analysis plus derived indexes and privacy rules.
 
-use crate::code::{Seg, esc, esc_name, esc_path, marked_html};
+use crate::code::{Seg, esc, esc_name, marked_html};
 use model::{ApiLevel, External, Item, ItemInfo, Kind, Output, Status, UseCtx};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -2546,7 +2546,7 @@ impl Data {
         // A long path wraps after a `/` rather than past a card's edge.
         let where_ = format!(
             "{}:{}{}",
-            esc_path(&it.info.file),
+            esc(&it.info.file).replace('/', "/<wbr>"),
             it.info.line,
             crate::threads::summary_note(&threads)
         );
