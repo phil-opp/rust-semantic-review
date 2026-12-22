@@ -808,6 +808,37 @@ fn renamed_import_resolves_and_changing_target_is_a_change() {
     assert_eq!(f.info.sig_refs["Y"].id.as_deref(), Some("t::b::X"));
 }
 
+/// A name whose item only moved to another module still refers to the same
+/// item: what uses it is unchanged, or shows only its other changes.
+#[test]
+fn names_of_moved_items_are_not_retargeted() {
+    let lib = |module: &str, param: &str| {
+        format!(
+            "pub mod {module} {{\n    pub struct Peak {{ pub x: u32, pub y: u32, pub height: f32 }}\n    impl Peak {{\n        pub fn new({param}) -> Self {{ Peak {{ x: 0, y: 0, height: 0.0 }} }}\n    }}\n    pub enum Mode {{ Fast, Exact, Balanced {{ level: u8, retries: u32 }} }}\n}}\npub mod user {{\n    use crate::{module}::{{Mode, Peak}};\n    pub fn find() -> Peak {{ Peak::new() }}\n    pub fn mode({param}) -> Mode {{\n        Mode::Fast\n    }}\n}}\n"
+        )
+    };
+    let base = write_crate(&[("src/lib.rs", &lib("old", ""))]);
+    let head = write_crate(&[("src/lib.rs", &lib("new", "n: u8"))]);
+    let out = analyze_dirs(base.path(), head.path());
+    let find = &out.items["t::user::find"];
+    assert_eq!(find.status, Status::Unchanged, "{:?}", find.changes);
+    assert!(find.retargeted.is_empty(), "{:?}", find.retargeted);
+    assert_eq!(find.api, None);
+    // `Self`, and the return type and a variant of a moved enum.
+    for id in ["t::new::Peak::new", "t::user::mode"] {
+        let it = &out.items[id];
+        assert!(it.changes.signature && !it.changes.body, "{id}");
+        assert!(it.retargeted.is_empty(), "{id}: {:?}", it.retargeted);
+        let notes: Vec<&str> = it
+            .sig_diff
+            .iter()
+            .flat_map(|d| &d.notes)
+            .map(|n| n.text.as_str())
+            .collect();
+        assert_eq!(notes, ["parameter `n: u8` added"], "{id}");
+    }
+}
+
 /// A name that now refers to another item breaks the API only where code
 /// outside the crate can see it: not in a private field.
 #[test]

@@ -24,6 +24,10 @@ pub fn merge(base: Analysis, head: Analysis, meta: Meta) -> Output {
         base_public: &base_public,
         head_impls: &head_impls,
     };
+    let moved_to: HashMap<&str, &str> = moves
+        .iter()
+        .map(|(new, old)| (old.as_str(), new.as_str()))
+        .collect();
     let extracted = extracted_aliases(&base_items, &head_items, &moves);
 
     for (id, h) in std::mem::take(&mut head_items) {
@@ -32,7 +36,7 @@ pub fn merge(base: Analysis, head: Analysis, meta: Meta) -> Output {
             None => base_items.remove(&id),
         };
         let item = match b {
-            Some(b) => compare(&ctx, b, h, moves.get(&id).cloned()),
+            Some(b) => compare(&ctx, b, h, moves.get(&id).cloned(), &moved_to),
             None => Item {
                 api: semver::classify(&ctx, None, Some(&h), &[], &[], None),
                 unsafe_code: crate::unsafety::compare(&[], &h.unsafe_sites),
@@ -92,15 +96,31 @@ pub fn merge(base: Analysis, head: Analysis, meta: Meta) -> Output {
     }
 }
 
-fn compare(ctx: &semver::Context, b: ItemData, h: ItemData, moved_from: Option<String>) -> Item {
-    // Names of items that moved along point into the new module: compare
-    // with the old module's paths rewritten, as `find_moves` does.
-    let (om, nm) = (&b.info.module, &h.info.module);
+/// `moved_to`: the head ids of moved items by their base ids.
+fn compare(
+    ctx: &semver::Context,
+    mut b: ItemData,
+    h: ItemData,
+    moved_from: Option<String>,
+    moved_to: &HashMap<&str, &str>,
+) -> Item {
+    // A name of an item that only moved to another module still refers to
+    // the same item. Names in an item that moved itself may also point to
+    // others that moved along without being found by `find_moves`.
+    let modules = moved_from
+        .is_some()
+        .then(|| (b.info.module.clone(), h.info.module.clone()));
     let same = |old: &str, new: &str| {
-        old == new || (moved_from.is_some() && rewrite_module(old, om, nm) == new)
+        old == new
+            || follow_move(old, moved_to).is_some_and(|p| p == new)
+            || modules.as_ref().is_some_and(|(om, nm)| {
+                old.strip_prefix(om.as_str())
+                    .zip(new.strip_prefix(nm.as_str()))
+                    .is_some_and(|(o, n)| o == n && o.starts_with("::"))
+            })
     };
-    let mut signature = !same(&b.sig_norm, &h.sig_norm);
-    let mut body = !same(&b.body_norm, &h.body_norm);
+    let mut signature = !same_norm(&b.sig_norm, &h.sig_norm, same);
+    let mut body = !same_norm(&b.body_norm, &h.body_norm, same);
     let docs = b.info.docs != h.info.docs;
     // Public paths gained or lost, e.g. by adding or removing a `pub use`.
     let exports_added: Vec<String> = h
@@ -138,6 +158,17 @@ fn compare(ctx: &semver::Context, b: ItemData, h: ItemData, moved_from: Option<S
     // rebuilt from a conflicting rebase can lack an import the code needs.
     if b.source == h.source && retargeted.is_empty() {
         (signature, body) = (false, false);
+    }
+    // What is compared below sees names of moved items as unchanged, too.
+    if !signature {
+        b.sig_norm = h.sig_norm.clone();
+    }
+    for (name, was) in &mut b.info.sig_refs {
+        if let Some(now) = h.info.sig_refs.get(name)
+            && same(&was.path, &now.path)
+        {
+            *was = now.clone();
+        }
     }
     let structural = signature || body || docs || exports;
     let cosmetic = !structural && b.source != h.source && h.info.kind != Kind::Mod;
@@ -262,10 +293,42 @@ fn compare(ctx: &semver::Context, b: ItemData, h: ItemData, moved_from: Option<S
     }
 }
 
+/// The path in the head of what `path` named in the base, if that is an
+/// item that moved, or something in one (such as an enum's variant).
+fn follow_move(path: &str, moved_to: &HashMap<&str, &str>) -> Option<String> {
+    let mut end = path.len();
+    loop {
+        if let Some(new) = moved_to.get(&path[..end]) {
+            return Some(format!("{new}{}", &path[end..]));
+        }
+        end = path[..end].rfind("::")?;
+    }
+}
+
+/// Whether two normalized forms (code, `|`, and the list of the paths its
+/// names refer to) are equal, with the paths compared by `same`.
+fn same_norm(old: &str, new: &str, same: impl Fn(&str, &str) -> bool) -> bool {
+    if old == new {
+        return true;
+    }
+    let (Some((old_code, old_paths)), Some((new_code, new_paths))) =
+        (old.rsplit_once("|["), new.rsplit_once("|["))
+    else {
+        return false;
+    };
+    let (old_paths, new_paths): (Vec<&str>, Vec<&str>) = (
+        old_paths.split('"').collect(),
+        new_paths.split('"').collect(),
+    );
+    old_code == new_code
+        && old_paths.len() == new_paths.len()
+        && old_paths.iter().zip(&new_paths).all(|(o, n)| same(o, n))
+}
+
 /// The names on lines with the same text in both versions (`equal`, as
 /// line indices of the base and head sources) that refer to different
-/// things: by `same`, which treats paths into a moved item's old and new
-/// module as equal.
+/// things: by `same`, which treats a moved item's old and new path as
+/// equal.
 fn retargets(
     b: &ItemData,
     h: &ItemData,
