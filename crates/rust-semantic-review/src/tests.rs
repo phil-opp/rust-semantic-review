@@ -145,6 +145,71 @@ fn moved_and_edited_items_are_detected() {
 }
 
 #[test]
+fn moved_items_of_the_same_name_are_told_apart_by_their_code() {
+    // Two modules with a `merge` and a `Track` each are split into others.
+    let module = |op: &str| {
+        format!(
+            "pub struct Track {{ pub level: u32 }}
+impl Track {{
+    pub fn new() -> Self {{ Self {{ level: 0 }} }}
+}}
+pub fn merge(target: &mut [u32], chunk: &[u32]) {{
+    for (t, c) in target.iter_mut().zip(chunk) {{
+        if c {op} t {{ *t = *c; }}
+    }}
+}}
+"
+        )
+    };
+    let (high, low) = (module(">"), module("<"));
+    let low = low.replace("level: u32", "level: u32, pub floor: u32, pub at: [u8; 4]");
+    let low = low.replace("level: 0", "level: 0, floor: 0, at: [0; 4]");
+    let high = high.replace("level: u32", "level: u32, pub peak: u32, pub at: [u8; 4]");
+    let high = high.replace("level: 0", "level: 0, peak: 0, at: [0; 4]");
+    let base = write_crate(&[
+        ("src/lib.rs", "pub mod high_track;\npub mod low_track;\n"),
+        ("src/high_track.rs", &high),
+        ("src/low_track.rs", &low),
+    ]);
+    let head = write_crate(&[
+        ("src/lib.rs", "pub mod tracks;\n"),
+        ("src/tracks.rs", "pub mod high;\npub mod low;\n"),
+        ("src/tracks/high.rs", &high),
+        ("src/tracks/low.rs", &low),
+    ]);
+    let out = analyze_dirs(base.path(), head.path());
+    for name in ["high", "low"] {
+        for item in ["merge", "Track", "Track::new"] {
+            let it = &out.items[&format!("t::tracks::{name}::{item}")];
+            assert_eq!(
+                it.changes.moved_from,
+                Some(format!("t::{name}_track::{item}"))
+            );
+            assert!(!it.changes.body && !it.changes.signature);
+            assert_eq!(it.retargeted, []);
+            assert!(it.source.iter().all(|l| l.0 == ' '));
+        }
+    }
+}
+
+#[test]
+fn a_copied_function_is_not_paired_with_one_of_its_copies() {
+    let f = "pub fn total(xs: &[u32], scale: u32) -> u32 { xs.iter().map(|x| x * scale).sum() }";
+    let base = write_crate(&[(
+        "src/lib.rs",
+        &format!("pub mod a {{ {f} }}\npub mod b {{}}\npub mod c {{}}\n"),
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        &format!("pub mod a {{}}\npub mod b {{ {f} }}\npub mod c {{ {f} }}\n"),
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    assert_eq!(out.items["t::a::total"].status, Status::Removed);
+    assert_eq!(out.items["t::b::total"].status, Status::Added);
+    assert_eq!(out.items["t::c::total"].status, Status::Added);
+}
+
+#[test]
 fn rewritten_items_with_the_same_name_are_not_a_move() {
     let base = write_crate(&[(
         "src/lib.rs",

@@ -1634,6 +1634,106 @@ fn moved_blocks_have_a_note_on_each_line() {
     assert_eq!(html.matches(r#"class="ln del gone""#).count(), 1, "{html}");
 }
 
+/// A new function in `c::tracks::high` whose lines all come from the
+/// removed one in `c::high_track`.
+fn moved_function(line: &str) -> Data {
+    use model::{Item, MovedLines, SourceLine, Status};
+    let item = |module: &str, status: Status, first: usize, other: &str, other_line: u32| {
+        let tag = if status == Status::Added { '+' } else { '-' };
+        let mut it = Item {
+            status,
+            ..Default::default()
+        };
+        it.info.id = format!("{module}::merge");
+        it.info.name = "merge".into();
+        it.info.module = module.into();
+        it.info.kind = model::Kind::Fn;
+        it.info.sig = "fn merge()".into();
+        it.info.line = first;
+        it.source = ["fn merge() {", "    start();", "    stop();", "}"]
+            .iter()
+            .map(|l| SourceLine(tag, l.to_string()))
+            .collect();
+        it.moved_lines = vec![MovedLines {
+            side: tag,
+            start: 0,
+            len: 4,
+            other: format!("{other}::merge"),
+            other_line,
+            extracted: false,
+        }];
+        it
+    };
+    let mut new = item("c::tracks::high", Status::Added, 9, "c::high_track", 3);
+    new.source[1].1 = line.into();
+    // A blank line after it, as on a `stage` page.
+    new.source.push(SourceLine('+', String::new()));
+    let old = item("c::high_track", Status::Removed, 3, "c::tracks::high", 9);
+    let mut out = empty().out;
+    for it in [new, old] {
+        out.items.insert(it.info.id.clone(), it);
+    }
+    Data::new(out)
+}
+
+#[test]
+fn a_function_that_moved_as_a_whole_says_so() {
+    let label = |line: &str, id: &str| {
+        let d = moved_function(line);
+        d.moved_html(d.item(id).unwrap())
+    };
+    let (new, old) = ("c::tracks::high::merge", "c::high_track::merge");
+    let html = label("    start();", new);
+    assert!(
+        html.contains(">moved unchanged from high_<wbr>track<"),
+        "{html}"
+    );
+    let html = label("    start();", old);
+    assert!(
+        html.contains(">moved unchanged to tracks::<wbr>high<"),
+        "{html}"
+    );
+    let html = label("  start();", new);
+    assert!(
+        html.contains(">moved from high_<wbr>track, only whitespace changed<"),
+        "{html}"
+    );
+    // Lines also count as moved if they only borrow differently.
+    let html = label("    start(&x);", new);
+    assert!(html.contains(">moved from high_<wbr>track<"), "{html}");
+}
+
+#[test]
+fn moved_function_with_folded_signature_keeps_its_note() {
+    let d = moved_function("    start();");
+    let note = |id: &str, unfolded: &[usize]| {
+        let it = d.item(id).unwrap();
+        let unfolded = unfolded.iter().copied().collect();
+        let html = marked_html(d.source_seg(it, Some(true), true, &unfolded));
+        // What is shown, without the folded signature.
+        let shown = match html.split_once(r#"<span class="fold" hidden>"#) {
+            Some((_, rest)) => rest.split_once("</span></span>").unwrap().1.to_string(),
+            None => html,
+        };
+        let shown = shown.split_once("start").unwrap();
+        (shown.0.to_string(), shown.1.to_string())
+    };
+    let (new, old) = ("c::tracks::high::merge", "c::high_track::merge");
+    let (before, _) = note(new, &[]);
+    assert!(before.contains(r#"class="mv-note mv-lead""#), "{before}");
+    assert!(
+        before.contains("in <code>high_<wbr>track</code>"),
+        "{before}"
+    );
+    // The closing brace is left out: the rule ends on the line before.
+    let (before, after) = note(old, &[]);
+    assert!(before.contains("moved to"), "{before}");
+    assert!(after.contains("mv-cont mv-last"), "{after}");
+    let (before, _) = note(new, &[0]);
+    assert!(!before.contains("mv-lead"), "{before}");
+    assert_eq!(before.matches("moved from").count(), 1, "{before}");
+}
+
 #[test]
 fn removed_lines_that_keep_nothing_are_not_marked() {
     let d = empty();

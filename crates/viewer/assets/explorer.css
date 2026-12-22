@@ -224,6 +224,7 @@ code { font-size: .92em; }
 .st-added { color: var(--added); background: var(--added-bg); }
 .st-removed { color: var(--removed); background: var(--removed-bg); }
 .st-changed { color: var(--changed); background: var(--changed-bg); }
+.st-moved { color: var(--moved); background: color-mix(in srgb, var(--moved) 10%, var(--bg)); }
 .st-unchanged { color: var(--muted); background: var(--bg-alt); }
 .st-cosmetic { color: var(--muted); background: transparent; border: 1px dashed var(--border); }
 .st-test { color: var(--muted); background: transparent; border: 1px solid var(--border); }
@@ -432,9 +433,11 @@ a.ref:hover { text-decoration: underline; }
 /* One entry per item (with its members), clearly separated. */
 /* One card per listed item (with its members as nested cards). */
 .ientry { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 12px 0; background: var(--bg); }
-.irow { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 4px 0; }
+.irow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 4px 0; }
 .irow + .irow, .whole + .irow { margin-top: 10px; }
 .irow .ihead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* A long path in a badge wraps rather than widening the card. */
+.irow .ihead .st { max-width: 100%; box-sizing: border-box; white-space: normal; border-radius: 9px; }
 .irow .iacts { display: flex; gap: 4px; align-items: start; }
 .irow > .sigbox, .irow > .docs, .irow > details, .irow > .mark, .irow > .docs-acts, .irow > .impact { grid-column: 1 / -1; }
 .irow .docs { margin: 0; }
