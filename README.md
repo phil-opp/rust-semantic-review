@@ -14,7 +14,7 @@ Review a Rust pull request as **changed items** (types, traits, functions, impls
 - `Cargo.toml` changes as entries, and the lock file's updated, new and removed packages, with links to their diffs on diff.rs and their RustSec advisories;
 - a review mode that posts to GitHub and can step through the PR one commit at a time.
 
-The `stage` command uses the same page to choose what to stage in a local repository, like `git add -p`.
+Run in a local repository without a command, it reviews the uncommitted changes on the same page, to choose what to stage, like `git add -p`.
 
 ![The overview of the demo PR](docs/screenshot.png)
 
@@ -106,12 +106,13 @@ cargo install --locked --git https://github.com/phil-opp/rust-semantic-review
 Then run it by name:
 
 ```sh
+rust-semantic-review                      # the uncommitted changes in the current directory, to choose what to stage, like `git add -p`
+rust-semantic-review local path/to/repo   # the same for another repository, or to pass options
 rust-semantic-review pr rust-lang/log#613   # needs git; gh adds the title and review threads
 rust-semantic-review git path/to/repo main my-branch
 rust-semantic-review dirs fixtures/demo/base fixtures/demo/head   # the demo, from a clone
 rust-semantic-review patch fix.patch --repo path/to/repo   # a patch file applied to HEAD, in a temporary clone
 rust-semantic-review patch series/*.patch                  # a series of patches, to review one by one
-rust-semantic-review stage path/to/repo   # choose what to stage, like `git add -p`, and what to unstage
 ```
 
 To try it without installing, `cargo run --release -- <args>` in the clone builds and runs it in one step.
@@ -128,8 +129,8 @@ To try it without installing, `cargo run --release -- <args>` in the clone build
 | `--semver-checks` | Also run cargo-semver-checks (`cargo install cargo-semver-checks`). Only in a sandbox. |
 | `--base REV` | `pr`: compare against this revision instead of the merge base. |
 | `--since COMMIT` | `pr`: also write a page of what changed since an earlier commit of the PR. |
-| `--tracked-only` | `stage`: leave out untracked files. |
-| `--apply FILE` | `stage`: stage (or unstage) what a page chose (the page's command passes it; `-` for stdin). |
+| `--tracked-only` | `local`: leave out untracked files. |
+| `--apply FILE` | `local`: stage (or unstage) what a page chose (the page's command passes it; `-` for stdin). |
 
 Installing with `--features wasm-opt` makes the page smaller, at the cost of about 5 more minutes of build time.
 

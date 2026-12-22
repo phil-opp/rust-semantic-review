@@ -34,18 +34,20 @@ mod tests;
 mod unsafety;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "Explore a Rust pull request as changed items instead of changed lines"
+    about = "Explore a Rust pull request as changed items instead of changed lines",
+    after_help = "Without a command, it reviews the uncommitted changes in the current directory, like `local`."
 )]
 struct Cli {
+    /// `local` for the current directory if none is given.
     #[command(subcommand)]
-    input: Input,
+    input: Option<Input>,
     /// Where to write the review page.
     #[arg(
         short,
@@ -179,14 +181,18 @@ enum Input {
         #[arg(long, default_value = "HEAD")]
         base: String,
     },
-    /// Choose what to stage (and unstage) in a local repository.
+    /// The uncommitted changes of a local repository, to choose what to
+    /// stage (and unstage). The default without a command.
     ///
     /// The page shows what `git add` would stage: the changes from the
     /// index to the working tree. Its verdicts choose what to stage, and
-    /// its command stages them with `stage --apply`. When something is
+    /// its command stages them with `local --apply`. When something is
     /// staged, a second page (`-staged` added to the name) shows the
     /// changes from `HEAD` to the index, to choose what to unstage.
-    Stage {
+    // `stage` is its name from before, which the commands of existing pages
+    // use.
+    #[command(alias = "stage")]
+    Local {
         /// The repository, or a subdirectory of it to analyze only that.
         #[arg(default_value = ".")]
         repo: PathBuf,
@@ -247,8 +253,24 @@ fn main() -> Result<()> {
     } else {
         source::Trust::Untrusted
     };
+    let input = match cli.input.take() {
+        Some(input) => input,
+        None if stage::in_repository(Path::new(".")) => Input::Local {
+            repo: ".".into(),
+            tracked_only: false,
+            apply: None,
+        },
+        None => {
+            // The reason goes last, where it is seen.
+            Cli::command().print_help()?;
+            eprintln!(
+                "\nThe current directory is not in a git repository: run it in one to review its uncommitted changes, or give a command."
+            );
+            std::process::exit(2);
+        }
+    };
     let (mut save_head, mut since_analysis) = (None, None);
-    let checkout = match &cli.input {
+    let checkout = match &input {
         Input::Pr {
             pr,
             base,
@@ -263,7 +285,7 @@ fn main() -> Result<()> {
         Input::Git { repo, base, head } => source::Checkout::from_git(repo, base, head, trust)?,
         Input::Dirs { base, head } => source::Checkout::from_dirs(base, head, trust)?,
         Input::Patch { files, repo, base } => patch::checkout(files, repo, base, trust)?,
-        Input::Stage {
+        Input::Local {
             repo,
             apply: Some(from),
             ..
@@ -272,9 +294,15 @@ fn main() -> Result<()> {
             eprintln!("{summary}");
             return Ok(());
         }
-        Input::Stage {
+        Input::Local {
             repo, tracked_only, ..
-        } => stage::checkout(repo, !*tracked_only, trust)?,
+        } => {
+            let outputs: Vec<PathBuf> = std::iter::once(&cli.out)
+                .chain(&cli.json)
+                .flat_map(|p| [p.clone(), with_suffix(p, "-staged")])
+                .collect();
+            stage::checkout(repo, !*tracked_only, &outputs, trust)?
+        }
     };
     // Build scripts and proc macros are built once, for all versions: the
     // registry dependencies are the same in each (only the workspace's own
@@ -353,7 +381,7 @@ fn main() -> Result<()> {
         }
     }
     output.meta.run_url = cli.run_url.clone();
-    // `stage`: the page of the staged changes goes next to the other one,
+    // `local`: the page of the staged changes goes next to the other one,
     // and each links the other.
     let staged_out = with_suffix(&cli.out, "-staged");
     if checkout.staged.is_some()
@@ -382,7 +410,7 @@ fn main() -> Result<()> {
                 .map(|j| with_suffix(j, "-staged"))
                 .as_deref(),
         )?;
-    } else if matches!(cli.input, Input::Stage { .. }) {
+    } else if matches!(input, Input::Local { .. }) {
         eprintln!("nothing is staged: no page of the staged changes");
     }
     match (&checkout.since, since) {
@@ -434,7 +462,7 @@ fn main() -> Result<()> {
         );
         println!("range-diff: {}", serde_json::to_string(&counts)?);
     }
-    // The first page: for `stage`, it links the page of the staged changes.
+    // The first page: for `local`, it links the page of the staged changes.
     if cli.open || (!cli.no_open && browser::wanted_by_default()) {
         browser::open(&cli.out);
     }
@@ -553,7 +581,7 @@ fn analyze_all(
     checkout: &source::Checkout,
     how: &Settings,
 ) -> (model::Output, Option<model::Output>) {
-    // `stage`: the staged changes' tree, analyzed below unless there is a
+    // `local`: the staged changes' tree, analyzed below unless there is a
     // "since" page instead.
     let staged_dir = checkout
         .staged
@@ -652,7 +680,7 @@ fn analyze_all(
         }
         _ => None,
     };
-    // `stage`: the staged changes, compared with the same analysis of the
+    // `local`: the staged changes, compared with the same analysis of the
     // index.
     let since = since.or_else(|| {
         let st = checkout.staged.as_ref()?;

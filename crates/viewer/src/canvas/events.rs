@@ -373,12 +373,18 @@ fn spot_at(el: &Element, x: f64, y: f64, far: bool) -> Option<Spot> {
     Some(if own_text { Spot::Text } else { Spot::Pan })
 }
 
-/// The card a press at `x`, `y` on `el` may zoom to, as half of a double
-/// click: anywhere on a card except its controls and its right edge (where
-/// a double click resets its width), and with a mouse, where text can be
-/// read, except on text, where a double click selects a word.
-fn zoom_target(el: &Element, ev: &PointerEvent, x: f64, y: f64, far: bool) -> Option<u32> {
-    let card = dom::closest(el, "#cards .card")?;
+/// What a press at `x`, `y` on `el` may zoom to, as half of a double
+/// click. The card, anywhere on it except its controls and its right edge
+/// (where a double click resets its width), and with a mouse, where text
+/// can be read, except on text, where a double click selects a word. Off
+/// the cards, the point itself, except on connectors, their labels and
+/// tags, where a single click already goes elsewhere.
+fn zoom_target(el: &Element, ev: &PointerEvent, x: f64, y: f64, far: bool) -> Option<zoom::Target> {
+    let Some(card) = dom::closest(el, "#cards .card") else {
+        let taken = dom::closest(el, CONTROLS).is_some()
+            || dom::closest(el, ".edge-hit, [data-via], [data-tag-gid]").is_some();
+        return (!taken).then_some(zoom::Target::Point);
+    };
     if dom::closest(el, CONTROLS).is_some() || dom::closest(el, ".card-rs").is_some() {
         return None;
     }
@@ -388,7 +394,9 @@ fn zoom_target(el: &Element, ev: &PointerEvent, x: f64, y: f64, far: bool) -> Op
     if on_text {
         return None;
     }
-    dom::data(&card, "gid").and_then(|g| g.parse().ok())
+    dom::data(&card, "gid")
+        .and_then(|g| g.parse().ok())
+        .map(zoom::Target::Card)
 }
 
 /// The code block (signature, source, side-by-side diff) around `el` in a
@@ -802,8 +810,10 @@ pub fn on_pointer_up(app: &mut App, ev: &PointerEvent) {
         }
         render(app);
     }
-    if let Some(gid) = double_click {
-        zoom::zoom_to(app, gid);
+    match double_click {
+        Some(zoom::Target::Card(gid)) => zoom::zoom_to(app, gid),
+        Some(zoom::Target::Point) => zoom::zoom_in_at(app, x, y),
+        None => {}
     }
 }
 

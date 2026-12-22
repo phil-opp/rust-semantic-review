@@ -2837,7 +2837,7 @@ pub fn changed(it: &Item) -> bool {
     it.status != Status::Unchanged && crate::commit_filter::item_in(&it.info.id)
 }
 
-/// The switch between the two pages of `rust-semantic-review stage`, in
+/// The switch between the two pages of `rust-semantic-review local`, in
 /// the header: the unstaged changes and the staged ones, the current one
 /// pressed. It switches the whole page, so it shows in every view. Empty
 /// on other pages.
@@ -2854,7 +2854,7 @@ pub fn stage_switch_html(d: &Data) -> String {
         ),
         // Nothing is staged (or left to stage), so there is no such page.
         (None, false) => format!(
-            r#"<button disabled title="{}: no page of them. Make the pages again with rust-semantic-review stage once there are.">{name} (none)</button>"#,
+            r#"<button disabled title="{}: no page of them. Make the pages again with rust-semantic-review local once there are.">{name} (none)</button>"#,
             if stage.staged {
                 "Nothing is left to stage"
             } else {

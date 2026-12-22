@@ -1,6 +1,6 @@
 //! The choices of a `stage` page (one made by `rust-semantic-review
-//! stage`): which changed lines to stage, and the command that stages
-//! them with `rust-semantic-review stage --apply`.
+//! local`): which changed lines to stage, and the command that stages
+//! them with `rust-semantic-review local --apply`.
 //!
 //! The page has the verdicts of a review: approved changes get staged, and
 //! on the page of the staged changes, those with requested changes get
@@ -499,7 +499,7 @@ pub fn plan(d: &Data) -> Plan {
     plan
 }
 
-/// The request that `stage --apply` reads.
+/// The request that `local --apply` reads.
 fn request(d: &Data, plan: &Plan) -> StageRequest {
     let stage = d.out.meta.stage.clone().unwrap_or_default();
     StageRequest {
@@ -516,7 +516,7 @@ fn request(d: &Data, plan: &Plan) -> StageRequest {
 pub fn command(d: &Data) -> String {
     let json = serde_json::to_string(&request(d, &plan(d))).unwrap_or_default();
     format!(
-        "printf '%s' '{}' | rust-semantic-review stage --apply -",
+        "printf '%s' '{}' | rust-semantic-review local --apply -",
         crate::post::shell_safe(&json)
     )
 }
@@ -593,9 +593,9 @@ pub fn dialog_html(d: &Data) -> String {
         })
         .collect();
     let after = if unstage {
-        "Afterwards, <code>git diff --cached</code> shows what is still staged, and <code>rust-semantic-review stage</code> makes the pages again."
+        "Afterwards, <code>git diff --cached</code> shows what is still staged, and <code>rust-semantic-review local</code> makes the pages again."
     } else {
-        "Afterwards, <code>git diff --cached</code> shows what is staged, and <code>rust-semantic-review stage</code> makes a page of what is left."
+        "Afterwards, <code>git diff --cached</code> shows what is staged, and <code>rust-semantic-review local</code> makes a page of what is left."
     };
     let action = if p.files.is_empty() && p.staged > 0 {
         // Such as an enum on the page only for a change to its impls.
@@ -829,7 +829,7 @@ mod tests {
         let cmd = command(&d);
         assert!(cmd.starts_with("printf '%s' '{\"project\":\"p\""), "{cmd}");
         assert!(
-            cmd.ends_with("' | rust-semantic-review stage --apply -"),
+            cmd.ends_with("' | rust-semantic-review local --apply -"),
             "{cmd}"
         );
     }
