@@ -158,6 +158,9 @@ pub fn merge(target: &mut [u32], chunk: &[u32]) {{
         if c {op} t {{ *t = *c; }}
     }}
 }}
+pub fn clamp(target: &mut [u32], most: u32) {{
+    for t in target.iter_mut() {{ if *t > most {{ *t = most; }} }}
+}}
 "
         )
     };
@@ -179,7 +182,9 @@ pub fn merge(target: &mut [u32], chunk: &[u32]) {{
     ]);
     let out = analyze_dirs(base.path(), head.path());
     for name in ["high", "low"] {
-        for item in ["merge", "Track", "Track::new"] {
+        // `clamp` is the same in both modules: its neighbors tell which is
+        // which.
+        for item in ["merge", "Track", "Track::new", "clamp"] {
             let it = &out.items[&format!("t::tracks::{name}::{item}")];
             assert_eq!(
                 it.changes.moved_from,

@@ -314,7 +314,7 @@ tr.m-add + tr.m-add > td:first-child::before, tr.m-del + tr.m-del > td:first-chi
 details.src.src-chg > summary b { color: var(--changed); }
 .mark > .docs .dblk > :first-child { margin-top: 0; }
 .mark > .docs .dblk > :last-child { margin-bottom: 0; }
-.export { font-size: 13px; }
+.export { font-size: 13px; overflow-wrap: anywhere; }
 /* A trait's implementations, under its docs. */
 .impls { font-size: 13px; margin: 6px 0; }
 .impls .impl-for { white-space: nowrap; }

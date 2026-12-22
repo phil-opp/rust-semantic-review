@@ -1688,24 +1688,55 @@ fn a_function_that_moved_as_a_whole_says_so() {
         d.moved_html(d.item(id).unwrap())
     };
     let (new, old) = ("c::tracks::high::merge", "c::high_track::merge");
-    let html = label("    start();", new);
-    assert!(
-        html.contains(">moved unchanged from high_<wbr>track<"),
-        "{html}"
-    );
-    let html = label("    start();", old);
-    assert!(
-        html.contains(">moved unchanged to tracks::<wbr>high<"),
-        "{html}"
-    );
+    let places = "from high_<wbr>track to tracks::<wbr>high";
+    for id in [new, old] {
+        let html = label("    start();", id);
+        assert!(
+            html.contains(&format!(">moved unchanged {places}<")),
+            "{html}"
+        );
+        assert!(html.contains(&format!("from {old}\nto {new}")), "{html}");
+    }
     let html = label("  start();", new);
     assert!(
-        html.contains(">moved from high_<wbr>track, only whitespace changed<"),
+        html.contains(&format!(">moved {places}, only whitespace changed<")),
         "{html}"
     );
     // Lines also count as moved if they only borrow differently.
     let html = label("    start(&x);", new);
-    assert!(html.contains(">moved from high_<wbr>track<"), "{html}");
+    assert!(html.contains(&format!(">moved {places}<")), "{html}");
+}
+
+/// An item paired with its old version: a method, whose type moved along.
+#[test]
+fn a_moved_item_shows_both_places() {
+    use model::{Item, SourceLine, Status};
+    let mut it = Item {
+        status: Status::Changed,
+        old_file: Some("src/high_track.rs".into()),
+        old_line: Some(3),
+        source: ["fn merge() {", "    stop();", "}"]
+            .map(|l| SourceLine(' ', l.into()))
+            .to_vec(),
+        ..Default::default()
+    };
+    it.changes.moved_from = Some("c::high_track::Track::merge".into());
+    it.info.id = "c::tracks::high::Track::merge".into();
+    it.info.parent = Some("c::tracks::high::Track".into());
+    it.info.kind = model::Kind::Method;
+    it.info.file = "src/tracks/high.rs".into();
+    it.info.line = 9;
+    let d = empty();
+    let html = d.moved_html(&it);
+    assert!(
+        html.contains(">moved unchanged from high_<wbr>track to tracks::<wbr>high<"),
+        "{html}"
+    );
+    let html = marked_html(crate::pages::row_source(&d, &it));
+    assert!(
+        html.contains("src/<wbr>high_track.rs:3 → src/<wbr>tracks/<wbr>high.rs:9"),
+        "{html}"
+    );
 }
 
 #[test]

@@ -377,7 +377,7 @@ impl Data {
                 "m-add",
                 format!(
                     r#"<div class="export">Now public as <code>{}</code></div>"#,
-                    esc(p)
+                    esc_name(p)
                 ),
             )
         });
@@ -386,7 +386,7 @@ impl Data {
                 "m-del",
                 format!(
                     r#"<div class="export">No longer public as <code><s>{}</s></code></div>"#,
-                    esc(p)
+                    esc_name(p)
                 ),
             )
         });
@@ -1022,29 +1022,62 @@ impl Data {
         let Some((other, same)) = self.moved_whole(it) else {
             return String::new();
         };
-        let dir = match it.status {
-            Status::Removed => "to",
-            _ => "from",
+        let (old, new) = match it.status {
+            Status::Removed => (it.info.id.as_str(), other),
+            _ => (other, it.info.id.as_str()),
         };
-        let parent = |id: &str| id.rsplit_once("::").map_or(id, |(m, _)| m).to_string();
-        let path = esc_name(&self.path_apart(&parent(other), &parent(&it.info.id)));
+        // The places it moved between: the modules, and the types of its
+        // `impl`s if those differ.
+        let parent = |id: &str| -> String {
+            let parent = id.rsplit_once("::").map_or(id, |(m, _)| m);
+            self.short_path(parent).to_string()
+        };
+        let (from, to) = (parent(old), parent(new));
+        let (from, to) = match (from.rsplit_once("::"), to.rsplit_once("::")) {
+            (Some((f, a)), Some((t, b))) if it.info.parent.is_some() && a == b && f != t => {
+                (f.to_string(), t.to_string())
+            }
+            _ => (from, to),
+        };
+        let (from, to) = model::without_shared_segments(&from, &to);
+        let places = format!("from {} to {}", esc_name(from), esc_name(to));
         let (class, text, title) = match same {
             Same::Text => (
                 "st-moved",
-                format!("moved unchanged {dir} {path}"),
+                format!("moved unchanged {places}"),
                 "\nIts code is the same, line by line.",
             ),
             Same::Indented => (
                 "st-moved",
-                format!("moved {dir} {path}, only whitespace changed"),
+                format!("moved {places}, only whitespace changed"),
                 "\nIts code is the same apart from whitespace.",
             ),
-            Same::Edited => ("st-changed", format!("moved {dir} {path}"), ""),
+            Same::Edited => ("st-changed", format!("moved {places}"), ""),
         };
         format!(
             r#"<span class="st {class}" title="{}{title}">{text}</span>"#,
-            esc(other)
+            esc(&format!("from {old}\nto {new}"))
         )
+    }
+
+    /// Where a moved item was before, as `path:line`, linked on a pull
+    /// request's page. The path is left out if the item is still in the
+    /// same file.
+    fn moved_from_line(&self, it: &Item) -> Option<String> {
+        it.changes.moved_from.as_ref()?;
+        let line = it.old_line?;
+        let path = it.old_file.as_deref().unwrap_or(&it.info.file);
+        let text = match &it.old_file {
+            Some(f) => format!("{}:{line}", esc(f).replace('/', "/<wbr>")),
+            None => format!("line {line}"),
+        };
+        Some(match &self.out.meta.pr {
+            Some(pr) => format!(
+                r#"<a href="{}" target="_blank" rel="noopener">{text}</a>"#,
+                esc(&crate::post::blob_url(pr, path, "LEFT", Some((line, line))))
+            ),
+            None => text,
+        })
     }
 
     /// The item that `it` moved from (or to, if it is removed) as a whole,
@@ -2666,7 +2699,9 @@ impl Data {
         );
         // A long path wraps after a `/` rather than past a card's edge.
         let where_ = format!(
-            "{}:{}{}",
+            "{}{}:{}{}",
+            self.moved_from_line(it)
+                .map_or(String::new(), |from| format!("{from} → ")),
             esc(&it.info.file).replace('/', "/<wbr>"),
             it.info.line,
             crate::threads::summary_note(&threads)

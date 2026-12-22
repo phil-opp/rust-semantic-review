@@ -522,6 +522,18 @@ fn find_moves(
     // candidates that are left once the exact copies are paired.
     loop {
         let mut found: Vec<(String, String)> = Vec::new();
+        // Where most of each module's paired items were before.
+        let mut came_from: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+        for (new_id, old_id) in &moves {
+            let (old, new) = (&base[old_id].info.module, &head[new_id].info.module);
+            *came_from.entry(new).or_default().entry(old).or_default() += 1;
+        }
+        let came_from = |new_id: &str| -> Option<&str> {
+            let from = came_from.get(head[new_id].info.module.as_str())?;
+            let total: usize = from.values().sum();
+            let (old, n) = from.iter().max_by_key(|(_, n)| **n)?;
+            (2 * n > total).then_some(*old)
+        };
         for (k, new_ids) in &added {
             let Some(old_ids) = removed.get(k) else {
                 continue;
@@ -571,6 +583,23 @@ fn find_moves(
                 };
                 // Not if it was copied to several places.
                 if new_ids.iter().filter(|n| same(old_id, n)).count() == 1 {
+                    done |= pair(old_id, new_id);
+                }
+            }
+            if done {
+                continue;
+            }
+            // Then those from the module that the items around them are from.
+            for new_id in new_ids {
+                let Some(from) = came_from(new_id) else {
+                    continue;
+                };
+                let mut olds = old_ids.iter().filter(|o| base[**o].info.module == from);
+                let (Some(old_id), None) = (olds.next(), olds.next()) else {
+                    continue;
+                };
+                let rivals = new_ids.iter().filter(|n| came_from(n) == Some(from));
+                if rivals.count() == 1 {
                     done |= pair(old_id, new_id);
                 }
             }
