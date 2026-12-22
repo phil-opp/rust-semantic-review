@@ -193,6 +193,59 @@ pub fn merge(target: &mut [u32], chunk: &[u32]) {{
 }
 
 #[test]
+fn modules_that_move_together_change_none_of_their_callers() {
+    let folds = |edit: &str| {
+        let module = |name: &str, op: &str| {
+            format!(
+                "pub mod {name} {{
+    pub fn fold_into(target: &mut [f32], row: &[f32]) {{
+        for (t, r) in target.iter_mut().zip(row) {{
+            {op}{edit}
+        }}
+    }}
+}}
+"
+            )
+        };
+        module("peak", "*t = t.max(*r);") + &module("total", "*t = *t + *r;")
+    };
+    let report = |from: &str| {
+        format!(
+            "pub mod day {{
+    use crate::{from}peak::fold_into;
+    pub fn report(target: &mut [f32], row: &[f32]) {{
+        fold_into(target, row);
+    }}
+}}
+pub mod week {{
+    use crate::{from}total::fold_into;
+    pub fn report(target: &mut [f32], row: &[f32]) {{
+        fold_into(target, row);
+    }}
+}}
+"
+        )
+    };
+    let base = write_crate(&[("src/lib.rs", &(folds("") + &report("")))]);
+    // Moved as they are, and with an edit.
+    for edit in ["", " *t += 1.0;"] {
+        let head = format!("pub mod folds {{\n{}}}\n{}", folds(edit), report("folds::"));
+        let head = write_crate(&[("src/lib.rs", &head)]);
+        let out = analyze_dirs(base.path(), head.path());
+        for name in ["peak", "total"] {
+            let it = &out.items[&format!("t::folds::{name}::fold_into")];
+            assert_eq!(it.changes.moved_from, Some(format!("t::{name}::fold_into")));
+            assert_eq!(it.changes.body, !edit.is_empty());
+        }
+        for name in ["day", "week"] {
+            let it = &out.items[&format!("t::{name}::report")];
+            assert_eq!(it.status, Status::Unchanged);
+            assert_eq!(it.retargeted, []);
+        }
+    }
+}
+
+#[test]
 fn a_copied_function_is_not_paired_with_one_of_its_copies() {
     let f = "pub fn total(xs: &[u32], scale: u32) -> u32 { xs.iter().map(|x| x * scale).sum() }";
     let base = write_crate(&[(

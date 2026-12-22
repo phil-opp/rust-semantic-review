@@ -571,6 +571,25 @@ fn find_moves(
                 };
                 // Not if it was copied to several places.
                 if new_ids.iter().filter(|n| same(old_id, n)).count() == 1 {
+                    done |= pair(old_id, new_id);
+                }
+            }
+            if done {
+                continue;
+            }
+            // Then those whose modules have the same name: they moved with
+            // them, as when `peak` and `total` move into `folds`.
+            let module = |items: &BTreeMap<String, ItemData>, id: &str| {
+                let module = &items[id].info.module;
+                module.rsplit("::").next().unwrap_or(module).to_string()
+            };
+            for new_id in new_ids {
+                let name = module(head, new_id);
+                let mut olds = old_ids.iter().filter(|o| module(base, o) == name);
+                let (Some(old_id), None) = (olds.next(), olds.next()) else {
+                    continue;
+                };
+                if new_ids.iter().filter(|n| module(head, n) == name).count() == 1 {
                     pair(old_id, new_id);
                 }
             }
