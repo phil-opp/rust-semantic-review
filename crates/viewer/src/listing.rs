@@ -969,10 +969,12 @@ impl Modules<'_> {
     }
 }
 
-/// Module `m`'s path as code in module `base` could write it: `None` for
-/// `base` itself, "`self::lexer`" or "`super::env`" where that is shorter
-/// than "`crate::parser::lexer`", and the path with its crate for a module
-/// of another crate.
+/// Module `m`'s path for the title of an item near module `base`, written
+/// as in the graph's call tree above (see `graphs::elsewhere`): `None` for
+/// `base` itself, the path within the crate ("`parser::env`") or, where that
+/// has fewer segments, relative to `base` ("`super::env`"), and the path
+/// with its crate for a module of another crate. The crate root is "`crate`",
+/// since a bare name stands for an item of `base`.
 fn path_near(m: &str, base: &str) -> Option<String> {
     use crate::graphs::{crate_of, relative_path};
     let k = crate_of(m);
@@ -982,9 +984,11 @@ fn path_near(m: &str, base: &str) -> Option<String> {
     if k != crate_of(base) {
         return Some(m.to_string());
     }
-    let path = format!("crate{}", &m[k.len()..]);
-    let relative = relative_path(m, base).filter(|r| segments(r) < segments(&path));
-    Some(relative.unwrap_or(path))
+    let Some(path) = m.strip_prefix(k).and_then(|r| r.strip_prefix("::")) else {
+        return Some("crate".to_string());
+    };
+    let relative = relative_path(m, base).filter(|r| segments(r) < segments(path));
+    Some(relative.unwrap_or_else(|| path.to_string()))
 }
 
 fn segments(path: &str) -> usize {
@@ -1232,7 +1236,7 @@ mod tests {
                 "",
                 "self::lru",
                 "super::index",
-                "crate::cli::args",
+                "cli::args",
                 "crate",
                 "",
                 "",
@@ -1243,6 +1247,13 @@ mod tests {
         let (base, prefixes) = at(&["c::a::b::d::x::f", "c::a::b::d::y::g", "c::a::b::d::z::h"]);
         assert_eq!(base.as_deref(), Some("c::a::b::d"));
         assert_eq!(prefixes, ["self::x", "self::y", "self::z"]);
+        // Not `super::span`, which is no shorter.
+        let (_, prefixes) = at(&[
+            "c::parsing::expr::f",
+            "c::parsing::expr::g",
+            "c::parsing::span::h",
+        ]);
+        assert_eq!(prefixes, ["", "", "parsing::span"]);
         // Nothing to gain: one item, or no module in common.
         assert_eq!(at(&["c::a::b::f"]).0, None);
         let (base, prefixes) = at(&["c::a::f", "c::b::g", "c::h"]);
