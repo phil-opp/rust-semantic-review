@@ -14,6 +14,35 @@ use std::ops::Range;
 /// Dice coefficient), in thousandths.
 const MIN_SIMILARITY: u32 = 500;
 
+/// Two lines that open a block of the same kind (`for … {` and
+/// `for … {`), and are at least this similar, count for more as a pair
+/// (see [`HEADER_BONUS`]).
+const HEADER_SIMILARITY: u32 = 700;
+
+/// What a pair of block headers counts for on top of its similarity: more
+/// than a single other pair can be worth, less than two. So when a line
+/// moved into or out of a block whose header changed too, as a `let`
+/// before a `for` loop that moved into the loop when the loop got an
+/// `.enumerate()`, the headers pair, and the block's lines stay below
+/// its header; a header still yields to two pairs that it would cost.
+const HEADER_BONUS: u32 = 500;
+
+/// Keywords that start a block's header.
+const HEADER_KEYWORDS: &[&str] = &["for", "while", "if", "match", "loop", "else", "unsafe"];
+
+/// The keyword of a line that opens a block (starts with one of
+/// [`HEADER_KEYWORDS`] and ends with `{`), if it is one.
+fn header(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if !line.ends_with('{') {
+        return None;
+    }
+    let word = line
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()?;
+    HEADER_KEYWORDS.contains(&word).then_some(word)
+}
+
 /// Blocks with more removed times added lines than this aren't paired:
 /// every removed line is compared with every added one.
 const MAX_COMPARED: usize = 40_000;
@@ -103,7 +132,9 @@ impl<'a> Tokens<'a> {
 /// Two lines can be a pair if they share a word and at least half of
 /// their tokens by weight (see [`MIN_SIMILARITY`]); among the ways to
 /// pair lines without crossing, the one whose pairs are most similar in
-/// sum is chosen. A line of brackets alone pairs with nothing.
+/// sum is chosen, where two block headers of the same kind count for
+/// more (see [`HEADER_BONUS`]). A line of brackets alone pairs with
+/// nothing.
 pub fn pair_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
     let (n, m) = (old.len(), new.len());
     if n == 0 || m == 0 || n * m > MAX_COMPARED {
@@ -113,12 +144,19 @@ pub fn pair_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
     let b: Vec<Tokens> = new.iter().map(|l| Tokens::of(l)).collect();
     let sim: Vec<Vec<u32>> = a
         .iter()
-        .map(|x| {
+        .zip(old)
+        .map(|(x, o)| {
             b.iter()
-                .map(|y| {
-                    Some(x.similarity(y))
-                        .filter(|&s| s >= MIN_SIMILARITY)
-                        .unwrap_or(0)
+                .zip(new)
+                .map(|(y, n)| match x.similarity(y) {
+                    s if s < MIN_SIMILARITY => 0,
+                    s if s >= HEADER_SIMILARITY
+                        && header(o).is_some()
+                        && header(o) == header(n) =>
+                    {
+                        s + HEADER_BONUS
+                    }
+                    s => s,
                 })
                 .collect()
         })

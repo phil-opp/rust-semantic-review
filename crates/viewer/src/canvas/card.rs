@@ -503,7 +503,7 @@ pub(super) fn card_html(d: &Data, c: &Canvas, g: &Group) -> String {
         it.info.kind.label(),
         d.title_html_with(it, prefix.as_deref(), true),
         d.vis_html(it),
-        d.status_html(it),
+        d.status_html(it) + &crate::pages::new_or_gone_moved(d, it),
         crate::unsafety::tag(it),
         gh_link(d, it),
         isolate_button(c, g.gid),

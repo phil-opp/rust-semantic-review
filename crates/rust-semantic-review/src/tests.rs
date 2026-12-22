@@ -145,6 +145,129 @@ fn moved_and_edited_items_are_detected() {
 }
 
 #[test]
+fn moved_items_of_the_same_name_are_told_apart_by_their_code() {
+    // Two modules with a `merge` and a `Track` each are split into others.
+    let module = |op: &str| {
+        format!(
+            "pub struct Track {{ pub level: u32 }}
+impl Track {{
+    pub fn new() -> Self {{ Self {{ level: 0 }} }}
+}}
+pub fn merge(target: &mut [u32], chunk: &[u32]) {{
+    for (t, c) in target.iter_mut().zip(chunk) {{
+        if c {op} t {{ *t = *c; }}
+    }}
+}}
+pub fn clamp(target: &mut [u32], most: u32) {{
+    for t in target.iter_mut() {{ if *t > most {{ *t = most; }} }}
+}}
+"
+        )
+    };
+    let (high, low) = (module(">"), module("<"));
+    let low = low.replace("level: u32", "level: u32, pub floor: u32, pub at: [u8; 4]");
+    let low = low.replace("level: 0", "level: 0, floor: 0, at: [0; 4]");
+    let high = high.replace("level: u32", "level: u32, pub peak: u32, pub at: [u8; 4]");
+    let high = high.replace("level: 0", "level: 0, peak: 0, at: [0; 4]");
+    let base = write_crate(&[
+        ("src/lib.rs", "pub mod high_track;\npub mod low_track;\n"),
+        ("src/high_track.rs", &high),
+        ("src/low_track.rs", &low),
+    ]);
+    let head = write_crate(&[
+        ("src/lib.rs", "pub mod tracks;\n"),
+        ("src/tracks.rs", "pub mod high;\npub mod low;\n"),
+        ("src/tracks/high.rs", &high),
+        ("src/tracks/low.rs", &low),
+    ]);
+    let out = analyze_dirs(base.path(), head.path());
+    for name in ["high", "low"] {
+        // `clamp` is the same in both modules: its neighbors tell which is
+        // which.
+        for item in ["merge", "Track", "Track::new", "clamp"] {
+            let it = &out.items[&format!("t::tracks::{name}::{item}")];
+            assert_eq!(
+                it.changes.moved_from,
+                Some(format!("t::{name}_track::{item}"))
+            );
+            assert!(!it.changes.body && !it.changes.signature);
+            assert_eq!(it.retargeted, []);
+            assert!(it.source.iter().all(|l| l.0 == ' '));
+        }
+    }
+}
+
+#[test]
+fn modules_that_move_together_change_none_of_their_callers() {
+    let folds = |edit: &str| {
+        let module = |name: &str, op: &str| {
+            format!(
+                "pub mod {name} {{
+    pub fn fold_into(target: &mut [f32], row: &[f32]) {{
+        for (t, r) in target.iter_mut().zip(row) {{
+            {op}{edit}
+        }}
+    }}
+}}
+"
+            )
+        };
+        module("peak", "*t = t.max(*r);") + &module("total", "*t = *t + *r;")
+    };
+    let report = |from: &str| {
+        format!(
+            "pub mod day {{
+    use crate::{from}peak::fold_into;
+    pub fn report(target: &mut [f32], row: &[f32]) {{
+        fold_into(target, row);
+    }}
+}}
+pub mod week {{
+    use crate::{from}total::fold_into;
+    pub fn report(target: &mut [f32], row: &[f32]) {{
+        fold_into(target, row);
+    }}
+}}
+"
+        )
+    };
+    let base = write_crate(&[("src/lib.rs", &(folds("") + &report("")))]);
+    // Moved as they are, and with an edit.
+    for edit in ["", " *t += 1.0;"] {
+        let head = format!("pub mod folds {{\n{}}}\n{}", folds(edit), report("folds::"));
+        let head = write_crate(&[("src/lib.rs", &head)]);
+        let out = analyze_dirs(base.path(), head.path());
+        for name in ["peak", "total"] {
+            let it = &out.items[&format!("t::folds::{name}::fold_into")];
+            assert_eq!(it.changes.moved_from, Some(format!("t::{name}::fold_into")));
+            assert_eq!(it.changes.body, !edit.is_empty());
+        }
+        for name in ["day", "week"] {
+            let it = &out.items[&format!("t::{name}::report")];
+            assert_eq!(it.status, Status::Unchanged);
+            assert_eq!(it.retargeted, []);
+        }
+    }
+}
+
+#[test]
+fn a_copied_function_is_not_paired_with_one_of_its_copies() {
+    let f = "pub fn total(xs: &[u32], scale: u32) -> u32 { xs.iter().map(|x| x * scale).sum() }";
+    let base = write_crate(&[(
+        "src/lib.rs",
+        &format!("pub mod a {{ {f} }}\npub mod b {{}}\npub mod c {{}}\n"),
+    )]);
+    let head = write_crate(&[(
+        "src/lib.rs",
+        &format!("pub mod a {{}}\npub mod b {{ {f} }}\npub mod c {{ {f} }}\n"),
+    )]);
+    let out = analyze_dirs(base.path(), head.path());
+    assert_eq!(out.items["t::a::total"].status, Status::Removed);
+    assert_eq!(out.items["t::b::total"].status, Status::Added);
+    assert_eq!(out.items["t::c::total"].status, Status::Added);
+}
+
+#[test]
 fn rewritten_items_with_the_same_name_are_not_a_move() {
     let base = write_crate(&[(
         "src/lib.rs",
@@ -2360,6 +2483,36 @@ fn stage_lines_that_go_with_items() {
         "{:#?}",
         lib.hunks
     );
+}
+
+/// On a `stage` page, the blank line after an item that moved to another
+/// file is staged with it, if both files have one.
+#[test]
+fn blank_lines_after_moved_items_go_with_them() {
+    let f =
+        "fn total(xs: &[u32], scale: u32) -> u32 {\n    xs.iter().map(|x| x * scale).sum()\n}\n";
+    let g = "fn count(xs: &[u32], least: u32) -> usize {\n    xs.iter().filter(|x| **x > least).count()\n}\n";
+    let old = format!("{f}\n{g}\nfn a() {{}}\n");
+    let new = format!("fn b() {{}}\n\n{f}\n{g}");
+    let base = write_crate(&[
+        ("src/lib.rs", "mod a;\nmod b;\n"),
+        ("src/a.rs", &old),
+        ("src/b.rs", "fn b() {}\n"),
+    ]);
+    let head = write_crate(&[
+        ("src/lib.rs", "mod a;\nmod b;\n"),
+        ("src/a.rs", "fn a() {}\n"),
+        ("src/b.rs", &new),
+    ]);
+    let mut out = analyze_dirs(base.path(), head.path());
+    let read = |dir: &tempfile::TempDir, file: &str| {
+        std::fs::read_to_string(dir.path().join(file)).unwrap()
+    };
+    crate::attach_moved_blank_lines(&mut out.items, |f| read(&base, f), |f| read(&head, f));
+    let last = |id: &str| out.items[id].source.last().unwrap().clone();
+    assert_eq!(last("t::b::total"), model::SourceLine(' ', String::new()));
+    // The file ends after it now.
+    assert_eq!(last("t::b::count"), model::SourceLine(' ', "}".into()));
 }
 
 /// On a `stage` page, a blank line that separates a new or removed item

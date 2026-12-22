@@ -377,7 +377,7 @@ impl Data {
                 "m-add",
                 format!(
                     r#"<div class="export">Now public as <code>{}</code></div>"#,
-                    esc(p)
+                    esc_name(p)
                 ),
             )
         });
@@ -386,7 +386,7 @@ impl Data {
                 "m-del",
                 format!(
                     r#"<div class="export">No longer public as <code><s>{}</s></code></div>"#,
-                    esc(p)
+                    esc_name(p)
                 ),
             )
         });
@@ -999,18 +999,7 @@ impl Data {
             Status::Removed => r#"<span class="st st-removed badge">Removed</span>"#.into(),
             // What changed is marked where it changed (signature, docs,
             // body), not summarized here.
-            Status::Changed => {
-                let mut s = String::new();
-                if let Some(from) = &c.moved_from {
-                    let from_mod = from.rsplit_once("::").map_or(from.as_str(), |(m, _)| m);
-                    s.push_str(&format!(
-                        r#"<span class="st st-changed" title="{}">moved from {}</span>"#,
-                        esc(from),
-                        esc_name(self.short_path(from_mod))
-                    ));
-                }
-                s
-            }
+            Status::Changed => self.moved_html(it),
             Status::Unchanged if self.external(&it.info.id).is_some() => {
                 r#"<span class="st st-unchanged">outside the analyzed crates</span>"#.into()
             }
@@ -1023,6 +1012,150 @@ impl Data {
                     r#"<span class="st st-unchanged">unchanged</span>"#.into()
                 }
             }
+        }
+    }
+
+    /// The badge of an item that moved as a whole: where from (or, for a
+    /// removed item whose lines are all in another one now, where to), and
+    /// whether its code is still the same. Empty for other items.
+    pub fn moved_html(&self, it: &Item) -> String {
+        let Some((other, same)) = self.moved_whole(it) else {
+            return String::new();
+        };
+        let (old, new) = match it.status {
+            Status::Removed => (it.info.id.as_str(), other),
+            _ => (other, it.info.id.as_str()),
+        };
+        // The places it moved between: the modules, and the types of its
+        // `impl`s if those differ.
+        let parent = |id: &str| -> String {
+            let parent = id.rsplit_once("::").map_or(id, |(m, _)| m);
+            self.short_path(parent).to_string()
+        };
+        let (from, to) = (parent(old), parent(new));
+        let (from, to) = match (from.rsplit_once("::"), to.rsplit_once("::")) {
+            (Some((f, a)), Some((t, b))) if it.info.parent.is_some() && a == b && f != t => {
+                (f.to_string(), t.to_string())
+            }
+            _ => (from, to),
+        };
+        let (from, to) = model::without_shared_segments(&from, &to);
+        let places = format!("from {} to {}", esc_name(from), esc_name(to));
+        let (class, text, title) = match same {
+            Same::Text => (
+                "st-moved",
+                format!("moved unchanged {places}"),
+                "\nIts code is the same, line by line.",
+            ),
+            Same::Indented => (
+                "st-moved",
+                format!("moved {places}, only whitespace changed"),
+                "\nIts code is the same apart from whitespace.",
+            ),
+            Same::Edited => ("st-changed", format!("moved {places}"), ""),
+        };
+        format!(
+            r#"<span class="st {class}" title="{}{title}">{text}</span>"#,
+            esc(&format!("from {old}\nto {new}"))
+        )
+    }
+
+    /// Where a moved item was before, as `path:line`, linked on a pull
+    /// request's page. The path is left out if the item is still in the
+    /// same file.
+    fn moved_from_line(&self, it: &Item) -> Option<String> {
+        it.changes.moved_from.as_ref()?;
+        let line = it.old_line?;
+        let path = it.old_file.as_deref().unwrap_or(&it.info.file);
+        let text = match &it.old_file {
+            Some(f) => format!("{}:{line}", esc(f).replace('/', "/<wbr>")),
+            None => format!("line {line}"),
+        };
+        Some(match &self.out.meta.pr {
+            Some(pr) => format!(
+                r#"<a href="{}" target="_blank" rel="noopener">{text}</a>"#,
+                esc(&crate::post::blob_url(pr, path, "LEFT", Some((line, line))))
+            ),
+            None => text,
+        })
+    }
+
+    /// The item that `it` moved from (or to, if it is removed) as a whole,
+    /// and how much of its code is the same. Either the comparison paired
+    /// both (`moved_from`), or `it` is new or removed and all its lines are
+    /// one block of moved lines.
+    fn moved_whole<'a>(&'a self, it: &'a Item) -> Option<(&'a str, Same)> {
+        let blank = |l: &&str| l.trim().is_empty();
+        // Blank lines around an item can belong to it on a `stage` page.
+        let trimmed = |skip: char, of: &'a Item| -> (usize, Vec<&'a str>) {
+            let lines: Vec<&str> = (of.source.iter())
+                .filter(|l| l.0 != skip)
+                .map(|l| l.1.as_str())
+                .collect();
+            let first = lines.iter().take_while(|l| blank(l)).count();
+            let last = lines
+                .iter()
+                .rposition(|l| !blank(l))
+                .map_or(first, |i| i + 1);
+            (first, lines[first..last].to_vec())
+        };
+        let compare = |a: &[&str], b: &[&str]| {
+            let words = |l: &[&str]| -> Vec<Vec<String>> {
+                l.iter()
+                    .map(|l| l.split_whitespace().map(str::to_string).collect())
+                    .collect()
+            };
+            if a == b {
+                Same::Text
+            } else if words(a) == words(b) {
+                Same::Indented
+            } else {
+                Same::Edited
+            }
+        };
+        if let Some(from) = &it.changes.moved_from {
+            // The same text can still refer to other items.
+            let same = if it.retargeted.is_empty() {
+                compare(&trimmed('+', it).1, &trimmed('-', it).1)
+            } else {
+                Same::Edited
+            };
+            return Some((from, same));
+        }
+        if !matches!(it.status, Status::Added | Status::Removed) {
+            return None;
+        }
+        let (first, lines) = trimmed('\0', it);
+        let m = it.moved_lines.iter().find(|m| {
+            !m.extracted
+                && m.start as usize <= first
+                && (m.start + m.len) as usize >= first + lines.len()
+        })?;
+        let other = self.item(&m.other).filter(|o| o.info.id != it.info.id)?;
+        // The other side's lines, from the block's line there.
+        let (skip, start) = match it.status {
+            Status::Removed => ('-', other.info.line),
+            _ => ('+', other.old_line.unwrap_or(other.info.line)),
+        };
+        let there: Vec<&str> = (other.source.iter())
+            .filter(|l| l.0 != skip)
+            .map(|l| l.1.as_str())
+            .skip((m.other_line as usize + first).checked_sub(start + m.start as usize)?)
+            .take(lines.len())
+            .collect();
+        Some((&m.other, compare(&lines, &there)))
+    }
+
+    /// `path` as shown next to `beside`, a similar path: without the
+    /// segments that both start with, which an "…" stands for.
+    fn path_apart(&self, path: &str, beside: &str) -> String {
+        let (path, beside) = (self.short_path(path), self.short_path(beside));
+        match model::shared_segments(path, beside) {
+            0 => path.to_string(),
+            n => format!(
+                "…::{}",
+                path.split("::").skip(n).collect::<Vec<_>>().join("::")
+            ),
         }
     }
 
@@ -1559,6 +1692,9 @@ impl Data {
         // The removed lines that are shown with the added line they live
         // on in (see `code::pair_lines`).
         let mut paired_old: std::collections::HashSet<usize> = Default::default();
+        // Removed and added lines that are alike but couldn't pair without
+        // crossing other pairs (see below).
+        let mut crossed: Vec<(usize, usize)> = Vec::new();
         for (so, sn, reformatted) in segments {
             if reformatted {
                 // Inline, only the new version; side by side, both.
@@ -1601,6 +1737,18 @@ impl Data {
                         }
                         let pairs = crate::code::pair_lines(&was, &now);
                         paired_old.extend(pairs.iter().map(|p| o.start + p.0));
+                        // Lines that would pair but for the order, as a
+                        // `let` that moved into a loop whose header paired:
+                        // they stay where they are, with their changed
+                        // words marked against each other.
+                        let (mut was, mut now) = (was, now);
+                        for &(i, j) in &pairs {
+                            (was[i], now[j]) = ("", "");
+                        }
+                        for (i, j) in crate::code::pair_lines(&was, &now) {
+                            crossed.push((o.start + i, n.start + j));
+                            paired_old.insert(o.start + i);
+                        }
                         rows.extend(crate::code::paired_rows(o, n, &pairs, split));
                     }
                     _ => {
@@ -1680,43 +1828,6 @@ impl Data {
             refs: old_refs,
             of: &it.info.id,
         };
-        // What the first line of a moved block says, on a line of its own
-        // above the line: where the block went or came from. The other
-        // lines get an empty note, for the rule along the block, which
-        // ends in a hook on the last one.
-        let moved_note = |side: char, i: usize| -> String {
-            let Some(m) = moved(side, i) else {
-                return String::new();
-            };
-            let last = if (m.start + m.len) as usize == i + 1 {
-                " mv-last"
-            } else {
-                ""
-            };
-            if m.start as usize != i {
-                return format!(r#"<span class="mv-note mv-cont{last}"></span>"#);
-            }
-            let dir = match side {
-                '-' => "moved to",
-                _ if m.extracted => "extracted from",
-                _ => "moved from",
-            };
-            let target = match self.item(&m.other) {
-                Some(o) if m.other != it.info.id => format!(
-                    r#"<a class="ref" data-id="{}" data-kind="{}" data-path="{}"{}>{}</a>, line {}"#,
-                    esc(&o.info.id),
-                    o.info.kind.css(),
-                    esc(&o.info.id),
-                    crate::nav::item_href(&o.info.id),
-                    esc_name(&self.display_name(o)),
-                    m.other_line
-                ),
-                _ => format!("line {}", m.other_line),
-            };
-            format!(
-                r#"<span class="mv-note{last}"><span class="mv-t">{dir} {target}</span></span>"#
-            )
-        };
         // Changed lines with their changed words marked. Moved lines are
         // shown whole.
         let mut marked_old: HashMap<usize, String> = HashMap::new();
@@ -1749,6 +1860,24 @@ impl Data {
                 if let Some((ma, mb)) = crate::code::mark_changed_lines(&old_html, &new_html) {
                     marked_old.extend(o.into_iter().zip(ma));
                     marked_new.extend(n.into_iter().zip(mb));
+                }
+            }
+            // A crossed pair is marked on its own: the block's word diff
+            // follows the order of its lines, which these two don't keep.
+            for &(a, b) in &crossed {
+                let old_html = code_html(self, old[a], old_links(a));
+                let new_html = code_html(
+                    self,
+                    new[b],
+                    Links::Source {
+                        line: new_start + b,
+                        refs: &it.info.source_refs,
+                        of: &it.info.id,
+                    },
+                );
+                if let Some((ma, mb)) = crate::code::mark_changed_lines(&[old_html], &[new_html]) {
+                    marked_old.extend(ma.into_iter().map(|h| (a, h)));
+                    marked_new.extend(mb.into_iter().map(|h| (b, h)));
                 }
             }
         }
@@ -2095,6 +2224,64 @@ impl Data {
         // none: its rail would seem to belong to a block inside it.
         let docs_folded = doc_fold && !unfolded.contains(&0);
         let hidden = |r: usize| r >= end || docs_folded && r < doc_rows;
+        // What the first line of a moved block says, on a line of its own
+        // above the line: where the block went or came from. The other
+        // lines get an empty note, for the rule along the block, which
+        // ends in a hook on the last one. A block that starts in the
+        // folded signature has its note on the first line that is shown
+        // (`mv-lead`, see `canvas::on_unfold`), and one that ends with the
+        // left out closing brace has its hook on the line before.
+        let moved_note = |side: char, i: usize| -> String {
+            let Some(m) = moved(side, i) else {
+                return String::new();
+            };
+            let (header, brace) = if side == '-' { (oh, ob) } else { (nh, nb) };
+            let start = m.start as usize;
+            let stop = start + m.len as usize;
+            let stop = if end < rows.len() {
+                stop.min(brace)
+            } else {
+                stop
+            };
+            let last = if stop == i + 1 { " mv-last" } else { "" };
+            let lead = docs_folded && start < header && i == header;
+            if start != i && !lead {
+                return format!(r#"<span class="mv-note mv-cont{last}"></span>"#);
+            }
+            let lead = if lead { " mv-lead" } else { "" };
+            let dir = match side {
+                '-' => "moved to",
+                _ if m.extracted => "extracted from",
+                _ => "moved from",
+            };
+            let target = match self.item(&m.other) {
+                Some(o) if m.other != it.info.id => {
+                    // The module, if it is another one: the name alone is
+                    // often the same.
+                    let module = if o.info.module == it.info.module {
+                        String::new()
+                    } else {
+                        format!(
+                            " in <code>{}</code>",
+                            esc_name(&self.path_apart(&o.info.module, &it.info.module))
+                        )
+                    };
+                    format!(
+                        r#"<a class="ref" data-id="{}" data-kind="{}" data-path="{}"{}>{}</a>{module}, line {}"#,
+                        esc(&o.info.id),
+                        o.info.kind.css(),
+                        esc(&o.info.id),
+                        crate::nav::item_href(&o.info.id),
+                        esc_name(&self.display_name(o)),
+                        m.other_line
+                    )
+                }
+                _ => format!("line {}", m.other_line),
+            };
+            format!(
+                r#"<span class="mv-note{lead}{last}"><span class="mv-t">{dir} {target}</span></span>"#
+            )
+        };
         let (old_rails, new_rails) = {
             let mut old_row = vec![None; old.len()];
             let mut new_row = vec![None; new.len()];
@@ -2545,7 +2732,9 @@ impl Data {
         );
         // A long path wraps after a `/` rather than past a card's edge.
         let where_ = format!(
-            "{}:{}{}",
+            "{}{}:{}{}",
+            self.moved_from_line(it)
+                .map_or(String::new(), |from| format!("{from} → ")),
             esc(&it.info.file).replace('/', "/<wbr>"),
             it.info.line,
             crate::threads::summary_note(&threads)
@@ -2868,6 +3057,16 @@ pub fn stage_switch_html(d: &Data) -> String {
         button("Unstaged", !stage.staged),
         button("Staged", stage.staged)
     )
+}
+
+/// How much of a moved item's code is the same as before.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Same {
+    /// Every line.
+    Text,
+    /// Every line, apart from whitespace.
+    Indented,
+    Edited,
 }
 
 #[cfg(test)]
