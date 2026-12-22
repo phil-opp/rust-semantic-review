@@ -703,7 +703,6 @@ mod tests {
         out.meta.project = Some("p".into());
         out.meta.stage = Some(StageMeta {
             prefix: String::new(),
-            index_tree: "t".into(),
             files: [
                 ("src/lib.rs".to_string(), blobs("i1", "w1")),
                 ("notes.txt".to_string(), blobs("i2", "w2")),
@@ -941,7 +940,6 @@ mod tests {
         out.meta.project = Some("p".into());
         out.meta.stage = Some(StageMeta {
             prefix: String::new(),
-            index_tree: "t".into(),
             files: [(
                 "src/lib.rs".to_string(),
                 StageBlobs {

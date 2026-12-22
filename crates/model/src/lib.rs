@@ -820,9 +820,6 @@ pub struct StageMeta {
     /// The analyzed subdirectory of the repository, e.g. `crates/foo/`;
     /// empty for the whole repository. File paths are relative to it.
     pub prefix: String,
-    /// The git tree of the index. The page keeps its choices per index,
-    /// so that once they are applied, the next page starts afresh.
-    pub index_tree: String,
     /// The git blob ids of each changed file, on the page's base side and
     /// head side (empty for a side without the file).
     pub files: BTreeMap<String, StageBlobs>,

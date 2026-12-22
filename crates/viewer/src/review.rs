@@ -45,7 +45,7 @@ use model::stable_hash as hash;
 use model::{ChangedFile, Item, Kind, Status, UseCtx};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// What the reviewer has said about a unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,10 +592,8 @@ fn file_print(f: &ChangedFile) -> u64 {
 fn identity(d: &Data) -> String {
     let meta = &d.out.meta;
     if let (Some(stage), Some(project)) = (&meta.stage, &meta.project) {
-        // Per index: once the choices are staged, the next page starts
-        // afresh.
         let page = if stage.staged { "staged" } else { "stage" };
-        return format!("{page}:{project}:{}", stage.index_tree);
+        return format!("{page}:{project}");
     }
     match (&meta.pr, &meta.project) {
         (Some(pr), _) => format!("{}#{}", pr.repo, pr.number),
@@ -1056,6 +1054,101 @@ fn read_stored(key: &str) -> Stored {
     }
 }
 
+/// Drops the choices of a `stage` page that are not about what the page
+/// shows: those on changes that were staged or edited since. A choice is
+/// about one diff, so there is no "changed since review" on these pages,
+/// and one that was applied doesn't come back if it is undone. Returns
+/// whether any were dropped.
+fn drop_outdated(
+    s: &mut Stored,
+    d: &Data,
+    prints: &HashMap<String, u64>,
+    pairs: &HashMap<String, (String, String)>,
+    hunks: &HashMap<String, Vec<Hunk>>,
+) -> bool {
+    let saved: Vec<String> = s.marks.keys().chain(s.edges.keys()).cloned().collect();
+    let current = |id: &String, h: &u64| prints.get(id) == Some(h);
+    let edited: BTreeSet<&str> = saved
+        .iter()
+        .filter(|id| !s.marks.get(*id).is_some_and(|h| current(id, h)))
+        // A hunk's item is in front of its hash.
+        .map(|id| match id.rsplit_once('#') {
+            Some((unit, _)) if !prints.contains_key(id) && prints.contains_key(unit) => unit,
+            _ => id,
+        })
+        .collect();
+    if edited.is_empty() {
+        return false;
+    }
+    let old = s.marks.clone();
+    s.marks.retain(|id, h| current(id, h));
+    // What is left of an item after some of its changes were staged keeps
+    // the choices made on the other changes.
+    for unit in edited {
+        let Some(&print) = prints.get(unit) else {
+            continue;
+        };
+        let note_of = |id: &String| s.notes.get(id).cloned().unwrap_or_default();
+        let verdict = match hunks.get(unit) {
+            Some(list) if list.iter().all(|h| s.marks.contains_key(&h.id)) => {
+                let skip = list
+                    .iter()
+                    .any(|h| note_of(&h.id).verdict == Verdict::Changes);
+                Some(if skip {
+                    Verdict::Changes
+                } else {
+                    Verdict::Approve
+                })
+            }
+            Some(_) => None,
+            // Its only change left has no controls of its own.
+            None => d
+                .item(unit)
+                .map(changes)
+                .filter(|list| list.len() == 1 && old.contains_key(&list[0].id))
+                .map(|list| note_of(&list[0].id).verdict),
+        };
+        s.notes.remove(unit);
+        if let Some(verdict) = verdict {
+            s.marks.insert(unit.to_string(), print);
+            if verdict != Verdict::Approve {
+                let note = Note {
+                    verdict,
+                    ..Default::default()
+                };
+                s.notes.insert(unit.to_string(), note);
+            }
+        }
+    }
+    let marks = &s.marks;
+    s.edges.retain(|id, list| {
+        let pair = pairs.get(id);
+        list.retain(|e| pair.is_some_and(|(from, to)| e.from == *from && e.to == *to));
+        marks.contains_key(id) && !list.is_empty()
+    });
+    s.notes.retain(|id, _| marks.contains_key(id));
+    s.versions.retain(|id, _| marks.contains_key(id));
+    true
+}
+
+/// Removes the choices that earlier versions of the tool saved for each
+/// state of the index: `stage` pages don't read them anymore, and they
+/// take up the browser's storage.
+fn remove_per_index_marks(key: &str) {
+    let Some(store) = storage() else { return };
+    let old: Vec<String> = (0..store.length().unwrap_or(0))
+        .filter_map(|i| store.key(i).ok().flatten())
+        .filter(|k| {
+            [MARKS_KEY, EDGES_KEY, NOTES_KEY, VERSIONS_KEY]
+                .iter()
+                .any(|prefix| k.starts_with(&format!("{prefix}:{key}:")))
+        })
+        .collect();
+    for k in old {
+        let _ = store.remove_item(&k);
+    }
+}
+
 /// Reads the saved marks again, before changing them: the other page of
 /// the PR, open in another tab, may have saved marks since this page read
 /// them, and saving this page's copy would lose those.
@@ -1107,12 +1200,7 @@ pub fn sync_from_storage() -> bool {
 pub fn load(d: &Data) {
     let units = units_in_order(d);
     let key = identity(d);
-    let Stored {
-        marks,
-        edges,
-        versions,
-        notes,
-    } = read_stored(&key);
+    let mut stored = read_stored(&key);
     // On unless the reader turned it off before.
     let on = storage()
         .and_then(|s| s.get_item(MODE_KEY).ok().flatten())
@@ -1122,6 +1210,17 @@ pub fn load(d: &Data) {
         .iter()
         .filter_map(|(id, _)| Some((id.clone(), version_pair(d, id)?)))
         .collect();
+    let stage = d.out.meta.stage.is_some();
+    let dropped = stage && drop_outdated(&mut stored, d, &prints, &pairs, &hunks);
+    if stage {
+        remove_per_index_marks(&key);
+    }
+    let Stored {
+        marks,
+        edges,
+        versions,
+        notes,
+    } = stored;
     let order = call_order(d, &units);
     let since = d.out.meta.pr.as_ref().is_some_and(|pr| pr.since.is_some());
     let same = same_changes(
@@ -1142,7 +1241,7 @@ pub fn load(d: &Data) {
     REVIEW.with(|r| {
         *r.borrow_mut() = Review {
             on,
-            stage: d.out.meta.stage.is_some(),
+            stage,
             unstage: d.out.meta.stage.as_ref().is_some_and(|s| s.staged),
             key,
             since,
@@ -1169,6 +1268,10 @@ pub fn load(d: &Data) {
             same_files,
         }
     });
+    if dropped {
+        // Marks are read again before each change.
+        save();
+    }
     apply_mode();
 }
 
@@ -3038,6 +3141,76 @@ mod tests {
         let one = identity(&d);
         d.out.meta.project = Some("4567".into());
         assert_ne!(identity(&d), one);
+    }
+
+    /// Staging something else keeps the choices of a `stage` page. The ones
+    /// on what was staged or edited are gone, also if it is unstaged again.
+    #[test]
+    fn stage_pages_keep_the_choices_that_still_apply() {
+        // Two changes, far enough apart to be two hunks.
+        let source = |first: bool| {
+            let mut lines = Vec::new();
+            if first {
+                lines.push(model::SourceLine('+', "one();".into()));
+            }
+            lines.extend((0..20).map(|i| model::SourceLine(' ', format!("line{i}();"))));
+            lines.push(model::SourceLine('+', "two();".into()));
+            lines
+        };
+        let page = |first: bool| {
+            let mut out = data().out;
+            let it = out.items.get_mut("c::b::early").unwrap();
+            it.status = Status::Changed;
+            it.source = source(first);
+            Data::new(out)
+        };
+        let parts = |d: &Data| hunks_and_prints(d, &units_in_order(d));
+        let skip = Note {
+            verdict: Verdict::Changes,
+            ..Default::default()
+        };
+
+        let d = page(true);
+        let (hunks, prints) = parts(&d);
+        let ids: Vec<&String> = hunks["c::b::early"].iter().map(|h| &h.id).collect();
+        assert_eq!(ids.len(), 2);
+        let mut s = Stored::default();
+        for id in ["c::root_fn", "c::b::early", "c::b::late"] {
+            s.marks.insert(id.into(), prints[id]);
+        }
+        for id in &ids {
+            s.marks.insert(id.to_string(), prints[*id]);
+        }
+        for id in ["c::root_fn", "c::b::early", ids[1]] {
+            s.notes.insert(id.to_string(), skip.clone());
+        }
+        // The same page again: nothing to drop.
+        assert!(!drop_outdated(&mut s, &d, &prints, &HashMap::new(), &hunks));
+
+        // The first change of `early` was staged, and `late` edited.
+        let mut d = page(false);
+        let late = d.out.items.get_mut("c::b::late").unwrap();
+        late.source.push(model::SourceLine('+', "more();".into()));
+        let (hunks, prints) = parts(&d);
+        assert!(!hunks.contains_key("c::b::early"));
+        assert!(drop_outdated(&mut s, &d, &prints, &HashMap::new(), &hunks));
+        // `early` keeps the choice on the change that is left.
+        let kept: Vec<&String> = s.marks.keys().collect();
+        assert_eq!(kept, ["c::b::early", "c::root_fn"]);
+        assert_eq!(s.marks["c::b::early"], prints["c::b::early"]);
+        assert_eq!(s.notes.len(), 2);
+        assert_eq!(s.notes["c::b::early"], skip);
+        assert_eq!(s.notes["c::root_fn"], skip);
+    }
+
+    #[test]
+    fn choices_are_kept_apart_for_staging_and_unstaging() {
+        let mut d = data();
+        d.out.meta.project = Some("0123".into());
+        d.out.meta.stage = Some(Default::default());
+        let stage = identity(&d);
+        d.out.meta.stage.as_mut().unwrap().staged = true;
+        assert_ne!(identity(&d), stage);
     }
 
     fn edge(from: &str, to: &str, full: bool) -> Edge {
