@@ -168,6 +168,7 @@ fn structured_signature_diff() {
         notes: vec![
             model::DiffNote {
                 text: "variant `B` removed".into(),
+                full: None,
                 groups: vec![1],
                 member: Some("B".into()),
                 docs: None,
@@ -178,6 +179,7 @@ fn structured_signature_diff() {
             },
             model::DiffNote {
                 text: "variant `D` added".into(),
+                full: None,
                 groups: vec![3],
                 member: Some("D".into()),
                 docs: Some("The new one.".into()),
@@ -188,6 +190,7 @@ fn structured_signature_diff() {
             },
             model::DiffNote {
                 text: "field `a: u8` replaced by `b: u16`".into(),
+                full: None,
                 groups: vec![4, 5],
                 member: Some("b".into()),
                 docs: Some("The wide one.".into()),
@@ -1294,6 +1297,7 @@ fn member_docs_are_shown_in_full_unless_long() {
     let d = empty();
     let note = |docs: &str| model::DiffNote {
         text: "field `a: u8` added".into(),
+        full: None,
         groups: vec![1],
         member: Some("a".into()),
         docs: Some(docs.into()),
@@ -1337,6 +1341,7 @@ fn type_change_notes_show_one_diff() {
         }],
         notes: vec![model::DiffNote {
             text: "field `a`: `Vec<u8>` → `Vec<u16>`".into(),
+            full: None,
             groups: vec![1],
             member: Some("a".into()),
             docs: None,
@@ -1921,6 +1926,7 @@ fn field_accesses_are_tagged_by_their_fields_change() {
     use model::{DiffNote, Item, Kind, PieceChange, Status};
     let note = |text: &str, member: &str, change| DiffNote {
         text: text.into(),
+        full: None,
         groups: Vec::new(),
         member: Some(member.into()),
         docs: None,
@@ -2327,6 +2333,7 @@ fn field_notes_list_where_the_field_is_used() {
     let d = Data::new(out);
     let note = |field: &str, change| model::DiffNote {
         text: format!("field `{field}: u8` added"),
+        full: None,
         groups: vec![1],
         member: Some(field.into()),
         docs: None,

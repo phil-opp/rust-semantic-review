@@ -873,6 +873,37 @@ fn renamed_import_resolves_and_changing_target_is_a_change() {
     assert_eq!(f.info.sig_refs["Y"].id.as_deref(), Some("t::b::X"));
 }
 
+/// A name whose item only moved to another module still refers to the same
+/// item: what uses it is unchanged, or shows only its other changes.
+#[test]
+fn names_of_moved_items_are_not_retargeted() {
+    let lib = |module: &str, param: &str| {
+        format!(
+            "pub mod {module} {{\n    pub struct Peak {{ pub x: u32, pub y: u32, pub height: f32 }}\n    impl Peak {{\n        pub fn new({param}) -> Self {{ Peak {{ x: 0, y: 0, height: 0.0 }} }}\n    }}\n    pub enum Mode {{ Fast, Exact, Balanced {{ level: u8, retries: u32 }} }}\n}}\npub mod user {{\n    use crate::{module}::{{Mode, Peak}};\n    pub fn find() -> Peak {{ Peak::new() }}\n    pub fn mode({param}) -> Mode {{\n        Mode::Fast\n    }}\n}}\n"
+        )
+    };
+    let base = write_crate(&[("src/lib.rs", &lib("old", ""))]);
+    let head = write_crate(&[("src/lib.rs", &lib("new", "n: u8"))]);
+    let out = analyze_dirs(base.path(), head.path());
+    let find = &out.items["t::user::find"];
+    assert_eq!(find.status, Status::Unchanged, "{:?}", find.changes);
+    assert!(find.retargeted.is_empty(), "{:?}", find.retargeted);
+    assert_eq!(find.api, None);
+    // `Self`, and the return type and a variant of a moved enum.
+    for id in ["t::new::Peak::new", "t::user::mode"] {
+        let it = &out.items[id];
+        assert!(it.changes.signature && !it.changes.body, "{id}");
+        assert!(it.retargeted.is_empty(), "{id}: {:?}", it.retargeted);
+        let notes: Vec<&str> = it
+            .sig_diff
+            .iter()
+            .flat_map(|d| &d.notes)
+            .map(|n| n.text.as_str())
+            .collect();
+        assert_eq!(notes, ["parameter `n: u8` added"], "{id}");
+    }
+}
+
 /// A name that now refers to another item breaks the API only where code
 /// outside the crate can see it: not in a private field.
 #[test]
@@ -2394,6 +2425,36 @@ fn stage_lines_that_go_with_items() {
         "{:#?}",
         lib.hunks
     );
+}
+
+/// On a `stage` page, the blank line after an item that moved to another
+/// file is staged with it, if both files have one.
+#[test]
+fn blank_lines_after_moved_items_go_with_them() {
+    let f =
+        "fn total(xs: &[u32], scale: u32) -> u32 {\n    xs.iter().map(|x| x * scale).sum()\n}\n";
+    let g = "fn count(xs: &[u32], least: u32) -> usize {\n    xs.iter().filter(|x| **x > least).count()\n}\n";
+    let old = format!("{f}\n{g}\nfn a() {{}}\n");
+    let new = format!("fn b() {{}}\n\n{f}\n{g}");
+    let base = write_crate(&[
+        ("src/lib.rs", "mod a;\nmod b;\n"),
+        ("src/a.rs", &old),
+        ("src/b.rs", "fn b() {}\n"),
+    ]);
+    let head = write_crate(&[
+        ("src/lib.rs", "mod a;\nmod b;\n"),
+        ("src/a.rs", "fn a() {}\n"),
+        ("src/b.rs", &new),
+    ]);
+    let mut out = analyze_dirs(base.path(), head.path());
+    let read = |dir: &tempfile::TempDir, file: &str| {
+        std::fs::read_to_string(dir.path().join(file)).unwrap()
+    };
+    crate::attach_moved_blank_lines(&mut out.items, |f| read(&base, f), |f| read(&head, f));
+    let last = |id: &str| out.items[id].source.last().unwrap().clone();
+    assert_eq!(last("t::b::total"), model::SourceLine(' ', String::new()));
+    // The file ends after it now.
+    assert_eq!(last("t::b::count"), model::SourceLine(' ', "}".into()));
 }
 
 /// On a `stage` page, a blank line that separates a new or removed item

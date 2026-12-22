@@ -104,6 +104,30 @@ pub struct Ref {
     pub member: Option<String>,
 }
 
+/// How many leading path segments two paths share, keeping at least the
+/// last segment of each: `a::b::C::x` and `a::b::D::x` share `a::b`, 2.
+pub fn shared_segments(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split("::").collect(), b.split("::").collect());
+    let max = a.len().min(b.len()).saturating_sub(1);
+    a.iter()
+        .zip(&b)
+        .take(max)
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// Two paths without the leading segments they share (see
+/// [`shared_segments`]).
+pub fn without_shared_segments<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
+    // The shared segments are the same text in both.
+    let skip = a
+        .split("::")
+        .take(shared_segments(a, b))
+        .map(|s| s.len() + 2)
+        .sum();
+    (&a[skip..], &b[skip..])
+}
+
 /// How an item uses another one.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -308,6 +332,10 @@ pub fn split_whitespace(text: &str) -> (&str, &str, &str) {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct DiffNote {
     pub text: String,
+    /// For a note that a name refers to another item: both paths in full,
+    /// if `text` leaves out the segments they share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<String>,
     /// Groups of the spans this note describes.
     pub groups: Vec<u32>,
     /// The field or variant the note is about, if any.

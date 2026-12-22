@@ -848,6 +848,15 @@ fn compare(
     // The analysis has had Cargo download the dependencies' sources.
     let registry = lockfile::registry_sources();
     let stage = output.meta.stage.is_some();
+    if stage {
+        let text =
+            |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+        attach_moved_blank_lines(
+            &mut output.items,
+            |file| text(base_dir, file),
+            |file| text(head_dir, file),
+        );
+    }
     for f in &mut files {
         lockfile::add_info(&mut f.lock, &registry);
         f.analyzed = analyzed.contains(&f.path);
@@ -884,6 +893,34 @@ fn compare(
         output.warnings.extend(warnings);
     }
     output
+}
+
+/// For `stage` pages: the blank line after an item that moved to another
+/// file moves with it, if there is one in both files.
+fn attach_moved_blank_lines(
+    items: &mut std::collections::BTreeMap<String, model::Item>,
+    old: impl Fn(&str) -> String,
+    new: impl Fn(&str) -> String,
+) {
+    for it in items.values_mut() {
+        let Some(old_file) = it.old_file.as_ref().filter(|f| **f != it.info.file) else {
+            continue;
+        };
+        if it.info.kind == model::Kind::Mod || it.source.last().is_none_or(|l| l.0 != ' ') {
+            continue;
+        }
+        let blank_after = |text: String, start: usize, other: char| {
+            let len = it.source.iter().filter(|l| l.0 != other).count();
+            text.lines()
+                .nth(start - 1 + len)
+                .is_some_and(|l| l.trim().is_empty())
+        };
+        if blank_after(old(old_file), it.old_line.unwrap_or(it.info.line), '+')
+            && blank_after(new(&it.info.file), it.info.line, '-')
+        {
+            it.source.push(model::SourceLine(' ', String::new()));
+        }
+    }
 }
 
 /// For `stage` pages: an added (or removed) blank line right after an
