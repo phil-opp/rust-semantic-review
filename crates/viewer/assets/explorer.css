@@ -113,15 +113,16 @@ code { font-size: .92em; }
    to look at it (views, a search in the current view, review). The PR title gets the room of the first. */
 #top {
   flex: none;
-  height: 92px;
-  box-sizing: border-box;
   border-bottom: 1px solid var(--border);
   background: var(--page);
 }
 .top-row { height: 52px; display: flex; align-items: center; gap: 18px; padding: 0 14px; }
-/* The tabs sit on the header's bottom edge; the review controls stay centred. */
-.top-row.sub { height: 40px; gap: 14px; align-items: flex-end; }
+/* The tabs sit on the header's bottom edge (over its border); the review
+   controls stay centred. Where the row gets too narrow, the search shrinks
+   first, then the review bar goes on a line of its own. */
+.top-row.sub { height: auto; min-height: 40px; margin-bottom: -1px; flex-wrap: wrap; gap: 0 14px; align-items: flex-end; }
 .top-row.sub > :not(#views) { align-self: center; }
+.top-row.sub > :is(#views, #rv-bar) { min-height: 40px; box-sizing: border-box; }
 #settings-btn { white-space: nowrap; }
 .brand { font-size: 15px; font-weight: 650; white-space: nowrap; }
 #stage-switch { flex: none; }
@@ -146,8 +147,8 @@ code { font-size: .92em; }
 #views a.btn { display: flex; align-items: center; padding: 6px 10px 10px; border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; box-shadow: none; color: var(--text); }
 #views a.btn:hover { background: none; border-bottom-color: var(--control); }
 #views a.btn.on { background: none; color: var(--text); font-weight: 650; border-bottom-color: light-dark(#fd8c73, #f78166); }
-.search { position: relative; }
-#search { font: inherit; font-size: 13px; padding: 5px 10px; width: 220px; border: 1px solid var(--control); border-radius: 6px; background: var(--bg); color: var(--text); }
+.search { position: relative; flex: 1 1 140px; max-width: 220px; }
+#search { font: inherit; font-size: 13px; padding: 5px 10px; width: 100%; box-sizing: border-box; border: 1px solid var(--control); border-radius: 6px; background: var(--bg); color: var(--text); }
 #search-results {
   position: absolute; left: 0; top: 32px; width: 420px; max-height: 60vh; overflow: auto;
   background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); z-index: 50; display: none;
@@ -1343,6 +1344,8 @@ details.generated > summary { cursor: pointer; color: var(--muted); margin: 12px
 #rv-bar #rv-finish { background: light-dark(#1f883d, #238636); border-color: light-dark(rgba(31, 35, 40, 0.15), rgba(240, 246, 252, 0.1)); color: #ffffff; }
 #rv-bar #rv-finish:hover { background: light-dark(#1c8139, #29903b); }
 #rv-bar #rv-finish.primary { font-weight: 600; }
+/* Short labels keep the bar on the line of the view tabs for longer. */
+@media (max-width: 1100px) { #rv-bar .btn-label { display: none; } }
 /* The review controls sit on the right, apart from the view tabs. */
 #rv-mode, #rv-bar { margin-left: auto; }
 /* "Marks…", the shortcut help and "Exit review": kept apart from the main
@@ -1673,14 +1676,12 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
    view, the header drops the brand and wraps, the view tabs scroll sideways,
    and pages use less padding and a smaller title. */
 @media (max-width: 760px) {
-  #top { height: auto; }
   .top-row { gap: 8px; padding: 0 10px; }
   .top-row:first-child { min-height: 44px; }
   .brand, .btn-label { display: none; }
   #side-btn { display: inline-block; }
   #pr-title .hd-main { font-size: 14px; }
   #pr-title .hd-sub { display: none; }
-  #search { width: 100%; }
   #search-results { width: min(420px, calc(100vw - 20px)); }
   /* The settings panel is placed on the screen instead of under the
      button, so that its left part is never cut off. */
@@ -1689,9 +1690,11 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
      ended up off screen. The view tabs keep one line and scroll sideways
      on their own if the screen is too narrow even for them; the review bar
      gets a line of its own. */
-  .top-row.sub { height: auto; min-height: 39px; flex-wrap: wrap; gap: 6px 10px; padding-top: 4px; padding-bottom: 4px; align-items: center; }
+  .top-row.sub { min-height: 39px; margin-bottom: 0; gap: 6px 10px; padding-top: 4px; padding-bottom: 4px; align-items: center; }
   #views a.btn { padding-bottom: 6px; }
   .top-row.sub > * { flex: none; }
+  .top-row.sub > :is(#views, #rv-bar) { min-height: 0; }
+  .search { max-width: none; }
   #commit-menu:empty { display: none; }
   /* A long commit subject shortens the commit picker instead of pushing
      it past the right edge. */

@@ -314,6 +314,17 @@ try {
   await back("mouseMoved", hx + 40, hy + 40, 8);
   if ((await place()) !== placed) failures.push("the mouse's back button drags a card");
   await back("mouseReleased", hx + 40, hy + 40, 0);
+  // The header with the review bar must fit into the window at any width.
+  await page.evaluate(() => (location.hash = "#/"));
+  if (await page.locator("#rv-mode").isVisible()) await page.locator("#rv-mode").click();
+  await page.locator("#rv-exit").waitFor({ state: "visible", timeout: 5_000 });
+  for (const width of [360, 600, 761, 900, 1000, 1101, 1400]) {
+    await page.setViewportSize({ width, height: 900 });
+    const right = await page.evaluate(() =>
+      Math.max(document.documentElement.scrollWidth, document.querySelector("#rv-exit").getBoundingClientRect().right),
+    );
+    if (right > width) failures.push(`the review bar needs ${Math.ceil(right)}px in a window of ${width}px`);
+  }
 } finally {
   await bars.close();
 }
