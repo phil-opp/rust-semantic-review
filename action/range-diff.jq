@@ -9,7 +9,7 @@ def count: if type == "number" and . >= 0 and . == floor then . else error("not 
  (.unchanged | count | [., "unchanged"])]
 | map(select(.[0] > 0))
 | if length == 0 then "no commits"
-  # A plain rebase: nothing in the range diff to read.
+  # A plain rebase.
   elif length == 1 and .[0][1] == "unchanged" then
     if .[0][0] == 1 then "its 1 commit unchanged" else "all \(.[0][0]) commits unchanged" end
   else

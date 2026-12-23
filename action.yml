@@ -34,8 +34,9 @@ inputs:
       since the previous comment's commit; a push that only merges the base
       branch or rebases onto it updates the previous comment. When the
       PR's merge base moved, the comment names the old and new one, and
-      after a rebase it also links the range diff of the PR's commits
-      (`git range-diff`) as a page of its own. If the token
+      after a rebase it also summarizes the range diff of the PR's commits
+      (`git range-diff`), linked as a page of its own if it has diffs of
+      changed commits. If the token
       can't comment (on PRs from forks and by Dependabot it is read-only),
       the data for the comment is uploaded as the
       `rust-semantic-review-comment` artifact instead, and a workflow

@@ -39,6 +39,12 @@ if [ -n "${RANGE_DIFF_URL:-}" ]; then
     || { echo "::warning::The range diff's counts are malformed: the range diff is not linked."; RANGE_DIFF_SUMMARY=; }
 fi
 if [ -z "$RANGE_DIFF_SUMMARY" ]; then RANGE_DIFF_URL=; fi
+# Only commits paired up as changed have a diff on that page. Without one
+# it only lists the commits, so the summary is shown without a link.
+RANGE_DIFF_LINKED=
+if [ -n "$RANGE_DIFF_URL" ] && [ "$(jq -r '.changed > 0' <<< "$RANGE_DIFF_COUNTS")" = true ]; then
+  RANGE_DIFF_LINKED=1
+fi
 # How the merge base moved, if it did. Anything but the expected form is
 # dropped (the comment-only action reads it from an artifact).
 base_change=
@@ -65,7 +71,11 @@ versions=$(jq -r -f "$(dirname "$0")/versions.jq" <<< "${COUNTS:-null}")
   fi
   if [ -n "$RANGE_DIFF_URL" ]; then
     echo
-    echo "[Range diff since ${PREVIOUS:0:7}]($RANGE_DIFF_URL): $RANGE_DIFF_SUMMARY."
+    if [ -n "$RANGE_DIFF_LINKED" ]; then
+      echo "[Range diff since ${PREVIOUS:0:7}]($RANGE_DIFF_URL): $RANGE_DIFF_SUMMARY."
+    else
+      echo "Range diff since ${PREVIOUS:0:7}: $RANGE_DIFF_SUMMARY."
+    fi
   fi
   if [ -n "$versions" ]; then
     echo
@@ -121,17 +131,17 @@ patch=
 fresh=1
 history='[]'
 # The range diff of this push. A re-run keeps the previous comment's, which
-# is of the same push.
+# is of the same push. Without a `url` it isn't linked; comments from
+# before that rule have a `url` and `same: true` if every commit was
+# unchanged.
 range_diff=
 if [ -n "$RANGE_DIFF_URL" ]; then
-  # With every commit unchanged, the page has nothing to read: the comment
-  # says so instead of linking it.
-  same=$(jq -r '[.changed, .new, .dropped] | add == 0' <<< "$RANGE_DIFF_COUNTS")
-  range_diff=$(jq -nc --arg from "$PREVIOUS" --arg to "$HEAD" --arg url "$RANGE_DIFF_URL" \
-    --arg summary "$RANGE_DIFF_SUMMARY" --arg expires "$(expiry "${RANGE_DIFF_ARTIFACT_ID:-}")" \
-    --argjson same "$same" \
-    '{$from, $to, $url, $summary} + (if $expires != "" then {$expires} else {} end)
-     + (if $same then {$same} else {} end)')
+  range_diff=$(jq -nc --arg from "$PREVIOUS" --arg to "$HEAD" --arg summary "$RANGE_DIFF_SUMMARY" \
+    '{$from, $to, $summary}')
+  if [ -n "$RANGE_DIFF_LINKED" ]; then
+    range_diff=$(jq -c --arg url "$RANGE_DIFF_URL" --arg expires "$(expiry "${RANGE_DIFF_ARTIFACT_ID:-}")" \
+      '. + {$url} + (if $expires != "" then {$expires} else {} end)' <<< "$range_diff")
+  fi
 elif [ -n "$PREVIOUS_ID" ] && [ "$PREVIOUS" = "$HEAD" ]; then
   range_diff=$(jq -c --arg head "$HEAD" '.range_diff | select(type == "object" and .to == $head)' <<< "$PREVIOUS_STATE")
 fi
@@ -235,7 +245,7 @@ elif [ -n "$fresh" ] && [[ "$SINCE" == unavailable* ]]; then
   body="$body
 - The changes since $PREVIOUS, the previous comment's commit, could not be shown ${SINCE#unavailable }."
 fi
-if [ -n "$range_diff" ] && [ "$(jq -r '.same == true' <<< "$range_diff")" = true ]; then
+if [ -n "$range_diff" ] && [ "$(jq -r '.same == true or (.url | not)' <<< "$range_diff")" = true ]; then
   body="$body
 - **Range diff** of the commits since $(jq -r '.from' <<< "$range_diff"): $(jq -r '.summary' <<< "$range_diff")."
 elif [ -n "$range_diff" ]; then
