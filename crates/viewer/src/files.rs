@@ -1355,7 +1355,7 @@ fn file_card(d: &Data, f: &ChangedFile) -> String {
             _ => "",
         },
         esc(&f.path),
-        esc(&f.path),
+        crate::code::esc_path(&f.path),
         crate::logos::lang_html(&f.lang),
         badge(f.status),
         f.generated
@@ -1568,7 +1568,7 @@ fn loose_row(f: &ChangedFile) -> String {
     format!(
         r#"<div class="ientry file loose" data-file="{}"><div class="irow"><div class="ihead"><span class="title-name">{}</span>{}</div><div class="iacts">{}<button class="btn" data-loose-show title="Show the file's diff">Diff</button>{}</div></div><details class="loose-body"><summary></summary><div class="lazy-file" data-lazy-file="{}"></div></details></div>"#,
         esc(&f.path),
-        esc(&f.path),
+        crate::code::esc_path(&f.path),
         crate::logos::lang_html(&f.lang),
         stats(f.added, f.removed),
         crate::review::control_html(&crate::review::file_unit(&f.path)),

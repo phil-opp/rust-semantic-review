@@ -1328,7 +1328,7 @@ fn elsewhere(d: &Data, id: &str, home: Option<&str>, near: Option<&str>) -> Stri
 /// `use` in `near` could write it: "`self::lexer`" for a module inside
 /// it, "`super::env`" for a sibling's. `None` for one more than two
 /// levels up, where the `super`s would be harder to follow than the path.
-fn relative_path(m: &str, near: &str) -> Option<String> {
+pub fn relative_path(m: &str, near: &str) -> Option<String> {
     let (m, near): (Vec<&str>, Vec<&str>) = (m.split("::").collect(), near.split("::").collect());
     let common = m.iter().zip(&near).take_while(|(a, b)| a == b).count();
     let up = near.len() - common;

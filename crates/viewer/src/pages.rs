@@ -1,7 +1,7 @@
 //! The sidebar, the overview and the module pages.
 
 use crate::App;
-use crate::code::{esc, esc_name};
+use crate::code::{esc, esc_name, esc_path};
 use crate::data::{Data, changed, kind_order};
 use crate::dom;
 use model::{ChangedFile, Item, Kind, Status};
@@ -91,8 +91,7 @@ fn files_html(d: &Data) -> String {
                     .unwrap_or_default(),
                 f.status.css(),
                 esc(name),
-                // Wraps after a `/` rather than inside a name.
-                esc(&dir).replace('/', "/<wbr>"),
+                esc_path(&dir),
             )
         })
         .chain(loose_row)
@@ -292,13 +291,12 @@ pub fn render_sidebar(app: &App) {
     crate::outline::sync_overview();
 }
 
-/// An item's row in the overview's list of changed items, with its
-/// module, since the list isn't by module.
-/// Without the module (`with_module` false) when the section around it
-/// names it.
+/// An item's row in the overview's list of changed items. `module`: what
+/// its title shows of the item's module, since the list isn't by module
+/// (see `listing::Modules`).
 /// `lead`: lines inside the row's card, above its heading, such as the
 /// caller of a member that is listed after its trait.
-pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool, lead: &str) -> String {
+pub fn overview_row(d: &Data, it: &Item, member: bool, module: Option<&str>, lead: &str) -> String {
     item_row_in(
         d,
         it,
@@ -307,7 +305,7 @@ pub fn overview_row(d: &Data, it: &Item, member: bool, with_module: bool, lead: 
         member,
         true,
         true,
-        with_module,
+        module,
         lead,
     )
 }
@@ -323,7 +321,7 @@ fn item_row(
     // already does.
     badge: bool,
 ) -> String {
-    item_row_in(d, it, scope, context, member, badge, false, false, "")
+    item_row_in(d, it, scope, context, member, badge, false, None, "")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -337,12 +335,12 @@ fn item_row_in(
     // On the overview: the body rendered once it comes near the view (see
     // `listing::observe`).
     overview: bool,
-    // With the item's module in its title.
-    with_module: bool,
+    // The item's module as its title shows it, if it does.
+    module: Option<&str>,
     // Above the heading, inside the row.
     lead: &str,
 ) -> String {
-    let title = d.title_html(it, with_module);
+    let title = d.title_html(it, module);
     let body = if overview && !crate::listing::was_filled(&it.info.id) {
         format!(
             r#"<div class="lazy-body" data-lazy="{}"></div>"#,
@@ -1311,7 +1309,7 @@ pub fn render_module_page(app: &App) {
             r#"<div class="modbox {}"><div class="modbox-h"><span class="kind">mod</span>{} {} {}<span style="flex:1"></span><a data-mod="{}"{}>open ›</a></div>
             <div class="modbox-b">{body}{note}{empty}</div></div>"#,
             group_status(s).map_or(String::new(), |st| format!("whole-{}", st.css())),
-            d.title_html(s, false),
+            d.title_html(s, None),
             d.vis_html(s),
             d.status_html(s),
             esc(&s.info.id),
@@ -1373,7 +1371,7 @@ pub fn render_module_page(app: &App) {
             (true, false) => "crate",
             _ => "module",
         },
-        d.title_html(module, false),
+        d.title_html(module, None),
         if d.is_root(module) {
             String::new()
         } else {

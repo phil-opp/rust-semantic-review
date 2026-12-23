@@ -1147,7 +1147,7 @@ details.private-def .sigbox { margin-top: 4px; }
 
 /* A trait impl folded into its type's entry. */
 .impl-line { display: flex; align-items: center; gap: 8px; margin: 10px 0 0 18px; font-size: 13px; }
-.impl-line code { background: none; font-size: var(--code-size); }
+.impl-line code { background: none; font-size: var(--code-size); min-width: 0; overflow-wrap: anywhere; }
 .impl-line .grow { flex: 1; }
 /* An impl that heads a card (its methods follow inside): its header is the
    card's title, like a type's name on its card. */
@@ -1366,7 +1366,7 @@ body:not(.reviewing) .rv-edit, .card-rv .rv-fold { display: none; }
 .rv-next { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 4px; font-size: 12px; }
 .rv-next .rv-go-btn { text-align: left; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
 .rv-next .rv-go-btn code { font-size: 12px; }
-.rvc .rv-go-btn { color: var(--link); }
+.rvc .rv-go-btn { color: var(--link); white-space: normal; }
 body:not(.reviewing) .rv-next { display: none; }
 .rv-chip.stale { border: 1px dashed var(--changed); color: var(--changed); background: var(--changed-bg); }
 .rv-all { color: var(--reviewed); font-weight: 700; }
@@ -1779,8 +1779,18 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .ientry { container: ientry / inline-size; }
 @container ientry (max-width: 760px) {
   .irow { grid-template-columns: minmax(0, 1fr); }
-  .irow .iacts, .rvc { flex-wrap: wrap; }
+  .irow .iacts, .rvc, .impl-line { flex-wrap: wrap; }
   .irow:has(> .iacts) > .ihead { position: static; box-shadow: none; }
+}
+/* In a wider one, the buttons are next to the name. The one that names the
+   next item can be long: it wraps, so that the name keeps its share. */
+@container ientry (width > 760px) {
+  .irow:has(> .iacts .rv-next) { grid-template-columns: minmax(0, 1fr) fit-content(55%); }
+  .irow:has(> .iacts .rv-next) > .ihead { align-content: flex-start; }
+  .irow > .iacts:has(.rv-next) { flex-wrap: wrap; justify-content: flex-end; }
+  .irow > .iacts > .rvc:has(.rv-next) { display: contents; }
+  .impl-line > .rvc:has(.rv-next) { max-width: 45%; justify-content: flex-end; }
+  .rv-next { order: 1; justify-content: flex-end; }
 }
 /* On a phone the buttons are on their own line under the name, and only
    they stick, which keeps the stuck part small. */
@@ -1905,6 +1915,9 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 .cg-mod-h:first-child { margin-top: 0; }
 .cg-mod-h code { color: var(--text, inherit); }
 .cgi-mod-h { font-size: 14px; margin: 14px 0 6px; }
+/* The module that a section's items are in, named once above them. */
+.cgi-base { font: 400 13px var(--sans); color: var(--muted); margin: 12px 0 6px; overflow-wrap: anywhere; }
+.cgi-base code { color: var(--text, inherit); }
 .cg-at { font: 400 13px var(--sans); color: var(--muted); margin-left: 6px; }
 .cg-tag { font: 500 11px var(--sans); color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; margin-left: 4px; vertical-align: 1px; }
 .cgraph .cg-roots { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
