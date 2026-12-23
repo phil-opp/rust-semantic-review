@@ -10,6 +10,7 @@ use crate::code::{
 };
 use crate::css;
 use crate::data::Data;
+use crate::esc_name;
 use crate::js;
 use crate::toml;
 use crate::yaml;
@@ -64,13 +65,14 @@ pub struct Diff<'a> {
 /// What stands for the unchanged lines before hunk `k`, which starts at
 /// `at` (base and head line) after the hunk that ends before head line
 /// `next`: the lines themselves, folded, if the page holds them; else a link
-/// to them on GitHub, or only where the hunk starts.
+/// to them on GitHub, or only `shown`, the number of the hunk's first line.
 fn gap_html(
     d: &Data,
     lang: &str,
     opts: &Diff,
     k: usize,
     (old_at, new_at): (usize, usize),
+    shown: usize,
     next: usize,
 ) -> String {
     let len = new_at.saturating_sub(next);
@@ -127,7 +129,7 @@ fn gap_html(
         }
         // Nothing left out before a hunk at the top of the file.
         _ if len == 0 && k == 0 => String::new(),
-        _ => format!(r#"<span class="ln skip">⋯ line {new_at}</span>"#),
+        _ => format!(r#"<span class="ln skip">⋯ line {shown}</span>"#),
     }
 }
 
@@ -214,7 +216,7 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
     // The `@` hunk the lines are in, and whether it is in a box.
     let mut at: Option<usize> = None;
     let mut boxed = false;
-    for (l, code) in lines.iter().zip(codes) {
+    for (i, (l, code)) in lines.iter().zip(codes).enumerate() {
         if l.0 == '@' {
             // The head line after the previous hunk.
             let next = new_line.max(1);
@@ -226,7 +228,13 @@ pub fn diff_html(d: &Data, lines: &[SourceLine], lang: &str, opts: &Diff) -> Str
             }
             let k = at.map_or(0, |k| k + 1);
             if !(opts.no_first_skip && at.is_none()) {
-                body.push_str(&gap_html(d, lang, opts, k, (old_line, new_line), next));
+                // A removed line has only a number in the base.
+                let shown = match lines.get(i + 1) {
+                    Some(l) if l.0 == '-' => old_line,
+                    _ => new_line,
+                };
+                let at = (old_line, new_line);
+                body.push_str(&gap_html(d, lang, opts, k, at, shown, next));
             }
             at = Some(k);
             if let Some(bar) = opts.hunk.and_then(|f| f(k)) {
@@ -1381,7 +1389,10 @@ fn file_body_with(d: &Data, f: &ChangedFile, lines: bool) -> String {
                 .find(|it| it.info.kind == Kind::Mod && it.info.file == f.path)
         })
         .flatten();
-    let outside = if f.analyzed {
+    let outside = if f.only_imports.is_some() {
+        // One line, which the summary of the diff is.
+        String::new()
+    } else if f.analyzed {
         let mut what = Vec::new();
         if !f.parts.is_empty() {
             what.push(format!("{}, one box each", parts_summary(&f.parts)));
@@ -1442,6 +1453,12 @@ fn file_body_with(d: &Data, f: &ChangedFile, lines: bool) -> String {
         r#"<div class="note">Too large to compare line by line.</div>"#.to_string()
     } else if f.hunks.is_empty() {
         String::new()
+    } else if let Some(imports) = &f.only_imports {
+        format!(
+            r#"<details class="src"><summary>{}</summary>{}</details>"#,
+            imports_summary(imports),
+            lines_html(d, f)
+        )
     } else {
         let small = if f.analyzed {
             f.outside_items <= SMALL
@@ -1475,27 +1492,73 @@ fn file_body_with(d: &Data, f: &ChangedFile, lines: bool) -> String {
             to_review
                 .map(|l| format!(r#" <span class="dim rv-in">· {l}</span>"#))
                 .unwrap_or_default(),
-            diff_html(
-                d,
-                &f.hunks,
-                &f.lang,
-                &Diff {
-                    path: Some(&f.path),
-                    gaps: &f.gaps,
-                    hunk: Some(&|k| {
-                        let h = crate::review::file_hunk(&f.path, &format!("lines:{k}"))?;
-                        Some(format!(
-                            "{}{}",
-                            crate::review::file_hunk_controls(&f.path, &h),
-                            hunk_link(d, &f.path, &h)
-                        ))
-                    }),
-                    ..Default::default()
-                }
-            )
+            lines_html(d, f)
         )
     };
     format!("{outside}{structured}{lines}")
+}
+
+/// A file's line diff, with the review controls of its hunks.
+fn lines_html(d: &Data, f: &ChangedFile) -> String {
+    diff_html(
+        d,
+        &f.hunks,
+        &f.lang,
+        &Diff {
+            path: Some(&f.path),
+            gaps: &f.gaps,
+            hunk: Some(&|k| {
+                let h = crate::review::file_hunk(&f.path, &format!("lines:{k}"))?;
+                Some(format!(
+                    "{}{}",
+                    crate::review::file_hunk_controls(&f.path, &h),
+                    hunk_link(d, &f.path, &h)
+                ))
+            }),
+            ..Default::default()
+        },
+    )
+}
+
+/// What a file that only changes private imports does, in one line.
+fn imports_summary(s: &model::ImportSummary) -> String {
+    let names = |list: &[&String]| -> String {
+        // A long list is cut, unless that hides only one name.
+        let shown = if list.len() > 5 { 4 } else { list.len() };
+        let mut parts: Vec<String> = (list[..shown].iter())
+            .map(|n| format!("<code>{}</code>", esc_name(n)))
+            .collect();
+        if shown < list.len() {
+            parts.push(format!("{} more", list.len() - shown));
+        }
+        match parts.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => parts.concat(),
+        }
+    };
+    let mut out = Vec::new();
+    let mut say = |list: &[&String], what: &str| {
+        if !list.is_empty() {
+            out.push(format!("{} {what}", names(list)));
+        }
+    };
+    say(&s.added.iter().collect::<Vec<_>>(), "added");
+    say(&s.removed.iter().collect::<Vec<_>>(), "removed");
+    let mut by_path: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for (name, from) in &s.repathed {
+        by_path.entry(from).or_default().push(name);
+    }
+    for (from, list) in by_path {
+        say(&list, &format!("now from <code>{}</code>", esc_name(from)));
+    }
+    say(
+        &s.edited.iter().collect::<Vec<_>>(),
+        "with other attributes",
+    );
+    if out.is_empty() {
+        out.push("the same names, written differently".into());
+    }
+    format!("Imports: {}", out.join("; "))
 }
 
 /// An untracked file outside the Rust analysis, on one line: its path,
@@ -2516,6 +2579,51 @@ mod tests {
             "{local}"
         );
         assert!(!local.contains("github.com"), "{local}");
+    }
+
+    #[test]
+    fn import_summaries_name_what_changed() {
+        let list = |names: &str| names.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let mut s = model::ImportSummary::default();
+        assert_eq!(
+            imports_summary(&s),
+            "Imports: the same names, written differently"
+        );
+        s.added = list("Foo Bar");
+        s.removed = list("Baz");
+        s.repathed = vec![("Qux".into(), "super::a".into())];
+        assert_eq!(
+            imports_summary(&s).replace("<wbr>", ""),
+            "Imports: <code>Foo</code> and <code>Bar</code> added; <code>Baz</code> removed; \
+             <code>Qux</code> now from <code>super::a</code>"
+        );
+        s = Default::default();
+        s.added = list("A B C D E F");
+        let html = imports_summary(&s);
+        assert!(html.ends_with("<code>D</code> and 2 more added"), "{html}");
+    }
+
+    #[test]
+    fn gaps_of_a_removed_file_have_the_numbers_of_its_lines() {
+        let l = |t: char, s: &str| SourceLine(t, s.into());
+        let hunks = [
+            l('@', "27 1"),
+            l('-', "// one"),
+            l('@', "86 1"),
+            l('-', "// two"),
+        ];
+        let d = Data::new(model::Output {
+            meta: Default::default(),
+            crates: Vec::new(),
+            items: Default::default(),
+            files: Vec::new(),
+            externals: Default::default(),
+            warnings: Vec::new(),
+            semver_checks: None,
+        });
+        let html = hunks_html(&d, &hunks, "text");
+        assert!(html.contains("⋯ line 86</span>"), "{html}");
+        assert!(!html.contains("line 1<"), "{html}");
     }
 
     #[test]

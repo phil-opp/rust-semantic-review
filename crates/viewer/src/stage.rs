@@ -243,16 +243,16 @@ fn with_new_parents(d: &Data, it: &Item, chosen: &mut BTreeMap<String, Lines>) {
 
 /// The lines of a file that are staged with items: its imports' changes
 /// and its held lines, each with its removed and added lines and the
-/// items it goes with.
-fn with_items(f: &ChangedFile) -> impl Iterator<Item = (&[u32], &[u32], &[String])> {
+/// items it goes with, and whether only with all of these together.
+fn with_items(f: &ChangedFile) -> impl Iterator<Item = (&[u32], &[u32], &[String], bool)> {
     let imports = f
         .imports
         .iter()
-        .map(|i| (&i.old[..], &i.new[..], &i.items[..]));
+        .map(|i| (&i.old[..], &i.new[..], &i.items[..], false));
     let held = f
         .held
         .iter()
-        .map(|h| (&h.old[..], &h.new[..], &h.items[..]));
+        .map(|h| (&h.old[..], &h.new[..], &h.items[..], h.all));
     imports.chain(held)
 }
 
@@ -262,6 +262,7 @@ fn with_items(f: &ChangedFile) -> impl Iterator<Item = (&[u32], &[u32], &[String
 pub fn module_note(d: &Data, m: &str) -> String {
     let mut decl = None;
     let mut docs = false;
+    let mut all = false;
     for f in &d.out.files {
         for h in &f.held {
             // Docs held by the module alone go with its own review control.
@@ -269,11 +270,20 @@ pub fn module_note(d: &Data, m: &str) -> String {
                 continue;
             }
             match h.kind {
-                model::HeldKind::ModDecl => decl = Some(&f.path),
+                model::HeldKind::ModDecl => {
+                    decl = Some(&f.path);
+                    all = h.all;
+                }
                 model::HeldKind::ModuleDocs => docs = true,
-                model::HeldKind::ImplBlock => {}
+                _ => {}
             }
         }
+    }
+    if let (Some(p), true) = (decl, all) {
+        return format!(
+            r#"<div class="note">Its declaration in <code>{}</code> is staged once all of its items are.</div>"#,
+            esc(p)
+        );
     }
     let what = match (decl, docs) {
         (Some(p), true) => format!(
@@ -293,6 +303,8 @@ pub fn plan(d: &Data) -> Plan {
     let mut held: BTreeMap<String, Lines> = BTreeMap::new();
     let mut chosen: BTreeMap<String, Lines> = BTreeMap::new();
     let mut whole: BTreeSet<String> = BTreeSet::new();
+    let mut whole_items: BTreeSet<String> = BTreeSet::new();
+    let unstaging = d.out.meta.stage.as_ref().is_some_and(|s| s.staged);
     // Where the page shows each added line (see `item_anchors`): items
     // first, which can pair lines differently than the file's diff.
     let mut anchors: BTreeMap<String, Anchors> = BTreeMap::new();
@@ -338,7 +350,7 @@ pub fn plan(d: &Data) -> Plan {
     // Imports that items depend on, and other lines that go with items,
     // are held by those items.
     for f in &d.out.files {
-        for (old, new, _) in with_items(f) {
+        for (old, new, ..) in with_items(f) {
             add(&mut held, &f.path, &to_usize(old), &to_usize(new));
         }
     }
@@ -418,10 +430,26 @@ pub fn plan(d: &Data) -> Plan {
         }
         if some {
             with_new_parents(d, it, &mut chosen);
+            if whole_unit {
+                whole_items.insert(unit.clone());
+            }
             // The imports it depends on, and the other lines that go
             // with it.
             for f in &d.out.files {
-                for (old, new, _) in with_items(f).filter(|w| w.2.contains(&unit)) {
+                let mine = with_items(f)
+                    .filter(|&(.., items, all)| items.contains(&unit) && (unstaging || !all));
+                for (old, new, ..) in mine {
+                    add(&mut chosen, &f.path, &to_usize(old), &to_usize(new));
+                }
+            }
+        }
+    }
+    // The lines that go only with all of their items. When unstaging, the
+    // first item that comes back needs them again (see above).
+    if !unstaging {
+        for f in &d.out.files {
+            for (old, new, items, all) in with_items(f) {
+                if all && items.iter().all(|i| whole_items.contains(i)) {
                     add(&mut chosen, &f.path, &to_usize(old), &to_usize(new));
                 }
             }
@@ -764,6 +792,7 @@ mod tests {
             old: vec![],
             new: vec![2],
             items: vec!["c::f".into()],
+            all: false,
         }];
         let d = Data::new(d.out);
         review::set_for_test(&d, &[("c::f", Approve)]);
@@ -773,6 +802,45 @@ mod tests {
         assert_eq!((f.old.clone(), f.new.clone()), (vec![4], vec![2, 5]));
         // Only a new module's page mentions them.
         assert_eq!(module_note(&d, "c"), "");
+    }
+
+    #[test]
+    fn lines_that_several_items_need_are_staged_with_the_last_of_them() {
+        use review::Verdict::Approve;
+        let mut d = data();
+        let mut g = d.out.items["c::f"].clone();
+        g.info.id = "c::g".into();
+        (g.info.line, g.old_line) = (12, Some(12));
+        d.out.items.insert(g.info.id.clone(), g);
+        let lib = &mut d.out.files[0];
+        lib.outside_items = 0;
+        lib.hunks.clear();
+        lib.added_lines = vec![5, 13];
+        lib.removed_lines = vec![1, 4, 13];
+        lib.held = vec![model::HeldLines {
+            kind: model::HeldKind::Imports,
+            old: vec![1],
+            items: vec!["c::f".into(), "c::g".into()],
+            all: true,
+            ..Default::default()
+        }];
+        let mut d = Data::new(d.out);
+        let old_lines = |d: &Data, chosen: &[(&str, review::Verdict)]| {
+            review::set_for_test(d, chosen);
+            let f = plan(d).files.remove(0);
+            (f.whole, f.old)
+        };
+        // `g` still needs the import.
+        assert_eq!(
+            old_lines(&d, &[("c::f", Approve)]),
+            (false, vec![4]),
+            "one of two"
+        );
+        assert!(old_lines(&d, &[("c::f", Approve), ("c::g", Approve)]).0);
+        // Unstaging one of them brings the import back.
+        d.out.meta.stage.as_mut().unwrap().staged = true;
+        let (whole, old) = old_lines(&d, &[("c::f", review::Verdict::Changes)]);
+        assert!(!whole && old.contains(&1), "{old:?}");
     }
 
     #[test]

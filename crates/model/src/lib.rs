@@ -391,8 +391,8 @@ pub struct SigDiff {
 }
 
 /// A change to a file's imports that changed items depend on: it imports
-/// a name that an item starts to use, or drops one that an item stops
-/// using. Staging one of those items without it wouldn't compile.
+/// a name that an item starts to use, drops one that an item stops using,
+/// or imports an item from where it moved to. Staging one of those items without it wouldn't compile.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImportChange {
     /// The changed lines with a little context, starting with an `@` line
@@ -403,6 +403,22 @@ pub struct ImportChange {
     pub new: Vec<u32>,
     /// The items that depend on it, in reading order.
     pub items: Vec<String>,
+}
+
+/// What changed in the imports of a file, by the names they import.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportSummary {
+    /// Names as written: `Foo`, `Foo as Bar` or `foo::*`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+    /// Names that are imported from another path now, and that path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repathed: Vec<(String, String)>,
+    /// Names whose import has other attributes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<String>,
 }
 
 /// Changed lines outside every item that only make sense with items, on
@@ -420,6 +436,10 @@ pub struct HeldLines {
     pub new: Vec<u32>,
     /// The items it is staged with.
     pub items: Vec<String>,
+    /// Staged only once all of `items` are, instead of with any of them:
+    /// code that those not staged yet still need where they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
 }
 
 /// What [`HeldLines`] are.
@@ -435,6 +455,12 @@ pub enum HeldKind {
     ModuleDocs,
     /// A `mod x;` declaration of a new or removed module, with its items.
     ModDecl,
+    /// Blank lines that none of the others hold, with the changed item
+    /// next to them.
+    BlankLines,
+    /// Private imports that go away because the items that used them moved
+    /// to another file, or because their file is removed.
+    Imports,
 }
 
 /// Unchanged lines of a file that its diff leaves out, before one of its
@@ -1365,6 +1391,10 @@ pub struct ChangedFile {
     /// out too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<HeldLines>,
+    /// For an analyzed file on a `stage` page: what `hunks` changes, if it
+    /// changes nothing but private imports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_imports: Option<ImportSummary>,
     /// Unchanged lines between `hunks` that the page can show in place
     /// (see [`Gap`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
