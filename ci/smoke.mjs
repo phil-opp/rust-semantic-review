@@ -34,14 +34,15 @@ const failures = [];
 // shows on many elements is reported once.
 const contrast = new Map();
 
-// Runs axe's color-contrast rule on the page as it is now shown.
-async function check_contrast(page, scheme, where) {
+// Runs axe's color-contrast rule on the page as it is now shown, or only on
+// the part of it that matches `within`.
+async function check_contrast(page, scheme, where, within = "html") {
   await page.addScriptTag({ path: axe_path });
-  const nodes = await page.evaluate(async () => {
+  const nodes = await page.evaluate(async (within) => {
     // Removed lines that nothing lives on of are faded on purpose, to
     // about 3:1, so that they read as gone (see `.ln.del.gone`).
     // A toast is checked at a random point of its fade-out.
-    const r = await window.axe.run({ exclude: [".ln.del.gone", "#toast"] }, {
+    const r = await window.axe.run({ include: [within], exclude: [".ln.del.gone", "#toast"] }, {
       runOnly: { type: "rule", values: ["color-contrast"] },
       resultTypes: ["violations"],
     });
@@ -51,7 +52,7 @@ async function check_contrast(page, scheme, where) {
         data: n.any[0]?.data ?? {},
       })),
     );
-  });
+  }, within);
   for (const n of nodes) {
     const d = n.data;
     const key = `[${scheme}] ${d.fgColor} on ${d.bgColor}`;
@@ -152,6 +153,40 @@ try {
         }
       } catch (e) {
         fail(`opening an item shows no card on the canvas: ${e.message.split("\n")[0]}`);
+      }
+    }
+
+    // A name of an unchanged item on the overview opens it in a dialog over
+    // the page; Back closes the dialog, and so does Esc.
+    await page.click('#views [data-view="overview"]');
+    const unlisted = await page.evaluate(() => {
+      const view = document.querySelector("#view-overview");
+      const rows = ".irow[data-id], .impl-line[data-id], .mv-item[data-id]";
+      const listed = new Set([...view.querySelectorAll(rows)].map((r) => r.dataset.id));
+      const link = [...view.querySelectorAll(".cgi a.ref[data-id]")].find(
+        (a) => a.offsetWidth > 0 && !listed.has(a.dataset.id),
+      );
+      link?.setAttribute("data-smoke-peek", "");
+      return link?.dataset.id;
+    });
+    if (unlisted === undefined) {
+      fail("the overview has no link to an unchanged item");
+    } else {
+      const dialog = page.locator("#modal .peek .card");
+      try {
+        await page.click("[data-smoke-peek]");
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await page.screenshot({ path: `${out_dir}/${scheme}-peek.png` });
+        await check_contrast(page, scheme, `dialog of ${unlisted}`, "#modal-box");
+        await page.goBack();
+        await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+        await page.goForward();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+        if (!(await page.locator("#view-overview").isVisible())) fail("closing the dialog left the overview");
+      } catch (e) {
+        fail(`the dialog of an unchanged item: ${e.message.split("\n")[0]}`);
       }
     }
 

@@ -1122,7 +1122,13 @@ button.mini { font: inherit; font-size: 12px; padding: 1px 8px; }
 #modal-h { display: flex; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--border); font-weight: 600; }
 #modal-h #modal-title { flex: 1; }
 #modal-h .x { cursor: pointer; font-size: 20px; color: var(--muted); }
-#modal-b { overflow: auto; padding: 12px 16px 16px; }
+#modal-b { overflow: auto; padding: 12px 16px 16px; outline: none; }
+/* An unchanged item over the page (see peek.rs): one width for all, so that going from one to the next
+   doesn't resize it. */
+#modal-box:has(.peek) { width: min(960px, 94vw); }
+#modal-title:has(.peek-what) { display: flex; align-items: center; gap: 8px; }
+.peek-what { flex: 1; color: var(--muted); }
+#modal-h:has(.peek-what) .x { margin-left: 14px; }
 .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
 .cmp-h { font: 600 11.5px var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding-bottom: 6px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
 .cmp-cell { min-width: 0; padding-left: 10px; }
@@ -1784,6 +1790,11 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 /* In the call view, the card's name sticks below the trail and its review
    buttons at the bottom of the screen (past the page's bottom padding). */
 .cg-focus .card-h { position: sticky; top: 32px; z-index: 2; background: inherit; border-radius: 8px 8px 0 0; }
+.peek .card { opacity: 1; border: none; box-shadow: none; background: var(--bg); }
+.peek .card-h { top: -12px; }
+/* The dialog's title says so. */
+.peek .card-h .st-unchanged { display: none; }
+.peek .card-foot:not(:has([data-act="page"], [data-act="drill"], .card-badge:not(.private))), .peek [data-act="fold"] { display: none; }
 .cg-focus .card-rv { position: sticky; bottom: -80px; z-index: 2; background: inherit; border-radius: 0 0 8px 8px; }
 /* In a narrow entry (a small window, next to the sidebar), the buttons go
    on their own line under the name, which would otherwise be squeezed

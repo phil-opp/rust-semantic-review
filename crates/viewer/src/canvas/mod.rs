@@ -603,6 +603,15 @@ pub fn card_html_for(d: &Data, scope: &str, id: &str, full: bool) -> String {
     card_html(d, &c, &c.groups[gi])
 }
 
+/// Like [`card_html_for`] with everything shown, also the source.
+pub fn whole_card_html(d: &Data, scope: &str, id: &str) -> String {
+    let mut c = Canvas::new(Some(scope.to_string()));
+    let gi = c.add_group(id, 0.0, 0.0);
+    c.groups[gi].expanded.insert(id.to_string());
+    c.groups[gi].open_src.insert(id.to_string(), true);
+    card_html(d, &c, &c.groups[gi])
+}
+
 /// The privacy view's menu: off, or the module to look from. It offers
 /// the modules of the open cards and the modules around them.
 fn privacy_picker(d: &Data, c: &Canvas) -> String {
