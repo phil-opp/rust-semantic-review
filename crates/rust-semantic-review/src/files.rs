@@ -454,8 +454,10 @@ pub fn outside_items<'a>(
     // items show instead.
     let mut held = vec![false; rows.len()];
     let (with_items, imports) = if all {
-        let with = held_lines(file, &items, &spans, texts, &mut rows, &mut held);
+        let mut with = held_lines(file, &items, &spans, texts, &mut rows, &mut held);
         let imports = import_changes(file, &items, texts, &mut rows, &mut held);
+        let blank = blank_lines(file, &spans, &with, &imports, &mut rows, &mut held);
+        with.extend(blank);
         (with, imports)
     } else {
         Default::default()
@@ -729,7 +731,7 @@ fn held_lines(
             }
         }
         let module = match kind {
-            HeldKind::ImplBlock => None,
+            HeldKind::ImplBlock | HeldKind::BlankLines => None,
             HeldKind::ModDecl => Some(id),
             HeldKind::ModuleDocs => module(1).or_else(|| module(0)).map(|m| m.info.id.clone()),
         };
@@ -745,6 +747,84 @@ fn held_lines(
             new,
             items: with.iter().map(|it| it.info.id.clone()).collect(),
         });
+    }
+    out
+}
+
+/// For a `stage` page: the changed blank lines that are still left outside
+/// items, such as the one after the closing brace of a removed `impl`,
+/// each held by the items of the closest changed line that has any (see
+/// [`held_lines`]). There is nothing to review in them. Those near other
+/// changes outside items stay with these, and so do all of them if the
+/// file has no changed line that goes with an item: there would be no way
+/// to stage them. The rows of the held lines (see [`outside_items`]) are
+/// no longer counted as outside items, and `held` marks them.
+fn blank_lines(
+    file: &ChangedFile,
+    spans: &[Vec<(Span, &model::Item)>; 2],
+    with_items: &[HeldLines],
+    imports: &[ImportChange],
+    rows: &mut [(usize, usize, bool)],
+    held: &mut [bool],
+) -> Vec<HeldLines> {
+    let hunks = &file.hunks;
+    let blank = |k: usize| hunks[k].1.trim().is_empty();
+    // The other changes outside items.
+    let code: Vec<_> = (rows.iter().enumerate())
+        .map(|(k, &(o, n, outside))| (o, n, outside && !blank(k)))
+        .collect();
+    let left: Vec<usize> = (0..rows.len())
+        .filter(|&k| rows[k].2 && blank(k) && !near_change(&code, hunks, k))
+        .collect();
+    if left.is_empty() {
+        return Vec::new();
+    }
+    // The changed lines that go with items, and those items.
+    let lines_of = (with_items.iter().map(|h| (&h.old, &h.new, &h.items)))
+        .chain(imports.iter().map(|i| (&i.old, &i.new, &i.items)));
+    let lines_of: Vec<_> = lines_of.collect();
+    let owned: Vec<(usize, Vec<String>)> = (0..rows.len())
+        .filter_map(|k| {
+            let (side, line) = match hunks[k].0 {
+                '-' => (0, rows[k].0),
+                '+' => (1, rows[k].1),
+                _ => return None,
+            };
+            let mut ids: Vec<String> = (spans[side].iter())
+                .filter(|((a, b), it)| *a <= line && line <= *b && it.status != Status::Unchanged)
+                .map(|(_, it)| it.info.id.clone())
+                .collect();
+            for (old, new, items) in &lines_of {
+                if [old, new][side].contains(&(line as u32)) {
+                    ids.extend(items.iter().cloned());
+                }
+            }
+            (!ids.is_empty()).then_some((k, ids))
+        })
+        .collect();
+    let mut out: Vec<HeldLines> = Vec::new();
+    for k in left {
+        // The line before, if one after is as close.
+        let Some((_, items)) = owned.iter().min_by_key(|(o, _)| o.abs_diff(k)) else {
+            continue;
+        };
+        rows[k].2 = false;
+        held[k] = true;
+        let at = match out.iter().position(|h| h.items == *items) {
+            Some(i) => i,
+            None => {
+                out.push(HeldLines {
+                    kind: HeldKind::BlankLines,
+                    items: items.clone(),
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        match hunks[k].0 {
+            '-' => out[at].old.push(rows[k].0 as u32),
+            _ => out[at].new.push(rows[k].1 as u32),
+        }
     }
     out
 }

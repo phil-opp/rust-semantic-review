@@ -2349,10 +2349,10 @@ fn statics_of_thread_local_and_lazy_static_are_items() {
 #[test]
 fn lines_outside_items_leave_out_the_lines_of_items() {
     // A new struct whose last lines repeat those of the struct before it,
-    // and a blank line after it, which a `stage` page counts as outside
-    // every item.
+    // and a comment after it, which a `stage` page counts as outside every
+    // item, with the blank line next to it.
     let old = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub fn f() {}\n";
-    let new = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub struct B {\n    pub name: String,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub fn f() {}\n";
+    let new = "pub struct A {\n    pub id: u32,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n\npub struct B {\n    pub name: String,\n    /// Named layers.\n    pub layers: Vec<String>,\n}\n// More follow.\n\npub fn f() {}\n";
     let (base, head) = (
         write_crate(&[("src/lib.rs", old)]),
         write_crate(&[("src/lib.rs", new)]),
@@ -2371,12 +2371,12 @@ fn lines_outside_items_leave_out_the_lines_of_items() {
     lib.hunks = crate::files::hunks_apart(old, new, &o, &n);
     let crate::files::Outside { count, hunks, .. } =
         crate::files::outside_items(&lib, out.items.values(), (old, new), true);
-    // Only the blank line 12 is outside; `B` (lines 7 to 11) shows its own
+    // Only lines 12 and 13 are outside; `B` (lines 7 to 11) shows its own
     // lines, so they are not context here.
-    assert_eq!(count, 1, "{hunks:#?}");
+    assert_eq!(count, 2, "{hunks:#?}");
     assert_eq!(
         crate::files::changed_lines(&hunks),
-        (vec![12], vec![]),
+        (vec![12, 13], vec![]),
         "{hunks:#?}"
     );
 }
@@ -2565,6 +2565,55 @@ fn blank_lines_between_items_go_with_them() {
         "pub fn f() {}\n\npub fn h() {}\n",
     );
     assert_eq!(count, 0, "{hunks:#?}");
+}
+
+/// On a `stage` page, the blank lines around the `impl` blocks of a
+/// removed file are staged with its items: the file has nothing of its
+/// own to show. A blank line that is a file's only change stays.
+#[test]
+fn leftover_blank_lines_go_with_the_items_next_to_them() {
+    let lib = "mod gauge;\npub mod dial;\n";
+    let gauge = "pub struct Gauge {\n    level: u32,\n}\n\nimpl Gauge {\n    pub fn new() -> Self {\n        Gauge { level: 0 }\n    }\n}\n\nimpl Gauge {\n    pub fn level(&self) -> u32 {\n        self.level\n    }\n}\n\npub fn reset() {}\n";
+    let dial = "pub fn a() {}\npub fn b() {}\n";
+    let new_dial = "pub fn a() {}\n\npub fn b() {}\n";
+    let (base, head) = (
+        write_crate(&[
+            ("src/lib.rs", lib),
+            ("src/gauge.rs", gauge),
+            ("src/dial.rs", dial),
+        ]),
+        write_crate(&[("src/lib.rs", "pub mod dial;\n"), ("src/dial.rs", new_dial)]),
+    );
+    let checkout =
+        crate::source::Checkout::from_dirs(base.path(), head.path(), Trust::Untrusted).unwrap();
+    let mut out = crate::analyze_checkout(&checkout, false, Trust::Untrusted);
+    let mut outside = |path: &str, old: &str, new: &str| {
+        let mut f = out.files.iter().find(|f| f.path == path).unwrap().clone();
+        // As `stage` makes them.
+        crate::attach_blank_lines(&mut out.items, path, (old, new));
+        let (o, n) = crate::item_lines(out.items.values(), path);
+        f.hunks = crate::files::hunks_apart(old, new, &o, &n);
+        crate::files::outside_items(&f, out.items.values(), (old, new), true)
+    };
+    let gone = outside("src/gauge.rs", gauge, "");
+    assert_eq!(gone.count, 0, "{:#?}", gone.hunks);
+    assert!(gone.hunks.is_empty(), "{:#?}", gone.hunks);
+    let blank: Vec<(Vec<u32>, Vec<&str>)> = gone
+        .held
+        .iter()
+        .filter(|h| h.kind == model::HeldKind::BlankLines)
+        .map(|h| (h.old.clone(), h.items.iter().map(String::as_str).collect()))
+        .collect();
+    // After the closing brace of each block, with the block's method.
+    assert_eq!(
+        blank,
+        [
+            (vec![10], vec!["t::gauge::Gauge::new"]),
+            (vec![16], vec!["t::gauge::Gauge::level"]),
+        ]
+    );
+    let only_blank = outside("src/dial.rs", dial, new_dial);
+    assert_eq!(only_blank.count, 1, "{:#?}", only_blank.held);
 }
 
 #[test]

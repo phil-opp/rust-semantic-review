@@ -435,6 +435,9 @@ pub enum HeldKind {
     ModuleDocs,
     /// A `mod x;` declaration of a new or removed module, with its items.
     ModDecl,
+    /// Blank lines that none of the others hold, with the changed item
+    /// next to them.
+    BlankLines,
 }
 
 /// Unchanged lines of a file that its diff leaves out, before one of its
