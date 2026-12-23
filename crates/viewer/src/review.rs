@@ -166,6 +166,9 @@ struct Review {
     /// (see `files::same_edits`), the other files of its group: a verdict
     /// on one is a verdict on all.
     same_files: HashMap<String, Vec<String>>,
+    /// The items of each moved module or type (see [`crate::moves`]), by
+    /// each of them: a verdict on one goes to all.
+    moved: HashMap<String, Vec<String>>,
 }
 
 /// See [`whole_members`].
@@ -486,6 +489,7 @@ pub fn set_for_test(d: &Data, verdicts: &[(&str, Verdict)]) {
             prints,
             hunks,
             same_files: same_file_groups(d),
+            moved: moved_groups(d),
             ..Default::default()
         }
     });
@@ -1221,7 +1225,14 @@ pub fn load(d: &Data) {
         versions,
         notes,
     } = stored;
-    let order = call_order(d, &units);
+    // A moved module or type is one step, at its first item, and those
+    // come first, as on the overview.
+    let (mut order, rest): (Vec<String>, Vec<String>) = call_order(d, &units)
+        .into_iter()
+        .filter(|u| !d.moved_along(u) || crate::moves::of_step(d, u).is_some())
+        .partition(|u| d.moved_along(u));
+    order.sort_by_key(|u| d.moves.iter().position(|m| m.items[0] == *u));
+    order.extend(rest);
     let since = d.out.meta.pr.as_ref().is_some_and(|pr| pr.since.is_some());
     let same = same_changes(
         units
@@ -1266,6 +1277,7 @@ pub fn load(d: &Data) {
             same,
             members,
             same_files,
+            moved: moved_groups(d),
         }
     });
     if dropped {
@@ -1407,6 +1419,36 @@ fn same_file_groups(d: &Data) -> HashMap<String, Vec<String>> {
 /// verdict also goes to (see [`same_file_groups`]).
 pub fn same_files(id: &str) -> Vec<String> {
     REVIEW.with(|r| r.borrow().same_files.get(id).cloned().unwrap_or_default())
+}
+
+/// The items of each moved module or type, by each of them.
+fn moved_groups(d: &Data) -> HashMap<String, Vec<String>> {
+    (d.moves.iter())
+        .flat_map(|m| m.items.iter().map(|id| (id.clone(), m.items.clone())))
+        .collect()
+}
+
+/// The other items of the moved module or type that `id` is
+/// listed with, which its verdict also goes to.
+pub fn moved_with(id: &str) -> Vec<String> {
+    let all = REVIEW.with(|r| r.borrow().moved.get(id).cloned().unwrap_or_default());
+    all.into_iter().filter(|o| o != id).collect()
+}
+
+/// The unit that stands for `id` in the review order: the first item of
+/// the moved module or type it is listed with, else `id` itself.
+fn step_of(id: &str) -> String {
+    REVIEW.with(|r| {
+        let r = r.borrow();
+        let first = r.moved.get(id).and_then(|all| all.first());
+        first.map_or_else(|| id.to_string(), String::clone)
+    })
+}
+
+/// Whether `id` is counted as a unit of its own: all but the items that
+/// moved along with the one that stands for them.
+pub fn is_step(id: &str) -> bool {
+    step_of(id) == id
 }
 
 /// The marks of a PR as one text, to take them to another page: in a
@@ -1699,8 +1741,23 @@ fn apply_mode() {
     update_progress();
 }
 
-/// The mark of a unit, `None` for things that can't be marked.
+/// The mark of a unit, `None` for things that can't be marked. The first
+/// item of a moved module stands for all: an item that joined it since the
+/// review makes its mark outdated.
 pub fn mark(id: &str) -> Option<Mark> {
+    let own = own_mark(id)?;
+    let all_done = || {
+        moved_with(id)
+            .iter()
+            .all(|o| own_mark(o) == Some(Mark::Done))
+    };
+    if own == Mark::Done && is_step(id) && !all_done() {
+        return Some(Mark::Stale);
+    }
+    Some(own)
+}
+
+fn own_mark(id: &str) -> Option<Mark> {
     REVIEW.with(|r| {
         let r = r.borrow();
         let now = r.prints.get(id)?;
@@ -1766,11 +1823,12 @@ pub fn set_posted(posted: bool) {
 
 /// Marks a unit as reviewed in its current state with a verdict, or
 /// removes the mark (`None`). For a file with the same change as others
-/// (see [`same_files`]), they get the same verdict, or lose their mark
+/// (see [`same_files`]) or an item that moved with others (see
+/// [`moved_with`]), they get the same verdict, or lose their mark
 /// too; a comment goes on `id` only, rather than being repeated once
 /// per file in a posted review.
 pub fn set_mark(d: &Data, id: &str, note: Option<Note>) {
-    for other in same_files(id) {
+    for other in same_files(id).into_iter().chain(moved_with(id)) {
         // Keeps a comment that the file has from before it was grouped.
         let plain = note.as_ref().map(|n| Note {
             verdict: n.verdict,
@@ -1923,9 +1981,10 @@ pub fn reviewed_version(id: &str) -> Option<Snapshot> {
     REVIEW.with(|r| r.borrow().versions.get(id).cloned())
 }
 
-/// (reviewed, total) units.
+/// (reviewed, total) units. A moved module or type counts once.
 pub fn progress() -> (usize, usize) {
-    let units = REVIEW.with(|r| r.borrow().units.clone());
+    let mut units = REVIEW.with(|r| r.borrow().units.clone());
+    units.retain(|u| is_step(u));
     let done = units.iter().filter(|u| mark(u) == Some(Mark::Done)).count();
     (done, units.len())
 }
@@ -1953,7 +2012,9 @@ pub fn next_open(after: Option<&str>) -> Option<String> {
 /// Like [`next_open`], among the units that `keep` accepts.
 pub fn next_open_where(after: Option<&str>, keep: impl Fn(&str) -> bool) -> Option<String> {
     let units = REVIEW.with(|r| r.borrow().order.clone());
+    let after = after.map(step_of);
     let start = after
+        .as_deref()
         .and_then(|a| units.iter().position(|u| u == a))
         .map_or(0, |i| i + 1);
     let n = units.len();
@@ -1966,6 +2027,7 @@ pub fn next_open_where(after: Option<&str>, keep: impl Fn(&str) -> bool) -> Opti
 /// The unit before `of` in review order, reviewed or not: where `k` goes.
 /// None at the start of the order, or for a unit that isn't in it.
 pub fn prev_unit(of: &str) -> Option<String> {
+    let of = &step_of(of);
     REVIEW.with(|r| {
         let r = r.borrow();
         let i = r.order.iter().position(|u| u == of)?;
@@ -2100,6 +2162,13 @@ fn actions(id: &str) -> String {
             r#"<span class="rv-scope" title="These buttons give all {all} files one verdict. A comment goes on {path} only.">All {all} files:</span><button class="rv-btn approve" data-rv-act="approve" title="Approve the change in all {all} files, and go on to the next item if Next ▸ led here, except on the canvas (a)">✓ Approve all</button><button class="rv-btn changes" data-rv-act="changes" title="Say what to change; the comment goes on {path} (r)">✗ Request changes</button><button class="rv-btn comment" data-rv-act="comment" title="Comment on the change; the comment goes on {path} (c)">✎ Comment</button>"#
         );
     }
+    let moved = moved_with(id).len();
+    if moved > 0 {
+        let all = moved + 1;
+        return format!(
+            r#"<span class="rv-scope" title="These items moved together and are unchanged. The buttons give all {all} one verdict.">All {all} moved items:</span><button class="rv-btn approve" data-rv-act="approve" title="Approve all {all} moved items, and go on to the next item if Next ▸ led here, except on the canvas (a)">✓ Approve all</button><button class="rv-btn changes" data-rv-act="changes" title="Say what to change (r)">✗ Request changes</button><button class="rv-btn comment" data-rv-act="comment" title="Comment on the move (c)">✎ Comment</button>"#
+        );
+    }
     let members = open_members_of(id);
     if !members.ids.is_empty() {
         let n = members.ids.len();
@@ -2132,6 +2201,7 @@ fn actions(id: &str) -> String {
 /// Their titles say what each does to the index.
 fn stage_actions(id: &str) -> String {
     let files = same_files(id).len();
+    let moved = moved_with(id).len();
     let hunks = hunks_of(id).len();
     let is_file = id.starts_with("file:");
     // What the buttons decide on, and what the approving one says after
@@ -2140,6 +2210,8 @@ fn stage_actions(id: &str) -> String {
         ("this change", " change")
     } else if files > 0 {
         ("the change in all of them", " all")
+    } else if moved > 0 {
+        ("all of them", " all")
     } else {
         match (is_file, hunks > 1) {
             (true, true) => ("the whole file", " file"),
@@ -2152,6 +2224,11 @@ fn stage_actions(id: &str) -> String {
         format!(
             r#"<span class="rv-scope" title="These buttons decide for all {all} files with this change.">All {all} files:</span>"#,
             all = files + 1
+        )
+    } else if moved > 0 {
+        format!(
+            r#"<span class="rv-scope" title="These items moved together and are unchanged. The buttons decide for all {all}, where they were and where they are now.">All {all} moved items:</span>"#,
+            all = moved + 1
         )
     } else if hunks > 1 {
         format!(
@@ -2797,6 +2874,7 @@ mod tests {
                 same: HashMap::new(),
                 members: HashMap::new(),
                 same_files: HashMap::new(),
+                moved: HashMap::new(),
             }
         });
     }

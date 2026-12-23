@@ -158,7 +158,7 @@ pub fn quiet_labels(html: &str, mut label: impl FnMut(&str) -> bool) -> String {
 }
 
 /// How the source of item `of` tags a reference to item `id`: `new` for
-/// an item the PR adds, `chg` for a function or method it changes. Names
+/// an item the PR adds, `chg` for a function or method it changes other than by moving it. Names
 /// of changed types are not tagged: they are everywhere, and calls are
 /// what a top-down review follows. A reference of an item to itself (a
 /// recursive call) is not tagged either.
@@ -172,7 +172,8 @@ pub fn ref_tag(d: &Data, id: &str, of: &str) -> Option<&'static str> {
     }
     match it.status {
         Status::Added => Some("new"),
-        Status::Changed if it.info.kind.is_callable() => Some("chg"),
+        // One that only moved is the same function to its callers.
+        Status::Changed if it.info.kind.is_callable() && !d.moved_unchanged(it) => Some("chg"),
         _ => None,
     }
 }

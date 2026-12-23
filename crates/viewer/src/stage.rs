@@ -374,7 +374,9 @@ pub fn plan(d: &Data) -> Plan {
             review::chosen(&unit)
         };
         let some = whole_unit || !picked.is_empty();
-        if some {
+        if !review::is_step(&unit) {
+            // Counted with the module or type it moved with.
+        } else if some {
             plan.staged += 1;
         } else if review::mark(&unit) == Some(review::Mark::Done) {
             plan.skipped += 1;

@@ -133,8 +133,11 @@ pub fn control(app: &App, unit: &str) -> Option<Element> {
 
 /// The row (or card) that a review control belongs to.
 pub fn row_of(control: &Element) -> Element {
-    dom::closest(control, ".hunk-rv, .irow, .impl-line, .ientry, .card")
-        .unwrap_or_else(|| control.clone())
+    dom::closest(
+        control,
+        ".hunk-rv, .mv-item, .irow, .impl-line, .ientry, .card",
+    )
+    .unwrap_or_else(|| control.clone())
 }
 
 /// The hunk, else the unit, that was last gone to, if the open view

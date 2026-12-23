@@ -45,6 +45,10 @@ pub struct Data {
     /// the base version (in the same file and module), if one is still
     /// there, to sort them where they were.
     removed_at: HashMap<String, Option<usize>>,
+    /// Modules and types that moved with unchanged items.
+    pub moves: Vec<crate::moves::Move>,
+    /// The items of `moves`.
+    moved_along: std::collections::HashSet<String>,
 }
 
 /// `m` is `s` or nested inside it.
@@ -150,6 +154,8 @@ impl Data {
             mod_by_path: HashMap::new(),
             placement: Default::default(),
             removed_at: HashMap::new(),
+            moves: Vec::new(),
+            moved_along: Default::default(),
         };
         // Kept items by file and module: (base line, head line), sorted.
         let mut kept: HashMap<(&str, &str), Vec<(usize, usize)>> = HashMap::new();
@@ -189,6 +195,10 @@ impl Data {
         }
         d.touched = d.compute_all_touched();
         d.placement = crate::threads::place(&d);
+        d.moves = crate::moves::find(&d);
+        d.moved_along = (d.moves.iter())
+            .flat_map(|m| m.items.iter().cloned())
+            .collect();
         d
     }
 
@@ -1088,6 +1098,22 @@ impl Data {
             ),
             None => text,
         })
+    }
+
+    /// Whether `it` was paired with an item elsewhere that is the same, apart
+    /// from whitespace, and nothing else about it needs a review.
+    pub fn moved_unchanged(&self, it: &Item) -> bool {
+        let c = &it.changes;
+        c.moved_from.is_some()
+            && !(c.signature || c.body || c.docs)
+            && it.unsafe_code.is_empty()
+            && (self.moved_whole(it)).is_some_and(|(_, same)| same != Same::Edited)
+    }
+
+    /// Whether `id` is listed with the module or type that it moved with
+    /// (see [`crate::moves`]), not on its own.
+    pub fn moved_along(&self, id: &str) -> bool {
+        self.moved_along.contains(id)
     }
 
     /// The item that `it` moved from (or to, if it is removed) as a whole,
