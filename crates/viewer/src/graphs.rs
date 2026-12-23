@@ -10,8 +10,13 @@
 //! are shared vocabulary, and one widely used type would otherwise glue
 //! the whole PR together. A type that several graphs use is listed once,
 //! on its own after the graphs, with the graphs that use it, rather than
-//! under each of them. Tests don't start graphs of their own either;
-//! they are listed under the graphs they reach.
+//! under each of them. Tests, and the helpers in test code that they
+//! call, are kept out of the graphs of the code they test: they are
+//! listed under the graphs they reach. Only a changed test that reaches
+//! none of those (an end-to-end test that runs a binary, say) starts a
+//! graph of its own, with the changed helpers it calls (see
+//! [`test_graphs`]). Everything in an integration test's target is test
+//! code.
 //!
 //! Only resolved calls are followed, so a function called only through a
 //! trait or from inside a macro starts a graph of its own. A trait impl's
@@ -133,8 +138,11 @@ impl Graphs {
     }
 }
 
+/// Whether an item is test code: a test, code compiled only for tests,
+/// or anything in an integration test's target, where the analysis marks
+/// only the test functions.
 fn is_test(it: &Item) -> bool {
-    it.info.test || it.info.test_only
+    it.info.test || it.info.test_only || crate_of(&it.info.id).starts_with("test:")
 }
 
 /// A changed item the summary lists: no modules and impls (their members
@@ -152,9 +160,13 @@ fn node(d: &Data, it: &Item) -> bool {
     listed(d, it) && it.status != Status::Removed && it.info.kind.is_callable() && !is_test(it)
 }
 
-/// A changed type or constant that a graph can list.
-fn is_type(d: &Data, it: &Item) -> bool {
-    listed(d, it) && !it.info.kind.is_callable() && !is_test(it) && it.status != Status::Removed
+/// A changed type or constant that a graph can list: a graph of tests
+/// (`of_tests`) those in test code, any other graph the others.
+fn is_type(d: &Data, it: &Item, of_tests: bool) -> bool {
+    listed(d, it)
+        && !it.info.kind.is_callable()
+        && is_test(it) == of_tests
+        && it.status != Status::Removed
 }
 
 /// The items that call or use `id`, removed ones left out.
@@ -232,18 +244,15 @@ fn called_on_changed_lines(it: &Item) -> HashSet<&str> {
         .collect()
 }
 
-/// Groups the PR's changed functions into call graphs.
-pub fn graphs(d: &Data) -> Graphs {
-    let nodes: BTreeSet<&str> = d
-        .items()
-        .filter(|it| node(d, it))
-        .map(|it| it.info.id.as_str())
-        .collect();
+/// Groups `nodes`, changed functions, into call graphs, with the types
+/// and constants they use. `of_tests`: they are test code. The graphs of
+/// one call are numbered as families from 0.
+fn group(d: &Data, nodes: &BTreeSet<&str>, of_tests: bool) -> Vec<Graph> {
     // The graph's edges, from caller to callee: direct, or through one
     // unchanged item.
     let mut kids: HashMap<&str, BTreeMap<&str, Option<&str>>> = HashMap::new();
     let mut parents: HashMap<&str, BTreeSet<&str>> = HashMap::new();
-    for &c in &nodes {
+    for &c in nodes {
         for p in callers_of(d, c) {
             let mut add = |p: &'_ str, via: Option<&'_ str>| {
                 // Through the item's own id, to tie the lifetimes to `d`.
@@ -260,10 +269,9 @@ pub fn graphs(d: &Data) -> Graphs {
             };
             if nodes.contains(p) {
                 add(p, None);
-            } else if d
-                .item(p)
-                .is_some_and(|it| (!changed(it) || d.moved_along(&it.info.id)) && !is_test(it))
-            {
+            } else if d.item(p).is_some_and(|it| {
+                (!changed(it) || d.moved_along(&it.info.id)) && (of_tests || !is_test(it))
+            }) {
                 for pp in callers_of(d, p) {
                     if nodes.contains(pp) && pp != c {
                         add(pp, Some(p));
@@ -352,77 +360,64 @@ pub fn graphs(d: &Data) -> Graphs {
         *size.entry(g.family).or_default() += g.rows.len();
     }
     graphs.sort_by_key(|g| (std::cmp::Reverse(size[&g.family]), g.family));
-    // The graphs of a package together, and within it those of each of
-    // its targets, both in the order of their largest graph, so that the
-    // graph numbers count up through the groups.
-    let mut packages: HashMap<String, usize> = HashMap::new();
-    let mut targets: HashMap<String, usize> = HashMap::new();
-    for g in &graphs {
-        let n = packages.len();
-        packages.entry(package_of(d, home(g))).or_insert(n);
-        let n = targets.len();
-        targets.entry(home(g).to_string()).or_insert(n);
-    }
-    graphs.sort_by_key(|g| (packages[&package_of(d, home(g))], targets[home(g)]));
 
     // Types and constants, of every graph that uses them.
-    let mut used = HashSet::new();
     for g in &mut graphs {
         let rows: Vec<&Item> = g.rows.iter().filter_map(|r| d.item(&r.id)).collect();
         let mut types: Vec<&Item> = rows
             .iter()
             .flat_map(|it| callees_in_order(d, it))
             .filter_map(|id| d.item(&id))
-            .filter(|t| is_type(d, t))
+            .filter(|t| is_type(d, t, of_tests))
             .collect();
         types.sort_by(|a, b| d.reading_order(a, b));
         types.dedup_by(|a, b| a.info.id == b.info.id);
         // Each followed by the changed types it uses in turn (an alias's
         // target, a field's type), so that `type Task = Shared<Inner>`
         // brings `Inner` along, right after it.
-        fn add<'a>(d: &'a Data, t: &'a Item, seen: &mut HashSet<&'a str>, out: &mut Vec<String>) {
+        fn add<'a>(
+            d: &'a Data,
+            t: &'a Item,
+            of_tests: bool,
+            seen: &mut HashSet<&'a str>,
+            out: &mut Vec<String>,
+        ) {
             if !seen.insert(t.info.id.as_str()) {
                 return;
             }
             out.push(t.info.id.clone());
             for u in callees_in_order(d, t) {
-                if let Some(u) = d.item(&u).filter(|u| is_type(d, u)) {
-                    add(d, u, seen, out);
+                if let Some(u) = d.item(&u).filter(|u| is_type(d, u, of_tests)) {
+                    add(d, u, of_tests, seen, out);
                 }
             }
         }
         let mut seen = HashSet::new();
         g.types.clear();
         for t in types {
-            add(d, t, &mut seen, &mut g.types);
+            add(d, t, of_tests, &mut seen, &mut g.types);
         }
-        used.extend(g.types.iter().cloned());
     }
     join_trait_impls(d, &mut graphs);
-    // Of the graphs split from one, only the first that uses a type lists
-    // it, so that the split doesn't make it shared.
-    let mut first_user: HashSet<(usize, String)> = HashSet::new();
-    for g in &mut graphs {
-        let family = g.family;
-        g.types.retain(|t| first_user.insert((family, t.clone())));
-    }
-    // A type that several graphs use is listed once, on its own, rather
-    // than under each of them.
-    let mut users: HashMap<String, usize> = HashMap::new();
-    for t in graphs.iter().flat_map(|g| &g.types) {
-        *users.entry(t.clone()).or_default() += 1;
-    }
-    for g in &mut graphs {
-        g.shared = g.types.iter().filter(|t| users[*t] > 1).cloned().collect();
-    }
-    let mut shared: Vec<&Item> = users
-        .iter()
-        .filter(|(_, n)| **n > 1)
-        .filter_map(|(t, _)| d.item(t))
-        .collect();
-    shared.sort_by(|a, b| d.reading_order(a, b));
-    let shared: Vec<String> = shared.iter().map(|t| t.info.id.clone()).collect();
+    graphs
+}
 
+/// The changed tests of `rest` with the changed helpers they call, as
+/// call graphs. `rest`: the changed functions in test code that aren't
+/// listed under a graph of the code they test. A function that shares no
+/// call with another one makes no graph, so that a PR that adds many
+/// small tests doesn't get one for each: those are listed on their own.
+fn test_graphs(d: &Data, rest: &BTreeSet<&str>) -> Vec<Graph> {
+    let mut graphs = group(d, rest, true);
+    graphs.retain(|g| g.rows.len() > 1);
+    graphs
+}
+
+/// Lists each test under the graphs from the `from`th on that it reaches,
+/// with the changed helpers it calls. Returns the tests and helpers that
+/// it listed. A test or helper that is one of the graphs' own functions
+/// isn't listed again under a graph of tests.
+fn list_tests<'a>(d: &'a Data, graphs: &mut [Graph], from: usize) -> HashSet<&'a str> {
     // Tests, under every graph they reach.
     let mut tests: Vec<&Item> = d.items().filter(|it| it.info.test).collect();
     tests.sort_by(|a, b| d.reading_order(a, b));
@@ -430,6 +425,7 @@ pub fn graphs(d: &Data) -> Graphs {
     let graph_of: HashMap<String, usize> = graphs
         .iter()
         .enumerate()
+        .skip(from)
         .flat_map(|(i, g)| g.rows.iter().map(move |r| (r.id.clone(), i)))
         .collect();
     for t in &tests {
@@ -444,7 +440,12 @@ pub fn graphs(d: &Data) -> Graphs {
                 hit.entry(g).or_insert(depth);
             }
             let Some(it) = d.item(x) else { continue };
-            if depth > 0 && is_test(it) && !it.info.test && listed(d, it) {
+            if depth > 0
+                && is_test(it)
+                && !it.info.test
+                && listed(d, it)
+                && !graph_of.contains_key(x)
+            {
                 helpers.push(x);
             }
             if depth == TEST_DEPTH {
@@ -468,6 +469,7 @@ pub fn graphs(d: &Data) -> Graphs {
         }
         let hit = hit
             .into_iter()
+            .filter(|&(g, _)| graph_of.get(&t.info.id) != Some(&g))
             .filter(|&(g, depth)| nearest[&graphs[g].family] == depth)
             .map(|(g, _)| g)
             .collect::<Vec<_>>();
@@ -482,6 +484,76 @@ pub fn graphs(d: &Data) -> Graphs {
             }
         }
     }
+    shown_tests
+}
+
+/// Groups the PR's changed functions into call graphs.
+pub fn graphs(d: &Data) -> Graphs {
+    let nodes: BTreeSet<&str> = d
+        .items()
+        .filter(|it| node(d, it))
+        .map(|it| it.info.id.as_str())
+        .collect();
+    let mut graphs = group(d, &nodes, false);
+    let mut shown_tests = list_tests(d, &mut graphs, 0);
+    // The tests that reach none of these graphs, and their helpers.
+    let rest: BTreeSet<&str> = d
+        .items()
+        .filter(|it| is_test(it) && listed(d, it))
+        .filter(|it| it.status != Status::Removed && it.info.kind.is_callable())
+        .map(|it| it.info.id.as_str())
+        .filter(|id| !shown_tests.contains(id))
+        .collect();
+    let first = graphs.len();
+    let families = graphs.iter().map(|g| g.family + 1).max().unwrap_or(0);
+    graphs.extend(test_graphs(d, &rest).into_iter().map(|mut g| {
+        g.family += families;
+        g
+    }));
+    shown_tests.extend(list_tests(d, &mut graphs, first));
+    shown_tests.extend(
+        graphs[first..]
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| &r.id).chain(&g.types))
+            .filter_map(|id| d.item(id))
+            .map(|it| it.info.id.as_str()),
+    );
+    let used: HashSet<String> = graphs.iter().flat_map(|g| g.types.clone()).collect();
+    // The graphs of a package together, and within it those of each of
+    // its targets, both in the order of their largest graph, so that the
+    // graph numbers count up through the groups.
+    let mut packages: HashMap<String, usize> = HashMap::new();
+    let mut targets: HashMap<String, usize> = HashMap::new();
+    for g in &graphs {
+        let n = packages.len();
+        packages.entry(package_of(d, home(g))).or_insert(n);
+        let n = targets.len();
+        targets.entry(home(g).to_string()).or_insert(n);
+    }
+    graphs.sort_by_key(|g| (packages[&package_of(d, home(g))], targets[home(g)]));
+    // Of the graphs split from one, only the first that uses a type lists
+    // it, so that the split doesn't make it shared.
+    let mut first_user: HashSet<(usize, String)> = HashSet::new();
+    for g in &mut graphs {
+        let family = g.family;
+        g.types.retain(|t| first_user.insert((family, t.clone())));
+    }
+    // A type that several graphs use is listed once, on its own, rather
+    // than under each of them.
+    let mut users: HashMap<String, usize> = HashMap::new();
+    for t in graphs.iter().flat_map(|g| &g.types) {
+        *users.entry(t.clone()).or_default() += 1;
+    }
+    for g in &mut graphs {
+        g.shared = g.types.iter().filter(|t| users[*t] > 1).cloned().collect();
+    }
+    let mut shared: Vec<&Item> = users
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .filter_map(|(t, _)| d.item(t))
+        .collect();
+    shared.sort_by(|a, b| d.reading_order(a, b));
+    let shared: Vec<String> = shared.iter().map(|t| t.info.id.clone()).collect();
 
     let mut rest: Vec<&Item> = d
         .items()
@@ -520,11 +592,13 @@ pub fn graphs(d: &Data) -> Graphs {
 }
 
 /// The type that method `id` is listed for when no function calls it,
-/// apart from tests (see the module docs): `fmt` of `impl Display for
-/// Token` gives `Token`, and so does `Token::new` of a changed `Token`.
-/// For such a method of a changed trait: the trait.
+/// apart from tests unless it is test code itself (see the module docs):
+/// `fmt` of `impl Display for Token` gives `Token`, and so does
+/// `Token::new` of a changed `Token`. For such a method of a changed
+/// trait: the trait.
 fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
     let it = d.item(id)?;
+    let of_tests = is_test(it);
     let ty = if it.info.kind == Kind::TraitMethod {
         d.item(it.info.parent.as_deref()?)
             .filter(|t| t.info.kind == Kind::Trait && changed(t))?
@@ -533,22 +607,24 @@ fn uncalled_impl_of<'a>(d: &'a Data, id: &str) -> Option<&'a str> {
     } else {
         // An inherent method, of a type that a graph can list.
         d.item(it.info.self_ty.as_deref()?)
-            .filter(|t| is_type(d, t))?
+            .filter(|t| is_type(d, t, of_tests))?
     };
     let called = callers_of(d, id).iter().any(|c| {
         d.item(c)
-            .is_some_and(|c| c.info.kind.is_callable() && !is_test(c))
+            .is_some_and(|c| c.info.kind.is_callable() && (of_tests || !is_test(c)))
     });
     (!called).then_some(ty.info.id.as_str())
 }
 
 /// The constants and statics, apart from tests, whose values call `id`.
+/// Those in test code too when `id` is.
 fn called_in<'a>(d: &'a Data, id: &str) -> Vec<&'a str> {
+    let of_tests = d.item(id).is_some_and(is_test);
     callers_of(d, id)
         .into_iter()
         .filter(|c| {
             d.item(c)
-                .is_some_and(|c| !c.info.kind.is_callable() && !is_test(c))
+                .is_some_and(|c| !c.info.kind.is_callable() && (of_tests || !is_test(c)))
         })
         .collect()
 }
@@ -1542,6 +1618,11 @@ fn changed_links_tagged(
 /// other roots are reached from: "`start` via `load`". The second comes
 /// last on the card, after the calls, which are what it is about.
 fn entries_html(d: &Data, g: &Graph, home: Option<&str>) -> String {
+    // Tests aren't called: `cargo test` runs them. Helpers without a
+    // changed caller are called by the unchanged tests listed above.
+    if g.roots.iter().all(|r| d.item(r).is_some_and(is_test)) {
+        return String::new();
+    }
     let near = root_module(d, g);
     let mut paths = entries(d, g);
     paths.sort_by_key(Vec::len);
@@ -1694,7 +1775,7 @@ pub fn graph_html(
             None => via,
         };
         format!(
-            r#"<li style="--depth:{}">{}{}{}{}{via} {}</li>"#,
+            r#"<li style="--depth:{}">{}{}{}{}{via} {} {}</li>"#,
             r.depth.min(MAX_INDENT),
             change_mark(Some(it)),
             item_link(d, &r.id),
@@ -1703,6 +1784,7 @@ pub fn graph_html(
                 near => elsewhere(d, &r.id, home, near),
             },
             if r.depth == 0 { public(&r.id) } else { "" },
+            crate::data::test_tag_of(it),
             api_tag(d, it),
         )
     };
@@ -1801,22 +1883,22 @@ pub fn graph_html(
 
 /// The units that a graph's summary lists, whose review state it shows:
 /// its functions and the types and constants only it uses, and apart from
-/// those, its changed tests and test helpers.
+/// those, its changed tests and test helpers. All of a graph of tests is
+/// the latter.
 fn graph_ids<'a>(d: &Data, g: &'a Graph) -> (Vec<&'a str>, Vec<&'a str>) {
-    let code = g
+    let (own_tests, code): (Vec<&str>, Vec<&str>) = g
         .rows
         .iter()
         .map(|r| r.id.as_str())
         .chain(g.own_types().map(String::as_str))
-        .collect();
+        .partition(|id| d.item(id).is_some_and(is_test));
     let tests = g
         .tests
         .iter()
         .chain(&g.helpers)
         .filter(|t| d.item(t).is_some_and(changed))
-        .map(String::as_str)
-        .collect();
-    (code, tests)
+        .map(String::as_str);
+    (code, own_tests.into_iter().chain(tests).collect())
 }
 
 thread_local! {
@@ -2084,9 +2166,9 @@ pub fn overview_html(d: &Data, gs: &Graphs) -> String {
             "Summary by call graph"
         },
         crate::help::html(if gs.by_crate {
-            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. A graph of more than 40 functions is split at the functions that a part of it is reached only through. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. Tests are listed with the graphs they reach. Only a changed test that reaches none starts a graph of its own, with the changed helpers it calls. A graph of more than 40 functions is split at the functions that a part of it is reached only through. The graphs are grouped by the Cargo package and target (library, binary, example, test, bench) of the function they start at; a function of another crate is named with its crate."
         } else {
-            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. A graph of more than 40 functions is split at the functions that a part of it is reached only through."
+            "Each graph starts at a changed function that no other changed function calls and lists the changed functions it reaches, in call order. Graphs that share a function are merged. Tests are listed with the graphs they reach. Only a changed test that reaches none starts a graph of its own, with the changed helpers it calls. A graph of more than 40 functions is split at the functions that a part of it is reached only through."
         }),
     )
 }
@@ -2515,6 +2597,96 @@ mod tests {
         assert_eq!(gs.tests, vec!["c::tests::lone_helper"]);
     }
 
+    fn test_fn(id: &str, status: Status, calls: &[&str]) -> (String, Item) {
+        let mut t = f(id, status, calls);
+        t.1.info.test = true;
+        t
+    }
+
+    /// An end-to-end test that calls no changed code outside its target
+    /// makes a graph with the changed helpers it calls, rather than each
+    /// helper one of its own.
+    #[test]
+    fn tests_that_reach_no_graph_start_one_with_their_helpers() {
+        use Status::*;
+        let mut restart = test_fn(
+            "test:e2e::restart",
+            Added,
+            &["test:e2e::build", "test:e2e::count_lines"],
+        );
+        restart.1.info.uses.insert(model::Use {
+            to: "test:e2e::Cleanup".into(),
+            ctx: model::UseCtx::Body,
+        });
+        // `impl Drop for Cleanup`, which nothing calls.
+        let mut drop = item("test:e2e::Cleanup::drop", Kind::Method, false, Changed, &[]);
+        drop.1.info.self_ty = Some("test:e2e::Cleanup".into());
+        drop.1.info.trait_ref = Some(model::Ref {
+            id: None,
+            path: "Drop".into(),
+            member: None,
+        });
+        let d = data(vec![
+            f("c::run", Changed, &[]),
+            restart,
+            f("test:e2e::build", Changed, &[]),
+            f("test:e2e::count_lines", Added, &[]),
+            item("test:e2e::Cleanup", Kind::Struct, false, Changed, &[]),
+            drop,
+            test_fn("test:e2e::old", Unchanged, &["test:e2e::build"]),
+            // Shares nothing with another changed function.
+            test_fn("test:e2e::lone", Added, &[]),
+        ]);
+        let gs = graphs(&d);
+        assert_eq!(roots(&gs), vec![vec!["c::run"], vec!["test:e2e::restart"]]);
+        let g = &gs.graphs[1];
+        let rows: Vec<(&str, usize)> = g.rows.iter().map(|r| (r.id.as_str(), r.depth)).collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("test:e2e::restart", 0),
+                ("test:e2e::build", 1),
+                ("test:e2e::count_lines", 1),
+                ("test:e2e::Cleanup::drop", 0),
+            ]
+        );
+        assert_eq!(g.types, vec!["test:e2e::Cleanup"]);
+        // Its own test isn't listed again.
+        assert_eq!(g.tests, vec!["test:e2e::old"]);
+        assert_eq!(gs.tests, vec!["test:e2e::lone"]);
+        assert!(gs.other.is_empty(), "{:?}", gs.other);
+        // All of it counts as tests in the review state.
+        let (code, tests) = graph_ids(&d, g);
+        assert!(code.is_empty(), "{code:?}");
+        assert_eq!(tests.len(), 5);
+    }
+
+    /// The helpers of an integration test that calls changed code go with
+    /// the test, under the graph of that code.
+    #[test]
+    fn integration_test_helpers_dont_join_the_code_they_test() {
+        use Status::*;
+        let d = data(vec![
+            f("c::run", Changed, &[]),
+            test_fn(
+                "test:it::works",
+                Added,
+                &["test:it::start", "test:it::check"],
+            ),
+            f("test:it::start", Added, &["c::run"]),
+            f("test:it::check", Added, &[]),
+        ]);
+        let gs = graphs(&d);
+        assert_eq!(roots(&gs), vec![vec!["c::run"]]);
+        assert_eq!(gs.graphs[0].rows.len(), 1);
+        assert_eq!(gs.graphs[0].tests, vec!["test:it::works"]);
+        assert_eq!(
+            gs.graphs[0].helpers,
+            vec!["test:it::check", "test:it::start"]
+        );
+        assert!(gs.tests.is_empty(), "{:?}", gs.tests);
+    }
+
     #[test]
     fn uncalled_trait_impl_methods_join_the_first_graph_that_uses_their_type() {
         use Status::*;
@@ -2776,7 +2948,8 @@ mod tests {
             vec![
                 f("bin:filter::main", Changed, &["bin:filter::run"]),
                 f("bin:filter::run", Changed, &[]),
-                f("test:e2e::run_all", Changed, &[]),
+                f("test:e2e::run_all", Changed, &["test:e2e::setup"]),
+                f("test:e2e::setup", Changed, &[]),
                 f("core::a", Changed, &[]),
                 f("bin:core_cli::main", Changed, &[]),
             ],
@@ -2804,7 +2977,8 @@ mod tests {
         .collect();
         let gs = graphs(&d);
         // The largest graph's package first; then `core`'s targets, in the
-        // order of their graphs (of one function each: reading order).
+        // order of their graphs (of one function each: reading order), those
+        // of tests last.
         let homes: Vec<&str> = (0..gs.graphs.len()).map(|i| home(&gs.graphs[i])).collect();
         assert_eq!(
             homes,
