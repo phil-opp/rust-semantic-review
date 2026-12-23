@@ -351,7 +351,7 @@ fn item_row_in(
     };
     format!(
         r#"<div class="irow {} {} {} {}" data-id="{}">{lead}
-        <div class="ihead"><span class="kind">{}</span>{} {} {} {}{}</div>
+        <div class="ihead">{}<span class="kind">{}</span>{} {} {} {}{}</div>
         <div class="iacts">{}{}{}</div>
         {body}</div>"#,
         it.status.css(),
@@ -359,6 +359,7 @@ fn item_row_in(
         if member { "member" } else { "" },
         if badge { "" } else { "grouped" },
         esc(&it.info.id),
+        crate::data::test_label(it),
         it.info.kind.label(),
         title,
         d.vis_html(it),
@@ -1306,9 +1307,10 @@ pub fn render_module_page(app: &App) {
             ""
         };
         format!(
-            r#"<div class="modbox {}"><div class="modbox-h"><span class="kind">mod</span>{} {} {}<span style="flex:1"></span><a data-mod="{}"{}>open ›</a></div>
+            r#"<div class="modbox {}"><div class="modbox-h">{}<span class="kind">mod</span>{} {} {}<span style="flex:1"></span><a data-mod="{}"{}>open ›</a></div>
             <div class="modbox-b">{body}{note}{empty}</div></div>"#,
             group_status(s).map_or(String::new(), |st| format!("whole-{}", st.css())),
+            crate::data::test_label(s),
             d.title_html(s, None),
             d.vis_html(s),
             d.status_html(s),
@@ -1359,12 +1361,18 @@ pub fn render_module_page(app: &App) {
     }
     let html = format!(
         r#"{}<div class="crumbs">{crumbs}</div>
-        <h1><span class="kind">{}</span> {} {} {}</h1>
+        <h1>{}<span class="kind">{}</span> {} {} {}</h1>
         <div class="sub">{} · <label><input type="checkbox" id="show-unchanged" {}> show unchanged items</label> ·
           <a class="btn" id="mod-graph"{}>Internal call graph{} ▸</a></div>
         {}{}
         {sections}"#,
         crate::commit_filter::banner_html(d) + &crate::patches::banner_html(d, false),
+        // A test target's title says that it is one.
+        if d.is_root(module) {
+            ""
+        } else {
+            crate::data::test_label(module)
+        },
         match (d.is_root(module), module.info.id.contains(':')) {
             // `binary repl`, `test calc`: the title says what it is.
             (true, true) => "",

@@ -1196,19 +1196,10 @@ impl Data {
     }
 
     /// The visibility of a module. Other items show it in their signature.
-    /// Test code gets a tag in front: "test" for a test function,
-    /// "test-only" for other code that is compiled only for tests.
     pub fn vis_html(&self, it: &Item) -> String {
         let i = &it.info;
-        let test = if i.test {
-            test_tag()
-        } else if i.test_only {
-            r#"<span class="st st-test" title="Compiled only for tests: marked #[cfg(test)], or inside test-only code">test-only</span>"#
-        } else {
-            ""
-        };
         if i.kind != Kind::Mod {
-            return test.to_string();
+            return String::new();
         }
         let class = if i.vis_label == "pub" {
             "vis pub"
@@ -1220,7 +1211,7 @@ impl Data {
             None => "public".into(),
         };
         format!(
-            r#"{test} <span class="{class}" title="{}">{}</span>"#,
+            r#"<span class="{class}" title="{}">{}</span>"#,
             esc(&title),
             esc(&i.vis_label)
         )
@@ -1253,6 +1244,19 @@ pub fn test_tag() -> &'static str {
 /// [`test_tag`] if `it` is a test function, for compact lists of items.
 pub fn test_tag_of(it: &Item) -> &'static str {
     if it.info.test { test_tag() } else { "" }
+}
+
+/// What a card of test code starts with, before the item's kind and name:
+/// "test" for a test function, "test-only" for other test code, such as the
+/// helpers in an integration test. Empty for other items.
+pub fn test_label(it: &Item) -> &'static str {
+    if it.info.test {
+        test_tag()
+    } else if crate::graphs::is_test(it) {
+        r#"<span class="st st-test" title="Compiled only for tests: marked #[cfg(test)], inside test-only code, or part of an integration test">test-only</span>"#
+    } else {
+        ""
+    }
 }
 
 impl Data {
