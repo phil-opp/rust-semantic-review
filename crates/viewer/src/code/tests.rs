@@ -2856,6 +2856,39 @@ fn paired_lines_are_rows_next_to_each_other() {
 }
 
 #[test]
+fn pairs_and_runs_of_unpaired_lines_are_set_apart() {
+    use super::pairing::{pair_gaps, paired_rows};
+    // As above: 11 → 20 and 13 → 23, between unchanged lines 9 and 14.
+    let mut rows = vec![(Some(9), Some(19))];
+    rows.extend(paired_rows(10..14, 20..25, &[(1, 0), (3, 3)], false));
+    rows.push((Some(14), Some(25)));
+    let partner = |a| match a {
+        11 => Some(20),
+        13 => Some(23),
+        _ => None,
+    };
+    let changed = |r: usize| rows[r].0.is_none() || rows[r].1.is_none();
+    // A gap above each pair and above each run of lines without a
+    // partner that follows a pair, none inside a pair or a run.
+    assert_eq!(
+        pair_gaps(&rows, partner, changed),
+        [
+            false, // 9, unchanged
+            false, // -10
+            true,  // -11
+            false, // +20
+            true,  // -12
+            false, // +21
+            false, // +22
+            true,  // -13
+            false, // +23
+            true,  // +24
+            false, // 14, unchanged
+        ]
+    );
+}
+
+#[test]
 fn source_diff_shows_pairs_together() {
     use model::{Item, SourceLine, Status};
     let d = empty();
@@ -2896,6 +2929,21 @@ fn source_diff_shows_pairs_together() {
         ["-2", "+2", "-3", "+3", "-4", "-5", "+4", "-6", "+5"],
         "{html}"
     );
+    // A gap above each pair and above each run of lines without a
+    // partner that follows one: -4 alone, -6 and +5 together.
+    let gaps: Vec<_> = html
+        .split(r#"<span class="ln "#)
+        .filter(|r| r.split('"').next().unwrap().contains("pg"))
+        .map(|r| {
+            r.split(r#"data-no=""#)
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(gaps, ["3", "4", "5", "6"], "{html}");
     // The same lines count as before.
     assert!(
         html.contains(">+4</span> <span class=\"d-del\">−5<"),
@@ -2903,9 +2951,9 @@ fn source_diff_shows_pairs_together() {
     );
     // A paired line isn't faded, whether or not it has marked words; a
     // line that nothing is left of is.
-    assert_eq!(html.matches(r#"class="ln del gone""#).count(), 1, "{html}");
+    assert_eq!(html.matches(r#"class="ln del gone"#).count(), 1, "{html}");
     assert!(
-        html.contains(r#"<span class="ln del gone" data-t="-" data-no="4""#),
+        html.contains(r#"<span class="ln del gone pg" data-t="-" data-no="4""#),
         "{html}"
     );
     // The words are marked as in the block as a whole.

@@ -231,3 +231,44 @@ pub fn paired_rows(
     between(&mut rows, o..old.end, n..new.end);
     rows
 }
+
+/// Which rows of an inline diff get a gap above them, to set the pairs
+/// apart: each pair (a removed line and its partner on the row below,
+/// see [`paired_rows`]) is a group of its own, and so is each run of
+/// lines without a partner. A gap goes between two groups that touch.
+///
+/// `partner` gives a removed line's partner, `changed` whether a row is
+/// a removed or added line at all.
+pub fn pair_gaps(
+    rows: &[(Option<usize>, Option<usize>)],
+    partner: impl Fn(usize) -> Option<usize>,
+    changed: impl Fn(usize) -> bool,
+) -> Vec<bool> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Group {
+        Head,
+        Tail,
+        Lone,
+    }
+    let mut gaps = vec![false; rows.len()];
+    let mut prev: Option<Group> = None;
+    for (r, row) in rows.iter().enumerate() {
+        let group = changed(r).then(|| match *row {
+            (Some(a), None)
+                if partner(a).is_some_and(|b| {
+                    rows.get(r + 1) == Some(&(None, Some(b))) && changed(r + 1)
+                }) =>
+            {
+                Group::Head
+            }
+            (None, Some(_)) if prev == Some(Group::Head) => Group::Tail,
+            _ => Group::Lone,
+        });
+        gaps[r] = match (prev, group) {
+            (Some(p), Some(g)) => g == Group::Head || g == Group::Lone && p != Group::Lone,
+            _ => false,
+        };
+        prev = group;
+    }
+    gaps
+}

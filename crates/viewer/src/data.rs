@@ -1732,6 +1732,8 @@ impl Data {
         // The removed lines that are shown with the added line they live
         // on in (see `code::pair_lines`).
         let mut paired_old: std::collections::HashSet<usize> = Default::default();
+        // Each paired removed line's partner, for the gaps between pairs.
+        let mut partners: HashMap<usize, usize> = HashMap::new();
         // Removed and added lines that are alike but couldn't pair without
         // crossing other pairs (see below).
         let mut crossed: Vec<(usize, usize)> = Vec::new();
@@ -1777,6 +1779,7 @@ impl Data {
                         }
                         let pairs = crate::code::pair_lines(&was, &now);
                         paired_old.extend(pairs.iter().map(|p| o.start + p.0));
+                        partners.extend(pairs.iter().map(|p| (o.start + p.0, n.start + p.1)));
                         // Lines that would pair but for the order, as a
                         // `let` that moved into a loop whose header paired:
                         // they stay where they are, with their changed
@@ -2386,6 +2389,17 @@ impl Data {
                 )
             }
         };
+        // Inline, a gap sets each pair, and each run of lines without a
+        // partner, apart from the next.
+        let pair_gaps = if split {
+            Vec::new()
+        } else {
+            crate::code::pair_gaps(
+                &rows,
+                |a| partners.get(&a).copied(),
+                |r| matches!(rows[r], (Some(_), None) | (None, Some(_))) && !rf_row(&rows[r]),
+            )
+        };
         let row_line_html = |r: usize, shown: bool| -> String {
             let (o, n) = rows[r];
             let rail = |side: &str| {
@@ -2490,8 +2504,9 @@ impl Data {
                 let mv =
                     matches!(tag, '+' | '-') && class != "add rfa" && moved(tag, idx).is_some();
                 let (un, un_note) = uns(tag == '-', no);
+                let pg = if pair_gaps[r] { " pg" } else { "" };
                 format!(
-                    r#"<span class="ln {class}{}{}{un}" data-t="{}" data-no="{no}"{}>{}{}{un_note}{}{}</span>"#,
+                    r#"<span class="ln {class}{}{}{pg}{un}" data-t="{}" data-no="{no}"{}>{}{}{un_note}{}{}</span>"#,
                     if mv { " mv" } else { "" },
                     if class == "del" { gone(idx) } else { "" },
                     if tag == ' ' {

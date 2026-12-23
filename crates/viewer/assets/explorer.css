@@ -1109,6 +1109,13 @@ b.br { font-weight: inherit; }
 /* Beside an interleaved line of the other side, the rail goes on dotted:
    the block stays one piece without seeming to hold that line. */
 .ln > .rail.across { border-left-style: dotted; }
+/* Inline, a gap sets each pair (a removed line and the added line that
+   replaced it) apart, and each run of lines without a partner. The gap
+   is a transparent border, so that rails and moved-code rules can run on
+   across it, unbroken. */
+.src-code .ln.pg { --pair-gap: 6px; border-top: var(--pair-gap) solid transparent; background-clip: padding-box; }
+.src-code .ln.pg > .rail:not(.first) { top: calc(-1 * var(--pair-gap)); }
+.src-code .ln.pg > .mv-cont::before { top: calc(-1px - var(--pair-gap)); }
 
 /* Word changes in docs: inserted words underlined, removed ones struck out. */
 ins.wd { text-decoration: underline 2px var(--added); text-underline-offset: 3px; background: var(--added-bg); }
