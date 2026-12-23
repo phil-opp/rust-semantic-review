@@ -2,10 +2,11 @@
 //! the format is understood (`Cargo.toml`, lock files, Python, JavaScript,
 //! YAML, CSS, Markdown).
 
+use crate::imports::Imports;
 use crate::parts::{Def, Span, compare_defs, rust_outline};
 use model::{
-    ChangedFile, HeldKind, HeldLines, ImportChange, ManifestChange, ManifestKeyChange, PartChange,
-    SourceLine, Status,
+    ChangedFile, HeldKind, HeldLines, ImportChange, ImportSummary, ManifestChange,
+    ManifestKeyChange, PartChange, SourceLine, Status,
 };
 use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet};
@@ -453,12 +454,21 @@ pub fn outside_items<'a>(
     // Lines that go with items, and those of the imports, which their
     // items show instead.
     let mut held = vec![false; rows.len()];
-    let (with_items, imports) = if all {
+    let (with_items, imports, only_imports) = if all {
+        let names = Imports::new(&file.path, &items, texts);
         let mut with = held_lines(file, &items, &spans, texts, &mut rows, &mut held);
-        let imports = import_changes(file, &items, texts, &mut rows, &mut held);
+        let imports = import_changes(file, &items, texts, &names, &mut rows, &mut held);
+        let gone = gone_imports(file, &spans[0], &names, &mut rows, &mut held);
+        with.extend(gone);
         let blank = blank_lines(file, &spans, &with, &imports, &mut rows, &mut held);
         with.extend(blank);
-        (with, imports)
+        // What is left can be nothing but imports.
+        let left: Vec<(usize, usize)> = (rows.iter().zip(&file.hunks))
+            .filter(|(r, l)| r.2 && !l.1.trim().is_empty())
+            .map(|(r, l)| if l.0 == '-' { (0, r.0) } else { (1, r.1) })
+            .collect();
+        let only_imports = parts.is_empty().then(|| names.summary(&left)).flatten();
+        (with, imports, only_imports)
     } else {
         Default::default()
     };
@@ -486,6 +496,7 @@ pub fn outside_items<'a>(
         parts,
         imports,
         held: with_items,
+        only_imports,
     }
 }
 
@@ -502,6 +513,9 @@ pub struct Outside {
     pub imports: Vec<ImportChange>,
     /// With `all`: the other changed lines that go with items.
     pub held: Vec<HeldLines>,
+    /// With `all`: what changed, if the changed lines outside items are all
+    /// in private imports.
+    pub only_imports: Option<ImportSummary>,
 }
 
 /// The items of a file other than modules, with their line spans (1-based,
@@ -583,6 +597,12 @@ fn scaffold(text: &str) -> Scaffold {
     out
 }
 
+/// Whether an item moved out of the module whose path (with a trailing
+/// `::`) is `inside`.
+fn moved_out(it: &model::Item, inside: &str) -> bool {
+    (it.changes.moved_from.as_ref()).is_some_and(|from| from.starts_with(inside))
+}
+
 /// For a `stage` page: the changed lines outside items that only make
 /// sense with items (see [`HeldKind`]), each held by the changed items it
 /// goes with, so that staging one of those stages them too. A line that
@@ -607,20 +627,7 @@ fn held_lines(
     };
     let changed = |it: &&model::Item| it.status != Status::Unchanged;
     // The file's module on each side.
-    let module = |side: usize| -> Option<&model::Item> {
-        items
-            .iter()
-            .copied()
-            .filter(|it| it.info.kind == Kind::Mod)
-            .filter(|it| match side {
-                0 => {
-                    it.status != Status::Added
-                        && it.old_file.as_ref().unwrap_or(&it.info.file) == &file.path
-                }
-                _ => it.status != Status::Removed && it.info.file == file.path,
-            })
-            .min_by_key(|it| it.info.id.len())
-    };
+    let module = |side: usize| crate::imports::file_module(items, &file.path, side);
     // A module that is new on this side (removed on the base side).
     let gone_or_new = |side: usize, it: &model::Item| {
         it.status
@@ -681,6 +688,10 @@ fn held_lines(
                 .filter(|it| it.info.kind != Kind::Mod && it.info.id.starts_with(&inside))
                 .filter(changed)
                 .collect();
+            if side == 0 {
+                // The items that moved out of the removed module.
+                with.extend(items.iter().copied().filter(|it| moved_out(it, &inside)));
+            }
             if m.changes.docs {
                 with.push(m);
             }
@@ -731,7 +742,7 @@ fn held_lines(
             }
         }
         let module = match kind {
-            HeldKind::ImplBlock | HeldKind::BlankLines => None,
+            HeldKind::ImplBlock | HeldKind::BlankLines | HeldKind::Imports => None,
             HeldKind::ModDecl => Some(id),
             HeldKind::ModuleDocs => module(1).or_else(|| module(0)).map(|m| m.info.id.clone()),
         };
@@ -740,12 +751,97 @@ fn held_lines(
             .filter_map(|id| items.iter().copied().find(|it| it.info.id == *id))
             .collect();
         with.sort_by_key(|it| (it.info.line, it.info.id.clone()));
+        // Items that did not move yet still need the old module.
+        let all = kind == HeldKind::ModDecl
+            && module.as_ref().is_some_and(|m| {
+                let inside = format!("{m}::");
+                with.iter().any(|it| moved_out(it, &inside))
+            });
         out.push(HeldLines {
             kind,
+            all,
             module,
             old,
             new,
             items: with.iter().map(|it| it.info.id.clone()).collect(),
+        });
+    }
+    out
+}
+
+/// For a `stage` page: the private imports that are only removed, and which
+/// items used that moved to another file, or that go with their whole file.
+/// The items that aren't staged yet still need them, so they are held by
+/// all of these items together. The rows of the held lines (see
+/// [`outside_items`]) are no longer counted as outside items, and `held`
+/// marks them.
+fn gone_imports(
+    file: &ChangedFile,
+    old_items: &[(Span, &model::Item)],
+    imported: &Imports,
+    rows: &mut [(usize, usize, bool)],
+    held: &mut [bool],
+) -> Vec<HeldLines> {
+    let hunks = &file.hunks;
+    let mut out: Vec<HeldLines> = Vec::new();
+    let mut i = 0;
+    while i < hunks.len() {
+        let start = i;
+        while i < hunks.len() && rows[i].2 && !hunks[i].1.trim().is_empty() {
+            i += 1;
+        }
+        let run = start..i;
+        i = i.max(start + 1);
+        let lines: Vec<(usize, usize)> = (run.clone())
+            .map(|k| match hunks[k].0 {
+                '-' => (0, rows[k].0),
+                _ => (1, rows[k].1),
+            })
+            .collect();
+        // The names must only go away.
+        let Some(names) = imported.removed_at(&lines) else {
+            continue;
+        };
+        let with: Vec<&model::Item> = if file.status == Status::Removed {
+            (old_items.iter().map(|s| s.1))
+                .filter(|it| it.status != Status::Unchanged)
+                .collect()
+        } else {
+            let uses = |it: &model::Item, name: &str| {
+                (it.source.iter())
+                    .filter(|l| l.0 != '+')
+                    .flat_map(|l| l.1.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+                    .any(|w| w == name)
+            };
+            let moved = (old_items.iter().map(|s| s.1))
+                .filter(|it| it.info.file != file.path)
+                .collect::<Vec<_>>();
+            if !(names.iter()).all(|n| moved.iter().any(|it| uses(it, n))) {
+                continue;
+            }
+            (moved.into_iter())
+                .filter(|it| names.iter().any(|n| uses(it, n)))
+                .collect()
+        };
+        if with.is_empty() {
+            continue;
+        }
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for k in run {
+            rows[k].2 = false;
+            held[k] = true;
+            match hunks[k].0 {
+                '-' => old.push(rows[k].0 as u32),
+                _ => new.push(rows[k].1 as u32),
+            }
+        }
+        out.push(HeldLines {
+            kind: HeldKind::Imports,
+            old,
+            new,
+            items: with.iter().map(|it| it.info.id.clone()).collect(),
+            all: true,
+            ..Default::default()
         });
     }
     out
@@ -780,10 +876,10 @@ fn blank_lines(
         return Vec::new();
     }
     // The changed lines that go with items, and those items.
-    let lines_of = (with_items.iter().map(|h| (&h.old, &h.new, &h.items)))
-        .chain(imports.iter().map(|i| (&i.old, &i.new, &i.items)));
+    let lines_of = (with_items.iter().map(|h| (&h.old, &h.new, &h.items, h.all)))
+        .chain((imports.iter()).map(|i| (&i.old, &i.new, &i.items, false)));
     let lines_of: Vec<_> = lines_of.collect();
-    let owned: Vec<(usize, Vec<String>)> = (0..rows.len())
+    let owned: Vec<(usize, Vec<String>, bool)> = (0..rows.len())
         .filter_map(|k| {
             let (side, line) = match hunks[k].0 {
                 '-' => (0, rows[k].0),
@@ -794,28 +890,31 @@ fn blank_lines(
                 .filter(|((a, b), it)| *a <= line && line <= *b && it.status != Status::Unchanged)
                 .map(|(_, it)| it.info.id.clone())
                 .collect();
-            for (old, new, items) in &lines_of {
+            let mut together = false;
+            for (old, new, items, all) in &lines_of {
                 if [old, new][side].contains(&(line as u32)) {
                     ids.extend(items.iter().cloned());
+                    together = *all;
                 }
             }
-            (!ids.is_empty()).then_some((k, ids))
+            (!ids.is_empty()).then_some((k, ids, together))
         })
         .collect();
     let mut out: Vec<HeldLines> = Vec::new();
     for k in left {
         // The line before, if one after is as close.
-        let Some((_, items)) = owned.iter().min_by_key(|(o, _)| o.abs_diff(k)) else {
+        let Some((_, items, all)) = owned.iter().min_by_key(|o| o.0.abs_diff(k)) else {
             continue;
         };
         rows[k].2 = false;
         held[k] = true;
-        let at = match out.iter().position(|h| h.items == *items) {
+        let at = match out.iter().position(|h| h.items == *items && h.all == *all) {
             Some(i) => i,
             None => {
                 out.push(HeldLines {
                     kind: HeldKind::BlankLines,
                     items: items.clone(),
+                    all: *all,
                     ..Default::default()
                 });
                 out.len() - 1
@@ -834,12 +933,15 @@ fn blank_lines(
 /// declarations, with the items that start using a name it adds (by the
 /// names in their signature and body) or stop using one it drops (in
 /// their removed lines). Staging such an item without its imports
-/// wouldn't compile. The rows of those lines (see [`outside_items`]) are
-/// no longer counted as outside items, and `held` marks them.
+/// wouldn't compile. A private import whose path changed because its item
+/// moved goes with that item, too. The rows of those lines (see
+/// [`outside_items`]) are no longer counted as outside items, and `held`
+/// marks them.
 fn import_changes(
     file: &ChangedFile,
     items: &[&model::Item],
     texts: (&str, &str),
+    imported: &Imports,
     rows: &mut [(usize, usize, bool)],
     held: &mut [bool],
 ) -> Vec<ImportChange> {
@@ -927,8 +1029,22 @@ fn import_changes(
                 starts || stops
             })
             .collect();
-        if users.is_empty() {
+        // Items that moved, and which are imported from there now.
+        let lines: Vec<(usize, usize)> = (run.clone())
+            .filter(|&k| !hunks[k].1.trim().is_empty())
+            .map(|k| match hunks[k].0 {
+                '-' => (0, rows[k].0),
+                _ => (1, rows[k].1),
+            })
+            .collect();
+        let (moved, only_moved) = imported.moved_at(&lines);
+        if users.is_empty() && !only_moved {
             continue;
+        }
+        for it in items.iter().filter(|it| moved.contains(&it.info.id)) {
+            if !users.iter().any(|u| u.info.id == it.info.id) {
+                users.push(it);
+            }
         }
         users.sort_by_key(|it| (it.info.line, it.info.id.clone()));
         let (mut old, mut new) = (Vec::new(), Vec::new());

@@ -10,6 +10,7 @@ use crate::code::{
 };
 use crate::css;
 use crate::data::Data;
+use crate::esc_name;
 use crate::js;
 use crate::toml;
 use crate::yaml;
@@ -1388,7 +1389,10 @@ fn file_body_with(d: &Data, f: &ChangedFile, lines: bool) -> String {
                 .find(|it| it.info.kind == Kind::Mod && it.info.file == f.path)
         })
         .flatten();
-    let outside = if f.analyzed {
+    let outside = if f.only_imports.is_some() {
+        // One line, which the summary of the diff is.
+        String::new()
+    } else if f.analyzed {
         let mut what = Vec::new();
         if !f.parts.is_empty() {
             what.push(format!("{}, one box each", parts_summary(&f.parts)));
@@ -1449,6 +1453,12 @@ fn file_body_with(d: &Data, f: &ChangedFile, lines: bool) -> String {
         r#"<div class="note">Too large to compare line by line.</div>"#.to_string()
     } else if f.hunks.is_empty() {
         String::new()
+    } else if let Some(imports) = &f.only_imports {
+        format!(
+            r#"<details class="src"><summary>{}</summary>{}</details>"#,
+            imports_summary(imports),
+            lines_html(d, f)
+        )
     } else {
         let small = if f.analyzed {
             f.outside_items <= SMALL
@@ -1482,27 +1492,73 @@ fn file_body_with(d: &Data, f: &ChangedFile, lines: bool) -> String {
             to_review
                 .map(|l| format!(r#" <span class="dim rv-in">· {l}</span>"#))
                 .unwrap_or_default(),
-            diff_html(
-                d,
-                &f.hunks,
-                &f.lang,
-                &Diff {
-                    path: Some(&f.path),
-                    gaps: &f.gaps,
-                    hunk: Some(&|k| {
-                        let h = crate::review::file_hunk(&f.path, &format!("lines:{k}"))?;
-                        Some(format!(
-                            "{}{}",
-                            crate::review::file_hunk_controls(&f.path, &h),
-                            hunk_link(d, &f.path, &h)
-                        ))
-                    }),
-                    ..Default::default()
-                }
-            )
+            lines_html(d, f)
         )
     };
     format!("{outside}{structured}{lines}")
+}
+
+/// A file's line diff, with the review controls of its hunks.
+fn lines_html(d: &Data, f: &ChangedFile) -> String {
+    diff_html(
+        d,
+        &f.hunks,
+        &f.lang,
+        &Diff {
+            path: Some(&f.path),
+            gaps: &f.gaps,
+            hunk: Some(&|k| {
+                let h = crate::review::file_hunk(&f.path, &format!("lines:{k}"))?;
+                Some(format!(
+                    "{}{}",
+                    crate::review::file_hunk_controls(&f.path, &h),
+                    hunk_link(d, &f.path, &h)
+                ))
+            }),
+            ..Default::default()
+        },
+    )
+}
+
+/// What a file that only changes private imports does, in one line.
+fn imports_summary(s: &model::ImportSummary) -> String {
+    let names = |list: &[&String]| -> String {
+        // A long list is cut, unless that hides only one name.
+        let shown = if list.len() > 5 { 4 } else { list.len() };
+        let mut parts: Vec<String> = (list[..shown].iter())
+            .map(|n| format!("<code>{}</code>", esc_name(n)))
+            .collect();
+        if shown < list.len() {
+            parts.push(format!("{} more", list.len() - shown));
+        }
+        match parts.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => parts.concat(),
+        }
+    };
+    let mut out = Vec::new();
+    let mut say = |list: &[&String], what: &str| {
+        if !list.is_empty() {
+            out.push(format!("{} {what}", names(list)));
+        }
+    };
+    say(&s.added.iter().collect::<Vec<_>>(), "added");
+    say(&s.removed.iter().collect::<Vec<_>>(), "removed");
+    let mut by_path: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for (name, from) in &s.repathed {
+        by_path.entry(from).or_default().push(name);
+    }
+    for (from, list) in by_path {
+        say(&list, &format!("now from <code>{}</code>", esc_name(from)));
+    }
+    say(
+        &s.edited.iter().collect::<Vec<_>>(),
+        "with other attributes",
+    );
+    if out.is_empty() {
+        out.push("the same names, written differently".into());
+    }
+    format!("Imports: {}", out.join("; "))
 }
 
 /// An untracked file outside the Rust analysis, on one line: its path,
@@ -2523,6 +2579,28 @@ mod tests {
             "{local}"
         );
         assert!(!local.contains("github.com"), "{local}");
+    }
+
+    #[test]
+    fn import_summaries_name_what_changed() {
+        let list = |names: &str| names.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let mut s = model::ImportSummary::default();
+        assert_eq!(
+            imports_summary(&s),
+            "Imports: the same names, written differently"
+        );
+        s.added = list("Foo Bar");
+        s.removed = list("Baz");
+        s.repathed = vec![("Qux".into(), "super::a".into())];
+        assert_eq!(
+            imports_summary(&s).replace("<wbr>", ""),
+            "Imports: <code>Foo</code> and <code>Bar</code> added; <code>Baz</code> removed; \
+             <code>Qux</code> now from <code>super::a</code>"
+        );
+        s = Default::default();
+        s.added = list("A B C D E F");
+        let html = imports_summary(&s);
+        assert!(html.ends_with("<code>D</code> and 2 more added"), "{html}");
     }
 
     #[test]

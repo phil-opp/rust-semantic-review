@@ -9,6 +9,7 @@ mod decl_macros;
 mod default_features;
 mod files;
 mod hand_written;
+mod imports;
 mod javascript;
 mod lockfile;
 mod merge;
@@ -873,6 +874,7 @@ fn compare(
             let out = files::outside_items(f, output.items.values(), (&old, &new), stage);
             (f.outside_items, f.hunks, f.parts, f.imports, f.held) =
                 (out.count, out.hunks, out.parts, out.imports, out.held);
+            f.only_imports = out.only_imports;
         }
     }
     // Pages without a pull request have no GitHub to show the rest of a
