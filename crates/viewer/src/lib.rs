@@ -31,6 +31,7 @@ mod nav;
 mod outline;
 mod pages;
 mod patches;
+mod peek;
 mod post;
 mod release;
 mod review;
@@ -115,6 +116,8 @@ pub struct State {
     /// Where on the overview or module page a link last jumped to, for the
     /// history entry (see [`nav`]).
     pub anchor: Option<nav::PageAnchor>,
+    /// The unchanged item shown in a dialog over the page (see [`peek`]).
+    pub peek: Option<String>,
     /// The call view.
     pub calls: calls::Calls,
     pub space: space::Space,
@@ -193,6 +196,7 @@ pub fn start() {
             canvas_graph: None,
             canvas_at: None,
             anchor: None,
+            peek: None,
             calls: calls::Calls::default(),
             space: space::Space::new(),
             search: Vec::new(),
@@ -250,6 +254,10 @@ pub fn set_view(app: &mut App, view: View) {
 /// Shows a view, the overview or a module page with what a link jumped
 /// to on it, if any, and adds a history entry for that.
 pub fn set_view_at(app: &mut App, view: View, anchor: Option<nav::Anchor>) {
+    // Showing a history entry sets its dialog itself.
+    if !nav::showing() {
+        peek::close(app);
+    }
     app.s.anchor = anchor.map(|to| nav::PageAnchor {
         view,
         module: app.s.module.clone(),
@@ -340,6 +348,15 @@ pub fn close_modal() {
         {
             let _ = f.blur();
         }
+    }
+}
+
+/// The reader closes the open dialog.
+fn dismiss_modal(app: &mut App) {
+    if app.s.peek.is_some() {
+        nav::close_peek(app);
+    } else {
+        close_modal();
     }
 }
 
@@ -686,7 +703,7 @@ fn install_listeners() {
             if !modal {
                 line_notes::cancel();
             }
-            close_modal();
+            with_app(dismiss_modal);
             if let Some(p) = dom::by_id("settings") {
                 dom::toggle_class(&p, "hidden", true);
             }
@@ -829,7 +846,7 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
         return;
     }
     if dom::closest(el, "[data-modal-close]").is_some() || el.id() == "modal" {
-        close_modal();
+        dismiss_modal(app);
         return;
     }
     if let Some(b) = dom::closest(el, "[data-compare-docs]") {
@@ -858,6 +875,9 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
     if dom::closest(el, "#view-calls").is_some() && calls::on_click(app, el) {
         return;
     }
+    if peek::on_click(app, el) {
+        return;
+    }
     if let Some(a) = dom::closest(el, "a.ref[data-id]") {
         ev.prevent_default();
         let id = dom::data(&a, "id").unwrap_or_default();
@@ -869,10 +889,11 @@ fn on_click(app: &mut App, el: &Element, ev: &Event) {
                 Some(id)
             }),
             Some(from) => canvas::open(app, &id, Some(&from), false),
-            // On a page: jump to the item if the page shows it, else open
-            // it on the canvas.
+            // On a page: jump to the item if the page shows it, else show
+            // it over the page, or open a changed one on the canvas.
             None => match row_on_page(&a, &id) {
                 Some(row) => jump_to_row(app, id, &row),
+                None if peek::takes(app, &id) => peek::open(app, &id),
                 None => open_item(app, &id),
             },
         }

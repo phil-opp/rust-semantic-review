@@ -34,6 +34,11 @@
 //! returns to the cards and the view before the jump. Moving the view by
 //! hand doesn't.
 //!
+//! An unchanged item that a name on a page opens in a dialog over the page
+//! (see [`crate::peek`]) adds an entry that names the page and the item
+//! (`…/peek/<id>`), so that Back closes the dialog. Closing it by hand goes
+//! back to the page's entry too, instead of adding another.
+//!
 //! Stepping through the review (Next ▸, `j`, `k`) adds one entry for the
 //! first step that changes the view and replaces it for the steps after,
 //! so that Back returns to where the review steps started instead of going
@@ -81,6 +86,9 @@ pub enum OnCanvas {
 pub enum Route {
     Overview(Option<Anchor>),
     Module(String, Option<Anchor>),
+    /// One of the two pages above with an unchanged item in a dialog over it
+    /// (see [`crate::peek`]).
+    Peek(Box<Route>, String),
     /// The canvas, with what it was last asked to show from elsewhere.
     Canvas(Option<OnCanvas>),
     /// The canvas after a link on it jumped to the card of an item (see
@@ -102,6 +110,13 @@ impl Route {
             Route::Overview(None) => "#/".to_string(),
             Route::Overview(a) => format!("#/overview{}", at(a)),
             Route::Module(m, a) => format!("#/module/{}{}", enc(m), at(a)),
+            Route::Peek(page, id) => {
+                let page = match &**page {
+                    Route::Overview(None) => "#/overview".to_string(),
+                    page => page.hash(),
+                };
+                format!("{page}/peek/{}", enc(id))
+            }
             Route::Canvas(None) => "#/canvas".to_string(),
             Route::Canvas(Some(OnCanvas::Item(id))) => format!("#/canvas/{}", enc(id)),
             Route::Canvas(Some(OnCanvas::Items(ids))) => {
@@ -162,6 +177,20 @@ impl Route {
             "structure" => Route::Space,
             _ => Route::Overview(None),
         };
+        // The item in a dialog over a page, after the page and its anchor.
+        let peek = |i: usize| {
+            (parts.get(i) == Some(&"peek"))
+                .then(|| arg(i + 1))
+                .flatten()
+        };
+        let end = match &route {
+            Route::Overview(a) if parts[0] == "overview" => Some((1, a.is_some())),
+            Route::Module(_, a) => Some((2, a.is_some())),
+            _ => None,
+        };
+        if let Some(id) = end.and_then(|(i, anchored)| peek(if anchored { i + 2 } else { i })) {
+            return Route::Peek(Box::new(route), id);
+        }
         // The card a link on the canvas jumped to, after what the canvas
         // shows (one part).
         match (route, parts.get(2).copied(), arg(3)) {
@@ -176,6 +205,7 @@ impl Route {
         match self {
             Route::Overview(_) => Some("view-overview"),
             Route::Module(..) => Some("view-module"),
+            Route::Peek(page, _) => page.scroller(),
             Route::Calls(_) => Some("view-calls"),
             Route::Canvas(_) | Route::CanvasAt(..) | Route::Space => None,
         }
@@ -376,9 +406,13 @@ fn route_of(app: &App) -> Route {
             .filter(|a| a.view == view && (view != View::Module || a.module == app.s.module))
             .map(|a| a.to.clone())
     };
+    let page = |page: Route| match &app.s.peek {
+        Some(id) => Route::Peek(Box::new(page), id.clone()),
+        None => page,
+    };
     match app.s.view {
-        View::Overview => Route::Overview(anchor(View::Overview)),
-        View::Module => Route::Module(app.s.module.clone(), anchor(View::Module)),
+        View::Overview => page(Route::Overview(anchor(View::Overview))),
+        View::Module => page(Route::Module(app.s.module.clone(), anchor(View::Module))),
         View::Canvas => match (app.s.canvas_focus.clone(), app.s.canvas_at.clone()) {
             (Some(shows), Some(at)) => Route::CanvasAt(shows, at),
             (shows, _) => Route::Canvas(shows),
@@ -395,15 +429,17 @@ pub fn record(app: &App) {
         CARDS.with(|c| *c.borrow_mut() = crate::canvas::shown_items(app));
     }
     let route = route_of(app);
-    let changed = CURRENT.with(|c| {
-        let mut c = c.borrow_mut();
-        let changed = *c != route;
-        *c = route.clone();
-        changed
-    });
-    if !changed {
+    let old = CURRENT.with(|c| std::mem::replace(&mut *c.borrow_mut(), route.clone()));
+    if old == route {
         return;
     }
+    // The dialog's entry comes after the page's, or after the entry of an
+    // item in the dialog that led to it.
+    let depth = match (&old, &route) {
+        (Route::Peek(..), Route::Peek(..)) => peek_depth().map(|n| n + 1),
+        (_, Route::Peek(..)) => Some(1),
+        _ => None,
+    };
     let stepping = STEPPING.get();
     // A stale position (from an earlier visit) must not be restored.
     SCROLL.with(|s| s.borrow_mut().remove(&route.hash()));
@@ -416,6 +452,48 @@ pub fn record(app: &App) {
         let _ = dom::window().location().set_hash(&route.hash());
     }
     STEP_ENTRY.set(stepping);
+    if let Route::Peek(..) = route {
+        if let Some(n) = depth {
+            set_peek_depth(n);
+        }
+        // The page stays where it is behind the dialog, also when Back or
+        // Forward comes here from another view.
+        if let Some(sec) = route.scroller().and_then(dom::by_id) {
+            SCROLL.with(|s| s.borrow_mut().insert(route.hash(), sec.scroll_top()));
+        }
+    }
+}
+
+/// How many entries the page's own entry is before the current one, which
+/// shows an item in the dialog. Kept in the entry's state, so that it holds
+/// after Back, Forward and a reload. Unknown for an address opened as is.
+fn peek_depth() -> Option<i32> {
+    let state = dom::window().history().ok()?.state().ok()?;
+    state.as_f64().map(|n| n as i32)
+}
+
+fn set_peek_depth(n: i32) {
+    if let Ok(h) = dom::window().history() {
+        // Without an address, so it is allowed wherever the page is shown.
+        let _ = h.replace_state(&n.into(), "");
+    }
+}
+
+/// The reader closes the dialog: back to the page's entry, or in place of
+/// the dialog's entry if the page has none.
+pub fn close_peek(app: &mut App) {
+    let depth = peek_depth();
+    crate::peek::close(app);
+    // Fires `hashchange` later, which then shows the page's entry.
+    if let Some(n) = depth
+        && let Ok(h) = dom::window().history()
+        && h.go_with_delta(-n).is_ok()
+    {
+        return;
+    }
+    let page = route_of(app);
+    CURRENT.with(|c| *c.borrow_mut() = page.clone());
+    let _ = dom::window().location().replace(&page.hash());
 }
 
 /// The canvas's cards changed (opened, closed, combined): the current
@@ -583,6 +661,12 @@ fn existing(app: &App, wanted: Route) -> Route {
             Some(it) => Route::Module(app.d.mod_of(it).to_string(), Some(Anchor::Item(id))),
             None => Route::Overview(None),
         },
+        Route::Peek(page, id) => match existing(app, *page) {
+            page @ (Route::Overview(_) | Route::Module(..)) if app.d.item(&id).is_some() => {
+                Route::Peek(Box::new(page), id)
+            }
+            page => page,
+        },
         Route::Canvas(Some(OnCanvas::Item(id) | OnCanvas::Impact(id)))
             if app.d.item(&id).is_none() =>
         {
@@ -618,9 +702,16 @@ fn show(app: &mut App, wanted: Route, first: bool) {
     crate::close_modal();
     SHOWING.set(true);
     app.s.canvas_at = None;
-    match route.clone() {
+    let (shown, peek) = match route.clone() {
+        Route::Peek(page, id) => (*page, Some(id)),
+        r => (r, None),
+    };
+    app.s.peek = peek;
+    match shown {
         Route::Overview(a) => show_page(app, View::Overview, None, a, first),
         Route::Module(m, a) => show_page(app, View::Module, Some(m), a, first),
+        // Only over a page, which `shown` is then.
+        Route::Peek(..) => {}
         // Back or Forward to a canvas entry seen before: its cards as the
         // reader left them, not laid out again.
         Route::Canvas(shows)
@@ -676,8 +767,14 @@ fn show(app: &mut App, wanted: Route, first: bool) {
         }
         Route::Space => crate::set_view(app, View::Space),
     }
+    crate::peek::render(app);
     SHOWING.set(false);
     restore_scroll(&route);
+}
+
+/// Whether the view of a history entry is being shown.
+pub fn showing() -> bool {
+    SHOWING.get()
 }
 
 /// Shows a page at an anchor. Moving between entries of the page that is
@@ -705,7 +802,11 @@ fn restore_scroll(route: &Route) {
         return;
     };
     let saved = SCROLL.with(|s| s.borrow().get(&route.hash()).copied());
-    let (view, anchor) = match route {
+    let page = match route {
+        Route::Peek(page, _) => page,
+        r => r,
+    };
+    let (view, anchor) = match page {
         Route::Overview(a) => (View::Overview, a.clone()),
         Route::Module(_, a) => (View::Module, a.clone()),
         // The call view scrolls to its focused card itself.
@@ -772,6 +873,13 @@ mod tests {
             parse("#/module/demo%3A%3Aast/nonsense"),
             Route::Module("demo::ast".into(), None)
         );
+        assert_eq!(
+            parse("#/overview/peek/demo%3A%3Aeval"),
+            Route::Peek(Box::new(Route::Overview(None)), "demo::eval".into())
+        );
+        // Without an item: only the page. A module can have the name too.
+        assert_eq!(parse("#/overview/peek/"), Route::Overview(None));
+        assert_eq!(parse("#/module/peek"), Route::Module("peek".into(), None));
         assert_eq!(parse("#/canvas"), Route::Canvas(None));
         assert_eq!(parse("#/canvas/"), Route::Canvas(None));
         assert_eq!(
@@ -858,6 +966,18 @@ mod tests {
             Route::Module(
                 "demo::ast".into(),
                 Some(Anchor::Item("demo::ast::Expr".into())),
+            ),
+            Route::Peek(
+                Box::new(Route::Overview(Some(Anchor::Item("peek".into())))),
+                "demo::a/b".into(),
+            ),
+            Route::Peek(Box::new(Route::Module("peek".into(), None)), "peek".into()),
+            Route::Peek(
+                Box::new(Route::Module(
+                    "demo::ast".into(),
+                    Some(Anchor::Item("demo::ast::Expr".into())),
+                )),
+                "demo::<impl Foo, Bar>::f".into(),
             ),
             Route::Canvas(None),
             Route::Canvas(Some(OnCanvas::Item("demo::<impl Foo, Bar>::f".into()))),
