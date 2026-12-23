@@ -236,7 +236,9 @@ code { font-size: .92em; }
 .st-unchanged { color: var(--muted); background: var(--bg-alt); }
 .st-cosmetic { color: var(--muted); background: transparent; border: 1px dashed var(--border); }
 .st-test { color: var(--muted); background: transparent; border: 1px solid var(--border); }
-.st-testfn { color: var(--text); background: var(--bg-alt); }
+/* Filled, so that a test stands out from the code it tests, in gray, since
+   the colors say what changed. */
+.st-testfn { color: var(--bg); background: var(--muted); border-color: transparent; }
 .st-inner { color: var(--changed); background: transparent; border: 1px solid var(--changed-bg); }
 .vis { font: 600 11px/18px var(--sans); color: var(--muted); background: var(--bg-alt); border-radius: 999px; padding: 0 8px; white-space: nowrap; }
 .vis.pub { color: var(--added); background: var(--added-bg); }
@@ -1840,7 +1842,7 @@ kbd { display: inline-block; min-width: 1.4em; padding: 1px 5px; border: 1px sol
 /* Wide enough for two digits, so that names after graphs 9 and 10 line up. */
 .gnum { display: inline-block; min-width: 28px; height: 22px; padding: 0 6px; box-sizing: border-box; border-radius: 11px;
   background: var(--text); color: var(--bg); font: 600 12.5px/22px var(--sans); text-align: center; }
-.cgi-title .gnum { align-self: center; }
+.cgi-title .gnum, .cgi-title > .st-test { align-self: center; }
 .cgi-of { font: 400 13px var(--sans); color: var(--muted); }
 /* The summary by call graph and the public API changes, in a panel of
    their own above the diffs. */

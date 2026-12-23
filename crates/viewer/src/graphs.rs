@@ -141,7 +141,7 @@ impl Graphs {
 /// Whether an item is test code: a test, code compiled only for tests,
 /// or anything in an integration test's target, where the analysis marks
 /// only the test functions.
-fn is_test(it: &Item) -> bool {
+pub fn is_test(it: &Item) -> bool {
     it.info.test || it.info.test_only || crate_of(&it.info.id).starts_with("test:")
 }
 
@@ -1614,6 +1614,16 @@ fn changed_links_tagged(
         .collect()
 }
 
+/// The label in front of a graph's heading if its roots are all test code
+/// (see [`crate::data::test_label`]).
+pub fn test_label(d: &Data, g: &Graph) -> &'static str {
+    let mut roots = g.roots.iter().filter_map(|r| d.item(r));
+    match roots.next() {
+        Some(first) if roots.all(is_test) => crate::data::test_label(first),
+        _ => "",
+    }
+}
+
 /// The graph's public roots beyond those in the heading, and where its
 /// other roots are reached from: "`start` via `load`". The second comes
 /// last on the card, after the calls, which are what it is about.
@@ -1856,8 +1866,9 @@ pub fn graph_html(
         r#"<span class="gnum" title="Graph {0} of {n}">{0}</span>"#,
         i + 1
     );
+    let test = test_label(d, g);
     format!(
-        r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}{number}<span class="cg-roots">{head}{more_roots}</span></div>
+        r#"<div class="irow cgraph{fold_class}" id="cgraph-{i}"><div class="ihead">{fold_btn}{number}{test}<span class="cg-roots">{head}{more_roots}</span></div>
         <div class="iacts"><a class="btn" data-cgitems="{i}" title="The graph's items with their diffs, further down">Diffs ▾</a><a class="btn" data-cgraph="{i}"{} title="{}">{}</a></div>
         <div class="cg-sub">{count}{state}</div>
         <div class="cg-facts">{calls}{types}{}{reached}</div>{sketch}</div>"#,
@@ -2595,6 +2606,36 @@ mod tests {
         assert_eq!(gs.graphs[0].tests, vec!["c::tests::t"]);
         assert_eq!(gs.graphs[0].helpers, vec!["c::tests::decode"]);
         assert_eq!(gs.tests, vec!["c::tests::lone_helper"]);
+    }
+
+    /// The helpers in an integration test, which the analysis doesn't mark,
+    /// are labeled too, apart from the tests.
+    #[test]
+    fn test_code_is_labeled() {
+        use Status::*;
+        let d = data(vec![
+            f("c::run", Added, &[]),
+            test_fn("test:e2e::restart", Added, &["test:e2e::start"]),
+            f("test:e2e::start", Added, &[]),
+        ]);
+        let label = |id: &str| crate::data::test_label(d.item(id).unwrap());
+        assert_eq!(label("test:e2e::restart"), crate::data::test_tag());
+        assert!(label("test:e2e::start").contains(">test-only</span>"));
+        assert_eq!(label("c::run"), "");
+
+        let gs = graphs(&d);
+        let labels: Vec<_> = gs
+            .graphs
+            .iter()
+            .map(|g| (g.roots[0].as_str(), test_label(&d, g)))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("c::run", ""),
+                ("test:e2e::restart", crate::data::test_tag())
+            ]
+        );
     }
 
     fn test_fn(id: &str, status: Status, calls: &[&str]) -> (String, Item) {

@@ -624,6 +624,7 @@ fn graph_head(d: &Data, i: usize, gs: &Graphs, g: &Graph) -> String {
         _ => String::new(),
     };
     let more = crate::graphs::more_roots_html(d, g);
+    let test = crate::graphs::test_label(d, g);
     let canvas = if crate::narrow() {
         String::new()
     } else {
@@ -656,7 +657,7 @@ fn graph_head(d: &Data, i: usize, gs: &Graphs, g: &Graph) -> String {
         )
     };
     format!(
-        r#"<span class="cgi-title">{number}{roots}{more}{place}</span><span class="grow"></span><span class="cgi-acts">{summary}{canvas}{calls}</span>"#
+        r#"<span class="cgi-title">{number}{test}{roots}{more}{place}</span><span class="grow"></span><span class="cgi-acts">{summary}{canvas}{calls}</span>"#
     )
 }
 
