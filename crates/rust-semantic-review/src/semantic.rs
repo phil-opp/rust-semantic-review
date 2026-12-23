@@ -846,7 +846,7 @@ fn describe_external(
             return None;
         };
         d.describe(nav, d.hover(position)?)
-            .filter(|ext| describes(ext, path))
+            .filter(|ext| describes(ext, path) || reexports(d, path, file_id, ext))
     }));
     result.ok()?
 }
@@ -1119,6 +1119,38 @@ fn describes(ext: &External, path: &str) -> bool {
     let std = |c: &str| matches!(c, "std" | "core" | "alloc");
     let same_crate = path_crate == module_crate || (std(path_crate) && std(module_crate));
     ext.name == path_name && same_crate
+}
+
+/// Whether `path`, as the code in `file_id` can write it, leads to the item
+/// that `ext` describes although another crate defines it: `serde` re-exports
+/// `serde_core`'s items, so `serde::de::IgnoredAny` is defined in
+/// `serde_core::de::ignored_any`.
+fn reexports(d: &Describer, path: &str, file_id: ra_ap_vfs::FileId, ext: &External) -> bool {
+    use ra_ap_hir::{self as hir, ItemInNs};
+    let Some(module) = hir::Semantics::new(d.db).file_to_module_def(file_id) else {
+        return false;
+    };
+    let segments = path.split("::").map(hir::Name::new_root);
+    let Some(mut items) = module.resolve_mod_path(d.db, segments) else {
+        return false;
+    };
+    items.any(|item| {
+        let (ItemInNs::Types(def) | ItemInNs::Values(def)) = item else {
+            return false;
+        };
+        let Some(defined_in) = def.module(d.db) else {
+            return false;
+        };
+        let krate = defined_in.krate(d.db);
+        let (Some(krate_name), Some(in_crate)) = (
+            krate.display_name(d.db),
+            def.canonical_path(d.db, krate.edition(d.db)),
+        ) else {
+            return false;
+        };
+        format!("{}::{in_crate}", krate_name.crate_name())
+            == format!("{}::{}", ext.module, ext.name)
+    })
 }
 
 /// Builds the description of the item defined at `nav` from

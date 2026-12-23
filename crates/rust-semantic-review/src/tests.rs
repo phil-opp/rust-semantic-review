@@ -2877,6 +2877,69 @@ fn semantic_externals_of_other_workspace_crates() {
     assert!(!analysis.externals.contains_key("shared::Handle"));
 }
 
+/// A type that a dependency re-exports from another crate, as `serde` does
+/// with `serde_core`'s, is described under the path the code names it by,
+/// also as a generic argument of a call.
+#[cfg(feature = "semantic")]
+#[test]
+fn semantic_externals_reexported_from_another_crate() {
+    let ws = tempfile::tempdir().unwrap();
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "crates/facade_core/Cargo.toml",
+            "[package]\nname = \"facade_core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/facade_core/src/lib.rs",
+            "pub mod de {\n    mod any;\n    pub use any::Any;\n}\n",
+        ),
+        (
+            "crates/facade_core/src/de/any.rs",
+            "/// Anything.\npub struct Any;\n",
+        ),
+        (
+            "crates/facade/Cargo.toml",
+            "[package]\nname = \"facade\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nfacade_core = { path = \"../facade_core\" }\n",
+        ),
+        ("crates/facade/src/lib.rs", "pub use facade_core::de;\n"),
+        (
+            "crates/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nfacade = { path = \"../facade\" }\n",
+        ),
+        (
+            "crates/app/src/lib.rs",
+            "pub fn size() -> usize {\n    std::mem::size_of::<facade::de::Any>()\n}\n",
+        ),
+    ];
+    for (path, text) in files {
+        let p = ws.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let app = ws.path().join("crates/app");
+    let mut analysis = Analyzer::run(&app, &crate::source::find_crates(&app));
+    crate::semantic::refine(
+        &app,
+        ws.path(),
+        std::slice::from_ref(&app),
+        Trust::Untrusted,
+        None,
+        &mut Default::default(),
+        &Default::default(),
+        &mut analysis,
+    )
+    .unwrap();
+    let refs = &analysis.items["app::size"].info.source_refs;
+    assert_eq!(refs["2:24"].path, "facade::de::Any");
+    let ext = &analysis.externals["facade::de::Any"];
+    assert_eq!(ext.module, "facade_core::de::any");
+    assert_eq!(ext.docs, "Anything.");
+}
+
 /// A method call to a method outside the analyzed crates links to its
 /// description: a trait impl's method (`BufWriter`'s `flush`) as the
 /// trait's method, under the path the code would import it by and with
