@@ -668,7 +668,18 @@ fn since_checkout(
                     tree.to_string()
                 } else {
                     match resolve_as_merged(git_dir, tree, &conflicted, &prev, head, branch) {
-                        Ok(tree) => tree,
+                        // The PR's merge can keep a manifest broken and
+                        // fix it in a later commit. Cargo can't load the
+                        // tree then, so the base branch's version is taken.
+                        Ok(tree) => {
+                            let broken = broken_manifests(git_dir, &tree, &prev, base)?;
+                            if broken.is_empty() {
+                                tree
+                            } else {
+                                favored = broken;
+                                with_files_from(git_dir, &tree, &favored, base)?
+                            }
+                        }
                         // A manifest that merges into invalid TOML has no
                         // conflicting hunk to take from the base branch.
                         Err(e) if !broken.is_empty() => return Err(e),
@@ -846,6 +857,35 @@ fn resolve_as_merged(
     if merge.is_empty() {
         return Err(conflict());
     }
+    let until_merge = format!("{prev}..{merge}");
+    let not_base = format!("^{branch}");
+    for path in conflicted {
+        let own = git_output(
+            git_dir,
+            &[
+                "rev-list",
+                "--no-merges",
+                &until_merge,
+                &not_base,
+                "--",
+                path,
+            ],
+        )?;
+        if !own.is_empty() {
+            return Err(conflict());
+        }
+    }
+    with_files_from(git_dir, tree, conflicted, &merge)
+}
+
+/// `tree` with each of `paths` as it is in `rev`, or without it where
+/// `rev` has no such file.
+fn with_files_from<'a>(
+    git_dir: &Path,
+    tree: &str,
+    paths: impl IntoIterator<Item = &'a String>,
+    rev: &str,
+) -> Result<String> {
     let index_dir = tempfile::tempdir()?;
     let index = index_dir.path().join("index");
     let git = |args: &[&str]| -> Result<String> {
@@ -866,22 +906,9 @@ fn resolve_as_merged(
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
     git(&["read-tree", tree])?;
-    let until_merge = format!("{prev}..{merge}");
-    let not_base = format!("^{branch}");
-    for path in conflicted {
-        let own = git(&[
-            "rev-list",
-            "--no-merges",
-            &until_merge,
-            &not_base,
-            "--",
-            path,
-        ])?;
-        if !own.is_empty() {
-            return Err(conflict());
-        }
-        // `mode type id\tpath`, or nothing if the merge has no such file.
-        let entry = git(&["ls-tree", &merge, "--", path])?;
+    for path in paths {
+        // `mode type id\tpath`, or nothing if `rev` has no such file.
+        let entry = git(&["ls-tree", rev, "--", path])?;
         let meta = entry
             .split_once('\t')
             .map(|(meta, _)| meta.split(' ').collect::<Vec<_>>());
@@ -2129,6 +2156,70 @@ mod tests {
         let files = crate::files::changed_files(&dir, &r.join("."), &[".git"]);
         let paths: Vec<String> = files.into_iter().map(|f| f.path).collect();
         assert_eq!(paths, ["f.txt"]);
+    }
+
+    /// Both sides add the same dependency at different places, and the
+    /// PR's merge keeps the duplicate key that `git merge-tree` makes too.
+    /// A later commit fixes it, so the merge's manifest is no better: the
+    /// base branch's is taken, which Cargo can load.
+    #[test]
+    fn a_manifest_the_merge_left_broken_is_taken_from_the_base_branch() {
+        let repo = tempfile::tempdir().unwrap();
+        let dirs = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            git_output(
+                r,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+        };
+        let write = |name: &str, text: &str| std::fs::write(r.join(name), text).unwrap();
+        let commit = |msg: &str| {
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", msg]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let manifest = |top: &str, bottom: &str| {
+            format!(
+                "[package]\nname = \"a\"\n\n[dependencies]\nb = \"1\"\n{top}c = \"1\"\nd = \"1\"\ne = \"1\"\nf = \"1\"\n{bottom}g = \"1\"\n"
+            )
+        };
+        git(&["init", "-q", "-b", "main"]);
+        write("Cargo.toml", &manifest("", ""));
+        commit("base");
+        git(&["checkout", "-q", "-b", "pr"]);
+        write("Cargo.toml", &manifest("", "serde = \"1\"\n"));
+        let before = commit("pr 1");
+        git(&["checkout", "-q", "main"]);
+        let on_main = manifest("serde = \"1\"\n", "");
+        write("Cargo.toml", &on_main);
+        commit("main 1");
+        git(&["checkout", "-q", "pr"]);
+        git(&["merge", "-q", "--no-edit", "main"]);
+        let merged = std::fs::read_to_string(r.join("Cargo.toml")).unwrap();
+        assert!(toml::from_str::<toml::Table>(&merged).is_err());
+        write("Cargo.toml", &on_main);
+        write("f.txt", "f\n");
+        let head = commit("pr 2: drop the duplicate");
+        let base = git(&["merge-base", "main", &head]);
+        let dir = dirs.path().join("since");
+        let SinceCheckout {
+            label, conflicted, ..
+        } = since_checkout(r, &dir, &before, "main", &base, &head)
+            .unwrap()
+            .unwrap();
+        assert_eq!(conflicted, ["Cargo.toml"]);
+        assert!(
+            label.ends_with(
+                "; Cargo.toml conflicted (its diff includes how the PR resolved the conflict)"
+            ),
+            "{label}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Cargo.toml")).unwrap(),
+            on_main
+        );
     }
 
     #[test]
