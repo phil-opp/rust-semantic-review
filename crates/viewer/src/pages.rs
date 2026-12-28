@@ -1307,7 +1307,7 @@ pub fn render_module_page(app: &App) {
             ""
         };
         format!(
-            r#"<div class="modbox {}"><div class="modbox-h">{}<span class="kind">mod</span>{} {} {}<span style="flex:1"></span><a data-mod="{}"{}>open ›</a></div>
+            r#"<div class="modbox {}"><div class="modbox-h">{}<span class="modbox-name"><span class="kind">mod</span>{}</span> {} {}<span style="flex:1"></span><a data-mod="{}"{}>open ›</a></div>
             <div class="modbox-b">{body}{note}{empty}</div></div>"#,
             group_status(s).map_or(String::new(), |st| format!("whole-{}", st.css())),
             crate::data::test_label(s),
