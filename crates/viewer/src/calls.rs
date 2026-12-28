@@ -341,7 +341,7 @@ fn start_html(d: &Data, s: &Calls, module: Option<&str>) -> String {
     let called_by_changed = |it: &Item| {
         callers(d, &it.info.id)
             .iter()
-            .any(|c| d.item(c).is_some_and(&changed_here))
+            .any(|c| d.item(c).is_some_and(changed_here))
     };
     fns.sort_by(|a, b| {
         called_by_changed(a)
