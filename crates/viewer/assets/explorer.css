@@ -432,7 +432,11 @@ a.ref:hover { text-decoration: underline; }
 .pr-meta .pm-at { white-space: nowrap; }
 .page h2 { font: 650 18px/1.3 var(--sans); letter-spacing: -.01em; margin: 40px 0 12px; }
 .modbox { border: 1px solid var(--border); border-radius: 10px; margin: 12px 0; background: var(--bg); }
-.modbox > .modbox-h { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel); border-radius: 8px 8px 0 0; }
+.modbox > .modbox-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel); border-radius: 8px 8px 0 0; }
+/* On narrow screens the tags and the link wrap to the next line instead of
+   squeezing the module name until it breaks mid-word. */
+.modbox > .modbox-h > :is(.kind, .vis, .st, a) { flex: none; }
+.modbox > .modbox-h > a[data-mod] { margin-left: auto; }
 .modbox > .modbox-b { padding: 4px 12px 10px; }
 .modbox .modbox { margin-left: 4px; }
 .section-label { font: 600 11.5px var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 4px; display: flex; align-items: center; gap: 8px; }
