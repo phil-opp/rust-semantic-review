@@ -107,7 +107,7 @@ pub fn far_name_html(name: &str) -> String {
     let mut html = String::new();
     if let Some(owner) = owner {
         html.push_str(&format!(
-            r#"<span class="cf-owner">{}::</span>"#,
+            r#"<span class="cf-owner">{}::<wbr></span>"#,
             esc_name(owner)
         ));
     }
@@ -608,7 +608,7 @@ mod tests {
     fn a_far_label_sets_the_name_apart_from_its_type_and_trait() {
         assert_eq!(
             far_name_html("Echo::execute (Executable)"),
-            r#"<span class="cf-owner">Echo::</span><span class="cf-name">execute</span> <span class="cf-trait">(Executable)</span>"#
+            r#"<span class="cf-owner">Echo::<wbr></span><span class="cf-name">execute</span> <span class="cf-trait">(Executable)</span>"#
         );
         assert_eq!(
             far_name_html("open_sources"),
